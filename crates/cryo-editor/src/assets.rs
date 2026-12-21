@@ -91,7 +91,26 @@ pub struct Assets {
     joint_mats: HashMap<u64, (PoseKey, Arc<Vec<Vec<Mat4>>>)>,
 }
 
-type PoseKey = (u64, Option<usize>, u32, Option<usize>, u32, u32);
+type PoseKey = u64;
+
+/// Clip lengths of every rigged model loaded (by project path), for state machines that wait
+/// for a part of a clip to play.
+static DURATIONS: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Vec<(String, f32)>>>> = std::sync::OnceLock::new();
+
+fn remember_durations(rel: &str, model: &ModelData) {
+    if let Some(sk) = &model.skeleton {
+        let list = sk.clips.iter().map(|c| (c.name.clone(), c.duration)).collect();
+        if let Ok(mut map) = DURATIONS.get_or_init(Default::default).lock() {
+            map.insert(rel.to_string(), list);
+        }
+    }
+}
+
+/// Length of a clip of a model loaded before (`None` if unknown).
+pub fn clip_duration(model: &str, clip: &str) -> Option<f32> {
+    let map = DURATIONS.get()?.lock().ok()?;
+    map.get(model)?.iter().find(|(n, _)| n == clip).map(|(_, d)| *d)
+}
 
 impl Assets {
     pub fn new(project_dir: PathBuf) -> Self {
@@ -111,7 +130,10 @@ impl Assets {
             return m.clone();
         }
         let loaded = match load_model(&self.project_dir.join(rel)) {
-            Ok(m) => Some(Arc::new(m)),
+            Ok(m) => {
+                remember_durations(rel, &m);
+                Some(Arc::new(m))
+            }
             Err(e) => {
                 self.errors.push(format!("{rel}: {e}"));
                 None
@@ -145,31 +167,25 @@ impl Assets {
 
     /// The joint matrices of the entity's current pose, for skinning on the graphics card.
     /// `None` for models without a skeleton, or with more joints than the shader takes.
+    /// `world` lets inverse kinematics look at the scene (feet on the ground).
     pub fn pose_matrices(
         &mut self,
         entity: u64,
         base: &Arc<ModelData>,
         m: &crate::scene::MeshRenderer,
+        world: Option<&crate::pose::World>,
     ) -> Option<Arc<Vec<Vec<Mat4>>>> {
         let sk = base.skeleton.as_ref()?;
         if sk.skins.iter().any(|s| s.joints.len() > crate::render::MAX_JOINTS) {
             return None;
         }
-        let clip = sk.clip_index(&m.animation);
-        let t = sk.clip_time(clip, m.anim.time, m.anim_loop);
-        let fade = m.anim.fade.clamp(0.0, 1.0);
-        let prev = if fade > 0.0 { sk.clip_index(&m.anim.prev) } else { None };
-        let prev_t = sk.clip_time(prev, m.anim.prev_time, true);
-        let key: PoseKey = (base.id, clip, t.to_bits(), prev, prev_t.to_bits(), fade.to_bits());
+        let key = crate::pose::key(base.id, m, world);
         if let Some((k, mats)) = self.joint_mats.get(&entity) {
             if *k == key {
                 return Some(mats.clone());
             }
         }
-        let mut locals = sk.locals(clip, t);
-        if fade > 0.0 {
-            locals = Skeleton::blend(&locals, &sk.locals(prev, prev_t), fade);
-        }
+        let locals = crate::pose::locals(sk, m, world);
         let mats = Arc::new(sk.skin_matrices(&sk.globals(&locals)));
         if self.joint_mats.len() > 2048 {
             self.joint_mats.clear();
@@ -180,24 +196,15 @@ impl Assets {
 
     /// The model in the pose asked by the entity's mesh component (skeletal animation).
     /// Models without a skeleton are returned as they are.
-    pub fn posed(&mut self, entity: u64, base: &Arc<ModelData>, m: &crate::scene::MeshRenderer) -> Arc<ModelData> {
+    pub fn posed(&mut self, entity: u64, base: &Arc<ModelData>, m: &crate::scene::MeshRenderer, world: Option<&crate::pose::World>) -> Arc<ModelData> {
         let Some(sk) = &base.skeleton else { return base.clone() };
-        let clip = sk.clip_index(&m.animation);
-        let t = sk.clip_time(clip, m.anim.time, m.anim_loop);
-        let fade = m.anim.fade.clamp(0.0, 1.0);
-        let prev = if fade > 0.0 { sk.clip_index(&m.anim.prev) } else { None };
-        let prev_t = sk.clip_time(prev, m.anim.prev_time, true);
-        let key: PoseKey = (base.id, clip, t.to_bits(), prev, prev_t.to_bits(), fade.to_bits());
+        let key = crate::pose::key(base.id, m, world);
         let (id, version) = match self.posed.get(&entity) {
             Some((k, model)) if *k == key => return model.clone(),
             Some((_, model)) => (model.id, model.version + 1),
             None => (next_id(), 0),
         };
-        let mut locals = sk.locals(clip, t);
-        if fade > 0.0 {
-            // cross-fade from the pose the model was in when the clip changed
-            locals = Skeleton::blend(&locals, &sk.locals(prev, prev_t), fade);
-        }
+        let locals = crate::pose::locals(sk, m, world);
         let mats = sk.skin_matrices(&sk.globals(&locals));
         let subs = base
             .subs
@@ -254,8 +261,40 @@ pub fn load_texture(path: &Path) -> Result<TextureData, String> {
     } else {
         img
     };
-    let rgba = img.to_rgba8();
+    let rgba = enlarge_small(img.to_rgba8());
     Ok(TextureData { id: next_id(), width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() })
+}
+
+/// Pictures smaller than 512 pixels are enlarged once, when loaded: stretched over a wall by
+/// the graphics card they would show their pixels as blurry squares. Photos and painted
+/// textures are enlarged smoothly (Catmull-Rom); pixel art (few colours) keeps hard pixels.
+pub fn enlarge_small(img: image::RgbaImage) -> image::RgbaImage {
+    let (w, h) = img.dimensions();
+    let side = w.max(h);
+    if side == 0 || side >= 512 {
+        return img;
+    }
+    let mut f = 2;
+    while side * f < 512 && f < 16 {
+        f *= 2;
+    }
+    let filter = if is_pixel_art(&img) { image::imageops::FilterType::Nearest } else { image::imageops::FilterType::CatmullRom };
+    image::imageops::resize(&img, w * f, h * f, filter)
+}
+
+/// Few distinct colours in a small picture: drawn pixel by pixel on purpose.
+pub fn is_pixel_art(img: &image::RgbaImage) -> bool {
+    if img.width().max(img.height()) > 256 {
+        return false;
+    }
+    let mut seen = std::collections::HashSet::new();
+    for p in img.pixels() {
+        seen.insert(p.0);
+        if seen.len() > 48 {
+            return false;
+        }
+    }
+    true
 }
 
 pub fn load_model(path: &Path) -> Result<ModelData, String> {
@@ -402,7 +441,9 @@ fn load_skeleton(doc: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Option
     let count = doc.nodes().count();
     let mut rest = vec![(Vec3::ZERO, glam::Quat::IDENTITY, Vec3::ONE); count];
     let mut parents = vec![None; count];
+    let mut names = vec![String::new(); count];
     for node in doc.nodes() {
+        names[node.index()] = node.name().unwrap_or_default().to_string();
         let (t, r, s) = node.transform().decomposed();
         rest[node.index()] = (Vec3::from_array(t), glam::Quat::from_array(r).normalize(), Vec3::from_array(s));
         for child in node.children() {
@@ -474,7 +515,7 @@ fn load_skeleton(doc: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Option
             clips.push(SkClip { name, duration, channels });
         }
     }
-    Some(Skeleton { rest, parents, order, skins, clips })
+    Some(Skeleton { names, rest, parents, order, skins, clips })
 }
 
 fn finish(subs: Vec<SubMesh>) -> Result<ModelData, String> {
@@ -941,6 +982,26 @@ fn load_gltf(path: &Path) -> Result<(Vec<SubMesh>, Option<Skeleton>), String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn small_textures_are_enlarged_smoothly_and_pixel_art_stays_crisp() {
+        // a smooth 64 px gradient becomes 512 px with in-between shades
+        let grad = image::RgbaImage::from_fn(64, 32, |x, y| image::Rgba([(x * 4) as u8, (y * 8) as u8, 128, 255]));
+        let big = enlarge_small(grad);
+        assert_eq!(big.dimensions(), (512, 256));
+        let row: std::collections::HashSet<u8> = (0..512).map(|x| big.get_pixel(x, 10).0[0]).collect();
+        assert!(row.len() > 200, "smooth: {} shades", row.len());
+        // a 16 px two-colour sprite keeps hard edges
+        let sprite = image::RgbaImage::from_fn(16, 16, |x, y| if (x / 4 + y / 4) % 2 == 0 { image::Rgba([255, 0, 0, 255]) } else { image::Rgba([0, 0, 255, 255]) });
+        assert!(is_pixel_art(&sprite));
+        let big = enlarge_small(sprite);
+        assert_eq!(big.dimensions(), (256, 256), "16 times, at most");
+        let colours: std::collections::HashSet<[u8; 4]> = big.pixels().map(|p| p.0).collect();
+        assert_eq!(colours.len(), 2, "still two colours");
+        // large pictures are left alone
+        let large = image::RgbaImage::new(1024, 600);
+        assert_eq!(enlarge_small(large).dimensions(), (1024, 600));
+    }
+
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("cryo_assets_{}_{name}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
@@ -1019,13 +1080,13 @@ mod tests {
         };
         let mut assets = Assets::new(std::env::temp_dir());
         let mut mesh = crate::scene::MeshRenderer::primitive(crate::scene::Shape::Cube);
-        let rest = assets.posed(7, &base, &mesh);
+        let rest = assets.posed(7, &base, &mesh, None);
         assert!(top(&rest).z.abs() < 0.2);
 
         // halfway through "Curl" every joint leans forward, so the tip moves far in +Z and comes down
         mesh.play_animation("Curl", false);
         mesh.anim.time = 1.0;
-        let curled = assets.posed(7, &base, &mesh);
+        let curled = assets.posed(7, &base, &mesh, None);
         let tip = top(&curled);
         assert!(tip.y < 2.6, "the stalk bent: {tip:?}");
         let far = curled.subs[0].vertices.chunks_exact(8).map(|v| v[2]).fold(0.0f32, f32::max);
@@ -1033,17 +1094,17 @@ mod tests {
         assert_eq!(curled.id, rest.id, "the same GPU model is reused");
         assert!(curled.version > rest.version);
         // same pose again: nothing is recomputed
-        assert!(Arc::ptr_eq(&curled, &assets.posed(7, &base, &mesh)));
+        assert!(Arc::ptr_eq(&curled, &assets.posed(7, &base, &mesh, None)));
         // the base of the stalk is held by the first joint, which Curl leaves alone
         let low = curled.subs[0].vertices.chunks_exact(8).filter(|v| v[1] < 0.05).count();
         assert!(low >= 10);
         // the clip loops: 2 s later it is the same pose
         mesh.anim.time = 3.0;
-        assert!((top(&assets.posed(7, &base, &mesh)) - tip).length() < 1e-3);
+        assert!((top(&assets.posed(7, &base, &mesh, None)) - tip).length() < 1e-3);
         // switching clips blends from the old pose
         mesh.play_animation("Wave", true);
         assert_eq!(mesh.anim.fade, 1.0);
-        let blended = top(&assets.posed(7, &base, &mesh));
+        let blended = top(&assets.posed(7, &base, &mesh, None));
         assert!((blended - tip).length() < 1e-3, "at the start of the blend the pose has not jumped");
         mesh.advance_animation(0.3);
         assert_eq!(mesh.anim.fade, 0.0);
@@ -1073,9 +1134,9 @@ mod tests {
         let mut mesh = crate::scene::MeshRenderer::primitive(crate::scene::Shape::Cube);
         mesh.animation = "Fire".into();
         mesh.anim.time = 0.035;
-        let full = assets.pose_matrices(1, &base, &mesh).expect("posed on the graphics card");
+        let full = assets.pose_matrices(1, &base, &mesh, None).expect("posed on the graphics card");
         let lod = base.lods[0].clone();
-        let low = assets.pose_matrices(2, &lod, &mesh).unwrap();
+        let low = assets.pose_matrices(2, &lod, &mesh, None).unwrap();
         assert_eq!(full[0].len(), low[0].len());
         assert!(full[0].iter().zip(low[0].iter()).all(|(a, b)| a.abs_diff_eq(*b, 1e-5)));
     }

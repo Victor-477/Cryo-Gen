@@ -348,6 +348,7 @@ impl Host for EngineHost<'_> {
                     "tag" => Value::text(&e.tag),
                     "animation" => Value::text(e.mesh.as_ref().map(|m| m.animation.as_str()).unwrap_or("")),
                     "animation_time" => Value::Num(e.mesh.as_ref().map(|m| m.anim.time as f64).unwrap_or(0.0)),
+                    "anim_state" => Value::text(&e.mesh.as_ref().map(crate::animator::state_name).unwrap_or_default()),
                     "parent" => e.parent.map(Value::Entity).unwrap_or(Value::Nil),
                     "position" => to_v(e.position),
                     "rotation" => to_v(e.rotation),
@@ -361,6 +362,7 @@ impl Host for EngineHost<'_> {
                         None => return Err("this entity has no mesh, so it has no `color`".into()),
                     },
                     "velocity" => to_v(e.physics.as_ref().map(|p| p.velocity).unwrap_or_default()),
+                    "emitting" => Value::Bool(e.emitter.as_ref().map(|m| m.playing).unwrap_or(false)),
                     "grounded" => Value::Bool(e.physics.as_ref().map(|p| p.grounded).unwrap_or(false)),
                     "trigger" => Value::Bool(e.physics.as_ref().map(|p| p.is_trigger).unwrap_or(false)),
                     "fov" => match &e.camera {
@@ -475,6 +477,12 @@ impl Host for EngineHost<'_> {
                     }
                 }
             }
+            // self.emitting = false stops the entity's particles (Inspector > Particles)
+            "emitting" => match (&mut e.emitter, value) {
+                (Some(m), Value::Bool(b)) => m.playing = b,
+                (None, _) => return Err("`emitting` needs the Particles component".into()),
+                _ => return Err("`emitting` expects `bool`".into()),
+            },
             "fov" => match (&mut e.camera, value) {
                 (Some(c), Value::Num(v)) => c.fov = (v as f32).clamp(5.0, 170.0),
                 (None, _) => return Err("`fov` only exists on entities with a Camera component".into()),
@@ -655,6 +663,84 @@ impl Host for EngineHost<'_> {
                             m.anim_speed = s.clamp(-10.0, 10.0);
                         }
                     }
+                    // blend_with("Run", 0.5): mixes a second clip into the one playing
+                    ("blend_with", [Value::Text(clip), Value::Num(amount)]) => {
+                        let Some(m) = &mut self.entity(id)?.mesh else {
+                            return Err("`blend_with` needs an entity with a Mesh (a rigged model)".into());
+                        };
+                        m.blend_clip = clip.to_string();
+                        m.blend = (*amount as f32).clamp(0.0, 1.0);
+                    }
+                    // layer("Attack1", 1, "Chest"): plays a clip over the main one (fading in),
+                    // on the whole body or only on a bone and the ones below it; weight 0 removes it
+                    ("layer", [Value::Text(clip), Value::Num(weight), rest @ ..]) => {
+                        let mask = match rest {
+                            [] => None,
+                            [Value::Text(b)] => Some(b.to_string()),
+                            _ => return Err("`layer` expects (clip, weight) or (clip, weight, bone)".into()),
+                        };
+                        let Some(m) = &mut self.entity(id)?.mesh else {
+                            return Err("`layer` needs an entity with a Mesh (a rigged model)".into());
+                        };
+                        let restart = !m.layers.iter().any(|l| l.clip == **clip);
+                        m.set_layer(clip, *weight as f32, mask.as_deref());
+                        if restart {
+                            if let Some(l) = m.layers.iter_mut().find(|l| l.clip == **clip) {
+                                l.time = 0.0;
+                            }
+                        }
+                    }
+                    // the state machine (Animator): parameters, triggers, current state
+                    ("set_param", [Value::Text(p), v]) => {
+                        let value = match v {
+                            Value::Num(n) => *n as f32,
+                            Value::Bool(b) => *b as i32 as f32,
+                            _ => return Err("`set_param` expects (name, number) or (name, true/false)".into()),
+                        };
+                        let Some(m) = &mut self.entity(id)?.mesh else { return Err("`set_param` needs a Mesh with an Animator".into()) };
+                        crate::animator::set_param(m, p, value)?;
+                    }
+                    ("trigger", [Value::Text(p)]) => {
+                        let Some(m) = &mut self.entity(id)?.mesh else { return Err("`trigger` needs a Mesh with an Animator".into()) };
+                        crate::animator::set_param(m, p, 1.0)?;
+                    }
+                    ("param", [Value::Text(p)]) => {
+                        let e = self.entity(id)?;
+                        let v = match e.mesh.as_ref().and_then(|m| m.animator.as_ref().map(|a| m.anim.machine.value(a, p))) {
+                            Some(v) => v,
+                            None => return Err("`param` needs a Mesh with an Animator".into()),
+                        };
+                        return Ok(Value::Num(v as f64));
+                    }
+                    // inverse kinematics
+                    ("ik_look", [target]) => {
+                        let point = match target {
+                            Value::Nil => None,
+                            Value::Entity(o) => Some(self.scene.world_matrix(*o).transform_point3(Vec3::ZERO) + Vec3::Y * 1.5),
+                            v => Some(from_v(v, "ik_look")?),
+                        };
+                        let Some(m) = &mut self.entity(id)?.mesh else { return Err("`ik_look` needs a rigged model".into()) };
+                        m.ik.look = true;
+                        m.anim.look = point;
+                    }
+                    ("ik_reach", [Value::Text(side), target]) => {
+                        let i = match &**side {
+                            "left" => 0,
+                            "right" => 1,
+                            _ => return Err("`ik_reach` expects \"left\" or \"right\"".into()),
+                        };
+                        let point = match target {
+                            Value::Nil => None,
+                            Value::Entity(o) => Some(self.scene.world_matrix(*o).transform_point3(Vec3::ZERO)),
+                            v => Some(from_v(v, "ik_reach")?),
+                        };
+                        let Some(m) = &mut self.entity(id)?.mesh else { return Err("`ik_reach` needs a rigged model".into()) };
+                        m.anim.hands[i] = point;
+                    }
+                    ("foot_ik", [Value::Bool(on)]) => {
+                        let Some(m) = &mut self.entity(id)?.mesh else { return Err("`foot_ik` needs a rigged model".into()) };
+                        m.ik.feet = *on;
+                    }
                     ("child", [Value::Text(n)]) => {
                         let found = self
                             .scene
@@ -798,7 +884,20 @@ impl Host for EngineHost<'_> {
                     Ok(Value::Nil)
                 }
                 ("fx", "clear", []) => {
-                    self.fx.list.clear();
+                    self.fx.clear();
+                    Ok(Value::Nil)
+                }
+                // fx.play("torch", position) or fx.play("effects/smoke.cryofx", position): one
+                // cycle of an emitter at a place (a looping one plays for its duration)
+                ("fx", "play", [Value::Text(what), pos, rest @ ..]) => {
+                    let p = from_v(pos, "fx.play")?;
+                    let mut e = crate::fx::load_effect(self.project_dir, what)?;
+                    match rest {
+                        [] => {}
+                        [Value::Num(secs)] => e.duration = (*secs as f32).max(0.05),
+                        _ => return Err("`fx.play` expects (effect, position) or (effect, position, seconds)".into()),
+                    }
+                    self.fx.play(e, glam::Mat4::from_translation(p));
                     Ok(Value::Nil)
                 }
                 ("save", "set", [Value::Text(k), v]) => {
@@ -1749,7 +1848,8 @@ impl Runtime {
         }
         self.flush(scene, input, dt as f64, logs);
 
-        self.fx.update(dt);
+        // particles: the scene's emitters, the effects scripts played, every particle moving
+        self.fx.run(scene, dt);
 
         // skeletal animation of rigged models
         for e in &mut scene.entities {
@@ -1816,6 +1916,50 @@ mod tests {
         assert!(errs.is_empty(), "{errs:?}");
         assert!((scene.get(cube).unwrap().position.x - 10.0).abs() < 1e-3);
         assert!(scene.find_by_name("Ground").is_none());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn scripts_drive_the_animator_layers_and_ik() {
+        let dir = std::env::temp_dir().join(format!("cryo_test_anim_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("scripts")).unwrap();
+        std::fs::write(
+            dir.join("scripts/A.cryo"),
+            "script A {\n var t = 0\n\
+             on update(dt) {\n t += dt\n self.set_param(\"speed\", 4)\n\
+               if t > 0.3 and t < 0.35 { self.trigger(\"attack\") }\n\
+               self.layer(\"Wave\", 0.5, \"Joint2\")\n\
+               self.ik_look(vec3(3, 1, 0))\n\
+               self.ik_reach(\"left\", nil)\n\
+               hud(self.anim_state + \" \" + str(self.param(\"speed\")))\n }\n}",
+        )
+        .unwrap();
+        let mut scene = Scene::default_scene();
+        let cube = scene.find_by_name("Cube").unwrap();
+        {
+            let m = scene.get_mut(cube).unwrap().mesh.as_mut().unwrap();
+            let clips: Vec<String> = ["Idle", "Walk", "Run", "Attack1"].iter().map(|s| s.to_string()).collect();
+            m.animator = Some(crate::animator::Animator::from_clips(&clips));
+        }
+        scene.get_mut(cube).unwrap().script = Some(ScriptRef { path: "scripts/A.cryo".into(), props: Default::default() });
+        let mut logs = vec![];
+        let mut rt = Runtime::start(&mut scene, &dir, &mut logs);
+        let input = InputState::default();
+        let mut seen = vec![];
+        for _ in 0..40 {
+            rt.update(&mut scene, &input, 0.05, &mut logs);
+            seen.push(rt.hud.clone());
+        }
+        let errs: Vec<_> = logs.iter().filter(|l| l.level == LogLevel::Error).map(|l| l.text.clone()).collect();
+        assert!(errs.is_empty(), "{errs:?}");
+        assert!(seen.iter().any(|h| h == "Move 4"), "{seen:?}");
+        assert!(seen.iter().any(|h| h == "Attack1 4"), "{seen:?}");
+        let m = scene.get(cube).unwrap().mesh.as_ref().unwrap();
+        assert_eq!(m.layers.len(), 1);
+        assert_eq!(m.layers[0].mask, "Joint2");
+        assert!((m.layers[0].weight - 0.5).abs() < 1e-4, "faded in to its weight");
+        assert_eq!(m.anim.look, Some(Vec3::new(3.0, 1.0, 0.0)));
+        assert!(m.ik.look);
         std::fs::remove_dir_all(dir).ok();
     }
 
@@ -2601,6 +2745,47 @@ mod tests {
         rt.send_for_test(boss, "hide", vec![]);
         rt.update(&mut scene, &idle, 0.02, &mut logs);
         assert_eq!(rt.take_menu_request().as_deref(), Some(""));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn emitters_run_while_playing_and_scripts_play_and_stop_effects() {
+        let dir = std::env::temp_dir().join(format!("cryo_fxrt_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("scripts")).unwrap();
+        std::fs::create_dir_all(dir.join("effects")).unwrap();
+        std::fs::write(dir.join("effects/puff.cryofx"), serde_json::to_string(&crate::fx::effect("smoke").unwrap()).unwrap()).unwrap();
+        std::fs::write(
+            dir.join("scripts/Fire.cryo"),
+            "script Fire {\n var was = false\n on start() {\n was = self.emitting\n fx.play(\"sparks\", vec3(5, 1, 0), 0.3)\n fx.play(\"effects/puff.cryofx\", vec3(-5, 0, 0))\n }\n on douse() {\n self.emitting = false\n hud(\"was \" + was + \" now \" + self.emitting)\n }\n}",
+        )
+        .unwrap();
+        let mut scene = Scene::empty();
+        let fire = scene.add_empty("Fire");
+        {
+            let e = scene.get_mut(fire).unwrap();
+            e.emitter = crate::fx::effect("campfire");
+            e.script = Some(ScriptRef { path: "scripts/Fire.cryo".into(), ..Default::default() });
+        }
+        let mut logs = vec![];
+        let mut rt = Runtime::start(&mut scene, &dir, &mut logs);
+        let idle = InputState::default();
+        for _ in 0..30 {
+            rt.update(&mut scene, &idle, 1.0 / 30.0, &mut logs);
+        }
+        let errors: Vec<&str> = logs.iter().filter(|l| l.level == LogLevel::Error).map(|l| l.text.as_str()).collect();
+        assert!(errors.is_empty(), "{errors:?}");
+        // the campfire burns, lights its surroundings, and the two played effects showed up
+        assert!(rt.fx.list.iter().filter(|p| p.pos.x.abs() < 1.0).count() > 20, "campfire particles");
+        assert_eq!(rt.fx.lights.len(), 1);
+        assert!(rt.fx.list.iter().any(|p| p.pos.x < -3.0), "the smoke effect from the file");
+        // doused by a script: no more light, the flames die out
+        rt.send_for_test(fire, "douse", vec![]);
+        for _ in 0..60 {
+            rt.update(&mut scene, &idle, 1.0 / 30.0, &mut logs);
+        }
+        assert_eq!(rt.hud, "was true now false");
+        assert!(rt.fx.lights.is_empty());
+        assert_eq!(rt.fx.list.iter().filter(|p| p.pos.x.abs() < 1.0 && p.glow).count(), 0);
         std::fs::remove_dir_all(dir).ok();
     }
 

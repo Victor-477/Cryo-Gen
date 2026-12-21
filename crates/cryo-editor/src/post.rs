@@ -166,8 +166,36 @@ uniform float u_ssao;
 uniform float u_bloom_amount;
 uniform float u_ssr;
 uniform float u_gi;
+uniform float u_upscale;
+// Catmull-Rom filtering in 9 bilinear taps: a picture drawn smaller than the screen is
+// enlarged sharply instead of softly (bilinear stretching looks blurred and blocky).
+vec4 sharp_sample(vec2 uv) {
+    vec2 size = vec2(textureSize(u_color, 0));
+    vec2 pos = uv * size;
+    vec2 c = floor(pos - 0.5) + 0.5;
+    vec2 f = pos - c;
+    vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    vec2 w3 = f * f * (-0.5 + 0.5 * f);
+    vec2 w12 = w1 + w2;
+    vec2 t0 = (c - 1.0) / size;
+    vec2 t3 = (c + 2.0) / size;
+    vec2 t12 = (c + w2 / w12) / size;
+    vec4 r = vec4(0.0);
+    r += texture(u_color, vec2(t0.x, t0.y)) * w0.x * w0.y;
+    r += texture(u_color, vec2(t12.x, t0.y)) * w12.x * w0.y;
+    r += texture(u_color, vec2(t3.x, t0.y)) * w3.x * w0.y;
+    r += texture(u_color, vec2(t0.x, t12.y)) * w0.x * w12.y;
+    r += texture(u_color, vec2(t12.x, t12.y)) * w12.x * w12.y;
+    r += texture(u_color, vec2(t3.x, t12.y)) * w3.x * w12.y;
+    r += texture(u_color, vec2(t0.x, t3.y)) * w0.x * w3.y;
+    r += texture(u_color, vec2(t12.x, t3.y)) * w12.x * w3.y;
+    r += texture(u_color, vec2(t3.x, t3.y)) * w3.x * w3.y;
+    return max(r, vec4(0.0));
+}
 void main() {
-    vec4 src = texture(u_color, v_uv);
+    vec4 src = u_upscale > 0.0 ? sharp_sample(v_uv) : texture(u_color, v_uv);
     vec3 col = src.rgb;
     if (any(isnan(col)) || any(isinf(col))) col = vec3(64.0);
     float depth = texture(u_depth, v_uv).r;
@@ -225,6 +253,13 @@ void main() {
             float fade = e.x * e.y * (1.0 - smoothstep(18.0, 40.0, travelled));
             col = mix(col, texture(u_color, hit_uv).rgb, clamp(src.a * u_ssr * fade, 0.0, 1.0));
         }
+    }
+    if (u_upscale > 0.0) {
+        // a touch of sharpening brings back the detail lost by drawing smaller
+        vec3 n = texture(u_color, v_uv + vec2(u_texel.x, 0.0)).rgb + texture(u_color, v_uv - vec2(u_texel.x, 0.0)).rgb
+               + texture(u_color, v_uv + vec2(0.0, u_texel.y)).rgb + texture(u_color, v_uv - vec2(0.0, u_texel.y)).rgb;
+        vec3 detail = col - n * 0.25;
+        col = max(col + detail * u_upscale, vec3(0.0));
     }
     col += texture(u_bloom, v_uv).rgb * u_bloom_amount;
     // filmic tone curve, then gamma

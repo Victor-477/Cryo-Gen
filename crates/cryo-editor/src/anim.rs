@@ -40,17 +40,19 @@ pub enum Ease {
     Overshoot,
     /// Bounces on arrival, like a ball on the floor.
     Bounce,
+    /// A curve shaped by two handles (drawn in the Curves view of the Timeline).
+    Curve,
 }
 
 impl Ease {
-    pub const ALL: [Ease; 7] =
-        [Ease::Smooth, Ease::Linear, Ease::Step, Ease::EaseIn, Ease::EaseOut, Ease::Overshoot, Ease::Bounce];
+    pub const ALL: [Ease; 8] =
+        [Ease::Smooth, Ease::Linear, Ease::Step, Ease::EaseIn, Ease::EaseOut, Ease::Overshoot, Ease::Bounce, Ease::Curve];
 
     /// Maps the progress between two keys (0 to 1) to how much of the way is covered.
     pub fn apply(self, k: f32) -> f32 {
         match self {
             Ease::Linear => k,
-            Ease::Smooth => k * k * (3.0 - 2.0 * k),
+            Ease::Smooth | Ease::Curve => k * k * (3.0 - 2.0 * k),
             Ease::Step => 0.0,
             Ease::EaseIn => k * k * k,
             Ease::EaseOut => 1.0 - (1.0 - k).powi(3),
@@ -77,6 +79,27 @@ impl Ease {
     }
 }
 
+/// The default handles of a curve: the same shape as Smooth.
+pub const SMOOTH_HANDLES: [f32; 4] = [0.42, 0.0, 0.58, 1.0];
+
+/// A cubic Bézier from (0,0) to (1,1) with handles (x1,y1) and (x2,y2), like CSS
+/// `cubic-bezier`: the progress covered at time fraction `k`.
+pub fn bezier(h: [f32; 4], k: f32) -> f32 {
+    let [x1, y1, x2, y2] = [h[0].clamp(0.0, 1.0), h[1], h[2].clamp(0.0, 1.0), h[3]];
+    let curve = |a: f32, b: f32, s: f32| 3.0 * a * s * (1.0 - s) * (1.0 - s) + 3.0 * b * s * s * (1.0 - s) + s * s * s;
+    // find s with x(s) = k (x is monotonic because the handles stay inside 0..1)
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    for _ in 0..30 {
+        let mid = (lo + hi) * 0.5;
+        if curve(x1, x2, mid) < k {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    curve(y1, y2, (lo + hi) * 0.5)
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Key {
     pub t: f32,
@@ -84,6 +107,32 @@ pub struct Key {
     /// Applies to the stretch that starts at this key.
     #[serde(default)]
     pub ease: Ease,
+    /// Handles of the curve when `ease` is Curve.
+    #[serde(default = "smooth_handles", skip_serializing_if = "is_smooth")]
+    pub handles: [f32; 4],
+}
+
+fn smooth_handles() -> [f32; 4] {
+    SMOOTH_HANDLES
+}
+
+fn is_smooth(h: &[f32; 4]) -> bool {
+    *h == SMOOTH_HANDLES
+}
+
+impl Key {
+    pub fn new(t: f32, value: [f32; 3]) -> Key {
+        Key { t, value, ease: Ease::default(), handles: SMOOTH_HANDLES }
+    }
+
+    /// The progress at fraction `k` of the stretch that starts at this key.
+    pub fn progress(&self, k: f32) -> f32 {
+        if self.ease == Ease::Curve {
+            bezier(self.handles, k)
+        } else {
+            self.ease.apply(k)
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -105,7 +154,7 @@ impl Track {
             if t < b.t {
                 let span = (b.t - a.t).max(1e-6);
                 let mut k = ((t - a.t) / span).clamp(0.0, 1.0);
-                k = a.ease.apply(k);
+                k = a.progress(k);
                 return Some(Vec3::from_array(a.value).lerp(Vec3::from_array(b.value), k).to_array());
             }
         }
@@ -119,7 +168,7 @@ impl Track {
             return i;
         }
         let i = self.keys.iter().position(|k| k.t > t).unwrap_or(self.keys.len());
-        self.keys.insert(i, Key { t, value, ease: Ease::default() });
+        self.keys.insert(i, Key::new(t, value));
         i
     }
 
@@ -224,6 +273,39 @@ impl Clip {
         &mut self.tracks[i]
     }
 
+    /// Copies of keys (track entity and property, time relative to the first one).
+    pub fn copy_keys(&self, picks: &[(usize, usize)]) -> Vec<CopiedKey> {
+        let mut out: Vec<CopiedKey> = picks
+            .iter()
+            .filter_map(|(ti, ki)| {
+                let tr = self.tracks.get(*ti)?;
+                Some(CopiedKey { entity: tr.entity, property: tr.property, key: tr.keys.get(*ki)?.clone() })
+            })
+            .collect();
+        let first = out.iter().map(|c| c.key.t).fold(f32::INFINITY, f32::min);
+        for c in &mut out {
+            c.key.t -= first;
+        }
+        out
+    }
+
+    /// Pastes copied keys starting at time `at` (on their tracks, created if needed);
+    /// `entity` moves them all to another entity. Returns the pasted (track, key) pairs.
+    pub fn paste_keys(&mut self, keys: &[CopiedKey], at: f32, entity: Option<u64>) -> Vec<(usize, usize)> {
+        let mut placed = vec![];
+        for c in keys {
+            let e = entity.unwrap_or(c.entity);
+            let t = (at + c.key.t).clamp(0.0, self.duration);
+            let track = self.track_mut(e, c.property);
+            let ki = track.set_key(t, c.key.value);
+            track.keys[ki].ease = c.key.ease;
+            track.keys[ki].handles = c.key.handles;
+            let ti = self.tracks.iter().position(|tr| tr.entity == e && tr.property == c.property).unwrap_or(0);
+            placed.push((ti, ki));
+        }
+        placed
+    }
+
     /// Writes every track's value at time `t` into the scene.
     pub fn apply(&self, scene: &mut Scene, t: f32) {
         for track in &self.tracks {
@@ -260,6 +342,14 @@ impl Clip {
     }
 }
 
+/// A key on the clipboard.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CopiedKey {
+    pub entity: u64,
+    pub property: Property,
+    pub key: Key,
+}
+
 /// Current value of a property on an entity (what a new key records).
 pub fn read_property(scene: &Scene, entity: u64, property: Property) -> Option<[f32; 3]> {
     let e = scene.get(entity)?;
@@ -289,7 +379,7 @@ mod tests {
         Track {
             entity: 1,
             property: Property::Position,
-            keys: keys.iter().map(|(t, x, ease)| Key { t: *t, value: [*x, 0.0, 0.0], ease: *ease }).collect(),
+            keys: keys.iter().map(|(t, x, ease)| Key { ease: *ease, ..Key::new(*t, [*x, 0.0, 0.0]) }).collect(),
         }
     }
 
@@ -310,6 +400,37 @@ mod tests {
         let smooth = track(&[(0.0, 0.0, Ease::Smooth), (2.0, 10.0, Ease::Smooth)]);
         assert!(smooth.sample(0.5).unwrap()[0] < 2.5, "starts slowly");
         assert!((smooth.sample(1.0).unwrap()[0] - 5.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn curves_follow_their_handles_and_keys_copy_and_paste() {
+        // the default handles give the same shape as Smooth
+        for k in [0.1, 0.3, 0.5, 0.8] {
+            assert!((bezier(SMOOTH_HANDLES, k) - Ease::Smooth.apply(k)).abs() < 0.03, "{k}");
+        }
+        assert!((bezier([0.0, 0.0, 1.0, 1.0], 0.37) - 0.37).abs() < 1e-3, "straight handles are linear");
+        assert!(bezier([0.2, 1.6, 0.4, 1.0], 0.5) > 1.0, "handles above 1 overshoot");
+        let mut tr = track(&[(0.0, 0.0, Ease::Curve), (1.0, 10.0, Ease::Linear)]);
+        tr.keys[0].handles = [0.9, 0.0, 1.0, 0.1]; // very slow start
+        assert!(tr.sample(0.5).unwrap()[0] < 1.0);
+
+        let mut clip = Clip::new("c");
+        clip.tracks.push(tr);
+        let copied = clip.copy_keys(&[(0, 0), (0, 1)]);
+        assert_eq!(copied.len(), 2);
+        let placed = clip.paste_keys(&copied, 2.0, Some(9));
+        assert_eq!(placed.len(), 2);
+        let t9 = clip.tracks.iter().find(|t| t.entity == 9).unwrap();
+        assert_eq!(t9.keys.iter().map(|k| k.t).collect::<Vec<_>>(), [2.0, 3.0]);
+        assert_eq!(t9.keys[0].ease, Ease::Curve);
+        assert_eq!(t9.keys[0].handles, [0.9, 0.0, 1.0, 0.1]);
+        // keys pasted past the end stop at the end of the clip
+        clip.paste_keys(&copied, 2.5, Some(9));
+        let t9 = clip.tracks.iter().find(|t| t.entity == 9).unwrap();
+        assert!(t9.keys.iter().all(|k| k.t <= clip.duration));
+        // old files without handles still load
+        let k: Key = serde_json::from_str(r#"{"t":1.0,"value":[1,2,3],"ease":"Linear"}"#).unwrap();
+        assert_eq!(k.handles, SMOOTH_HANDLES);
     }
 
     #[test]

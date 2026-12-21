@@ -64,6 +64,8 @@ pub struct Skin {
 
 /// The node tree of a glTF file with its skins and animation clips.
 pub struct Skeleton {
+    /// Name of every node (may be empty).
+    pub names: Vec<String>,
     /// Rest pose of every node.
     pub rest: Vec<Trs>,
     pub parents: Vec<Option<usize>>,
@@ -76,6 +78,32 @@ pub struct Skeleton {
 impl Skeleton {
     pub fn clip_index(&self, name: &str) -> Option<usize> {
         self.clips.iter().position(|c| c.name == name)
+    }
+
+    /// Length of a clip in seconds (0 when there is no such clip).
+    pub fn duration(&self, clip: Option<usize>) -> f32 {
+        clip.and_then(|c| self.clips.get(c)).map(|c| c.duration).unwrap_or(0.0)
+    }
+
+    /// The node with this name (exact first, then ignoring case).
+    pub fn node(&self, name: &str) -> Option<usize> {
+        if name.is_empty() {
+            return None;
+        }
+        self.names.iter().position(|n| n == name).or_else(|| self.names.iter().position(|n| n.eq_ignore_ascii_case(name)))
+    }
+
+    /// Whether `node` is `root` or hangs below it.
+    pub fn is_under(&self, mut node: usize, root: usize) -> bool {
+        loop {
+            if node == root {
+                return true;
+            }
+            match self.parents.get(node).copied().flatten() {
+                Some(p) => node = p,
+                None => return false,
+            }
+        }
     }
 
     /// Local transform of every node at time `t` of a clip (`None` gives the rest pose).

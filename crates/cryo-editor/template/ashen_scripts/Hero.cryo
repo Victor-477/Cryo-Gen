@@ -142,7 +142,8 @@ script Hero {
 
     on level_up(n) {
         health = top()
-        fx.burst(self.position + vec3(0, 1, 0), "magic", 50)
+        fx.burst(self.position + vec3(0, 1, 0), "heal", 50)
+        fx.play("magic", self.position, 0.8)
     }
 
     // the skill bar (1-4): each skill was learned in the talent tree (T)
@@ -187,7 +188,7 @@ script Hero {
             }
         } else if id == "second_wind" {
             health = min(top(), health + top() / 3)
-            fx.burst(self.position + vec3(0, 1, 0), "magic", 40)
+            fx.burst(self.position + vec3(0, 1, 0), "heal", 40)
             audio.play("sounds/heal.wav", 0.9)
         }
     }

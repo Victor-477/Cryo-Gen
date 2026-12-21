@@ -1,14 +1,31 @@
 //! Audio: sound effects and music (.wav, .ogg, .mp3) through rodio.
 
+use rodio::mixer::Mixer;
 use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player};
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// Where the sound goes: the computer's output, or a mixer read by someone else (a WAV file
+/// with `CRYO_AUDIO_CAPTURE=file.wav`, or a test).
+enum Output {
+    Device(MixerDeviceSink),
+    Mixer(Mixer),
+}
+
+impl Output {
+    fn mixer(&self) -> &Mixer {
+        match self {
+            Output::Device(d) => d.mixer(),
+            Output::Mixer(m) => m,
+        }
+    }
+}
+
 pub struct Audio {
     project_dir: PathBuf,
-    sink: Option<MixerDeviceSink>,
+    sink: Option<Output>,
     tried: bool,
     files: HashMap<String, Arc<[u8]>>,
     /// Sound effects playing, with the volume each was asked for.
@@ -43,10 +60,16 @@ impl Audio {
     fn open(&mut self) -> Result<(), String> {
         if self.sink.is_none() && !self.tried {
             self.tried = true;
+            // CRYO_AUDIO_CAPTURE=out.wav: what the game would play is written to a file, in real
+            // time (for testing sound on computers without a sound card)
+            if let Ok(path) = std::env::var("CRYO_AUDIO_CAPTURE") {
+                self.sink = Some(Output::Mixer(capture_to_file(PathBuf::from(path))));
+                return Ok(());
+            }
             match DeviceSinkBuilder::open_default_sink() {
                 Ok(mut s) => {
                     s.log_on_drop(false);
-                    self.sink = Some(s);
+                    self.sink = Some(Output::Device(s));
                 }
                 Err(e) => return Err(format!("audio output unavailable ({e}); the game continues without sound")),
             }
@@ -63,6 +86,16 @@ impl Audio {
         let data: Arc<[u8]> = Arc::from(data);
         self.files.insert(rel.to_string(), data.clone());
         Ok(data)
+    }
+
+    /// An Audio whose sound is mixed into the returned source instead of a sound card (tests).
+    #[cfg(test)]
+    pub fn with_mixer(project_dir: PathBuf) -> (Audio, rodio::mixer::MixerSource) {
+        let (mixer, source) = rodio::mixer::mixer(std::num::NonZero::new(2).unwrap(), std::num::NonZero::new(44_100).unwrap());
+        let mut a = Audio::new(project_dir);
+        a.sink = Some(Output::Mixer(mixer));
+        a.tried = true;
+        (a, source)
     }
 
     /// Plays a sound effect once. Returns a (non-fatal) warning if there is no sound output.
@@ -157,6 +190,55 @@ impl Audio {
     }
 }
 
+/// A mixer whose sound is written to a WAV file (stereo, 16-bit, 44.1 kHz) at the pace of
+/// a real sound card, by a thread of its own.
+fn capture_to_file(path: PathBuf) -> Mixer {
+    use std::io::Write;
+    let (mixer, mut source) = rodio::mixer::mixer(std::num::NonZero::new(2).unwrap(), std::num::NonZero::new(44_100).unwrap());
+    std::thread::spawn(move || {
+        let Ok(mut f) = std::fs::File::create(&path) else { return };
+        // a header for a long file: readers stop at the real end
+        let mut h = Vec::with_capacity(44);
+        h.extend_from_slice(b"RIFF");
+        h.extend_from_slice(&u32::MAX.to_le_bytes());
+        h.extend_from_slice(b"WAVEfmt ");
+        h.extend_from_slice(&16u32.to_le_bytes());
+        h.extend_from_slice(&1u16.to_le_bytes());
+        h.extend_from_slice(&2u16.to_le_bytes());
+        h.extend_from_slice(&44_100u32.to_le_bytes());
+        h.extend_from_slice(&(44_100u32 * 4).to_le_bytes());
+        h.extend_from_slice(&4u16.to_le_bytes());
+        h.extend_from_slice(&16u16.to_le_bytes());
+        h.extend_from_slice(b"data");
+        h.extend_from_slice(&(u32::MAX - 44).to_le_bytes());
+        if f.write_all(&h).is_err() {
+            return;
+        }
+        let start = std::time::Instant::now();
+        let mut frames: u64 = 0;
+        // at most ten minutes, so a forgotten capture cannot fill the disk
+        while frames < 44_100 * 600 {
+            let due = (start.elapsed().as_secs_f64() * 44_100.0) as u64;
+            if due <= frames {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                continue;
+            }
+            let mut buf = Vec::with_capacity(((due - frames) * 4) as usize);
+            for _ in frames..due {
+                for _ in 0..2 {
+                    let v = source.next().unwrap_or(0.0).clamp(-1.0, 1.0);
+                    buf.extend_from_slice(&((v * 32767.0) as i16).to_le_bytes());
+                }
+            }
+            frames = due;
+            if f.write_all(&buf).and_then(|_| f.flush()).is_err() {
+                return;
+            }
+        }
+    });
+    mixer
+}
+
 /// Generates a WAV file (mono, 16-bit) from a wave function — used for the sample sounds.
 pub fn synth_wav(seconds: f32, f: impl Fn(f32) -> f32) -> Vec<u8> {
     let rate = 44_100u32;
@@ -192,5 +274,73 @@ mod tests {
         assert_eq!(&wav[..4], b"RIFF");
         let dec = Decoder::new(Cursor::new(wav)).expect("valid WAV");
         assert_eq!(dec.count(), 4410);
+    }
+
+    fn rms(source: &mut impl Iterator<Item = f32>, samples: usize) -> f32 {
+        let mut sum = 0.0;
+        for _ in 0..samples {
+            let v = source.next().unwrap_or(0.0);
+            sum += v * v;
+        }
+        (sum / samples as f32).sqrt()
+    }
+
+    #[test]
+    fn every_bundled_sound_decodes_and_is_heard() {
+        // the free sounds (Kenney, CC0) and the example games' generated ones
+        let mut checked = 0;
+        for (rel, bytes) in crate::free_assets::FILES {
+            if !(rel.ends_with(".wav") || rel.ends_with(".ogg")) {
+                continue;
+            }
+            let dec = Decoder::new(Cursor::new(bytes.to_vec())).unwrap_or_else(|e| panic!("{rel}: {e}"));
+            use rodio::Source;
+            let rate = dec.sample_rate().get() as f32;
+            let ch = dec.channels().get() as f32;
+            let samples: Vec<f32> = dec.collect();
+            let secs = samples.len() as f32 / rate / ch;
+            let loud = (samples.iter().map(|v| v * v).sum::<f32>() / samples.len().max(1) as f32).sqrt();
+            assert!(secs > 0.03 && secs < 20.0, "{rel}: {secs} s");
+            assert!(loud > 0.003, "{rel} is silent ({loud})");
+            checked += 1;
+        }
+        assert!(checked >= 14);
+    }
+
+    #[test]
+    fn sounds_reach_the_mix_with_the_players_volumes() {
+        let dir = std::env::temp_dir().join(format!("cryo_audio_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sounds")).unwrap();
+        crate::free_assets::write(&dir).unwrap();
+        std::fs::write(dir.join("sounds/tone.wav"), synth_wav(2.0, |t| (t * 440.0 * std::f32::consts::TAU).sin() * 0.5)).unwrap();
+        let (mut a, mut out) = Audio::with_mixer(dir.clone());
+        // nothing playing: silence
+        assert!(rms(&mut out, 4410) < 1e-4);
+        // a menu click and the level-up jingle are heard
+        assert!(a.play("sounds/ui_click3.wav", 1.0).unwrap().is_none());
+        assert!(rms(&mut out, 8820) > 0.01, "the click is heard");
+        a.play("sounds/jingle_level_up.ogg", 1.0).unwrap();
+        assert!(rms(&mut out, 44_100) > 0.01, "the jingle is heard");
+        // music at full, then the music slider at zero silences it
+        a.stop_all();
+        a.music("sounds/tone.wav", 1.0).unwrap();
+        let full = rms(&mut out, 8820);
+        assert!(full > 0.2, "music: {full}");
+        a.set_mix(1.0, 0.0, 1.0);
+        let _ = rms(&mut out, 2205); // the change lands at the next block
+        assert!(rms(&mut out, 8820) < 0.01, "the music slider silences music");
+        // the effects slider at half: an effect is quieter than at full
+        a.stop_all();
+        a.set_mix(1.0, 1.0, 1.0);
+        a.play("sounds/tone.wav", 1.0).unwrap();
+        let loud = rms(&mut out, 8820);
+        a.stop_all();
+        a.set_mix(1.0, 1.0, 0.5);
+        a.play("sounds/tone.wav", 1.0).unwrap();
+        let half = rms(&mut out, 8820);
+        assert!(half < loud * 0.7 && half > loud * 0.3, "half volume: {half} vs {loud}");
+        // a missing file is an error, not a crash
+        assert!(a.play("sounds/none.wav", 1.0).is_err());
+        std::fs::remove_dir_all(dir).ok();
     }
 }

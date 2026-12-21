@@ -1,0 +1,14 @@
+# start hold input   (seconds since the game started)
+50 2.5 pad_down
+56 2.5 pad_a
+66 2.5 pad_b
+72 2.5 pad_up
+78 2.5 pad_a
+90 2.5 pad_a
+100 12 ly=1
+100 12 rx=0.4
+116 2.5 pad_select
+126 2.5 pad_rb
+134 2.5 pad_b
+140 2.5 pad_start
+150 2.5 pad_start

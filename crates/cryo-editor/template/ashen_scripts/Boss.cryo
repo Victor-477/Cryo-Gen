@@ -59,6 +59,14 @@ script Boss {
             r.y += wrap(yaw - r.y, -180, 180) * min(1, dt * 7)
             model.rotation = r
         }
+        // the head follows the knight while the Warden is awake (inverse kinematics)
+        if model != nil {
+            if hero != nil and current_state() != "asleep" and current_state() != "dead" {
+                model.ik_look(hero)
+            } else {
+                model.ik_look(nil)
+            }
+        }
         if current_state() != "asleep" and current_state() != "dead" {
             bar("!The Ashen Warden", max(health, 0) / max_health, vec3(0.75, 0.3, 0.1))
         }

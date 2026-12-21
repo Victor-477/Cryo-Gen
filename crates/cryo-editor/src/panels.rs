@@ -15,6 +15,8 @@ fn entity_icon(e: &Entity) -> &'static str {
         "🎥"
     } else if e.light.is_some() {
         "☀"
+    } else if e.emitter.is_some() {
+        "✨"
     } else if e.mesh.is_some() {
         "■"
     } else {
@@ -253,6 +255,7 @@ impl State {
                 .and_then(|m| m.model.clone())
                 .and_then(|p| self.assets.model(&p));
             let mut fit_size = false;
+            let mut fx_to_save: Option<(String, crate::fx::Emitter)> = None;
             let mut edit_mesh = false;
             let editing_mesh = self.mesh_edit.is_some();
 
@@ -260,6 +263,12 @@ impl State {
                 Some(path) => self.assets.clip_names(&path),
                 None => vec![],
             };
+            let bones: Vec<String> = model_info
+                .as_ref()
+                .and_then(|md| md.skeleton.as_ref())
+                .map(|sk| sk.names.iter().filter(|n| !n.is_empty()).cloned().collect())
+                .unwrap_or_default();
+            let mut open_graph = false;
             let e = self.scene.get_mut(id).unwrap();
             ui.horizontal(|ui| {
                 ui.checkbox(&mut e.visible, "").on_hover_text(tr!("Visible", "Visível"));
@@ -349,22 +358,8 @@ impl State {
                     } else {
                         ui.label(RichText::new(tr!("Editing in the Scene tab...", "Editando na aba Cena...")).weak());
                     }
-                    if !clips.is_empty() {
-                        row(ui, tr!("Animation", "Animação"), |ui| {
-                            let shown = if m.animation.is_empty() { tr!("(rest pose)", "(pose parada)") } else { m.animation.clone() };
-                            egui::ComboBox::from_id_salt("skel_anim").selected_text(shown).show_ui(ui, |ui| {
-                                if ui.selectable_label(m.animation.is_empty(), tr!("(rest pose)", "(pose parada)")).clicked() {
-                                    m.play_animation("", false);
-                                }
-                                for c in &clips {
-                                    if ui.selectable_label(&m.animation == c, c).clicked() {
-                                        m.play_animation(c, false);
-                                    }
-                                }
-                            });
-                        });
-                        row(ui, tr!("Speed", "Velocidade"), |ui| ui.add(DragValue::new(&mut m.anim_speed).speed(0.02).range(-4.0..=4.0).suffix("x")));
-                        row(ui, tr!("Loop", "Repetir"), |ui| ui.checkbox(&mut m.anim_loop, ""));
+                    if !clips.is_empty() && crate::anim_ui::rig_rows(ui, m, &clips, &bones) {
+                        open_graph = true;
                     }
                     row(ui, tr!("Texture", "Textura"), |ui| {
                         let shown = m.texture.as_deref().map(file_name).unwrap_or_else(|| tr!("(none)", "(nenhuma)").into());
@@ -436,6 +431,111 @@ impl State {
                 });
                 if remove {
                     e.camera = None;
+                }
+            }
+
+            if let Some(em) = &mut e.emitter {
+                let mut save_as = false;
+                let remove = component(ui, "particles", tr!("✨ Particles", "✨ Partículas"), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut em.playing, tr!("Emitting", "Emitindo")).on_hover_text(tr!("Scripts: self.emitting = false", "Scripts: self.emitting = false"));
+                        egui::ComboBox::from_id_salt("fx_preset").selected_text(tr!("Start from…", "Começar de…")).show_ui(ui, |ui| {
+                            for name in crate::fx::EFFECTS {
+                                if ui.selectable_label(false, crate::app::effect_name(name)).clicked() {
+                                    let playing = em.playing;
+                                    *em = crate::fx::effect(name).unwrap();
+                                    em.playing = playing;
+                                }
+                            }
+                        });
+                        if ui.small_button(tr!("Save as effect…", "Salvar como efeito…")).on_hover_text(tr!("Writes a .cryofx file: Create > Effect places it, scripts play it with fx.play(\"effects/name.cryofx\", position)", "Grava um arquivo .cryofx: Criar > Efeito coloca na cena, scripts tocam com fx.play(\"effects/nome.cryofx\", posição)")).clicked() {
+                            save_as = true;
+                        }
+                    });
+                    egui::CollapsingHeader::new(tr!("Emission", "Emissão")).default_open(true).show(ui, |ui| {
+                        row(ui, tr!("Per second", "Por segundo"), |ui| ui.add(egui::Slider::new(&mut em.rate, 0.0..=500.0).logarithmic(true)));
+                        row(ui, tr!("Burst", "Rajada"), |ui| ui.add(DragValue::new(&mut em.burst).range(0..=600)).on_hover_text(tr!("Particles at once when a cycle starts", "Partículas de uma vez quando um ciclo começa")));
+                        row(ui, tr!("Cycle", "Ciclo"), |ui| {
+                            ui.add(DragValue::new(&mut em.duration).speed(0.05).range(0.05..=60.0).suffix(" s"));
+                            ui.checkbox(&mut em.looping, tr!("repeat", "repetir"));
+                        });
+                        row(ui, tr!("Shape", "Forma"), |ui| {
+                            egui::ComboBox::from_id_salt("fx_shape").selected_text(shape_label(&em.shape)).show_ui(ui, |ui| {
+                                for s in ["point", "sphere", "box", "cone", "ring"] {
+                                    ui.selectable_value(&mut em.shape, s.to_string(), shape_label(s));
+                                }
+                            });
+                        });
+                        match em.shape.as_str() {
+                            "box" => {
+                                let mut v = Vec3::from(em.box_size);
+                                if vec3_row(ui, tr!("Box size", "Tamanho da caixa"), &mut v, 0.05) {
+                                    em.box_size = v.max(Vec3::ZERO).to_array();
+                                }
+                            }
+                            "cone" => {
+                                row(ui, tr!("Opening", "Abertura"), |ui| ui.add(egui::Slider::new(&mut em.cone, 0.0..=89.0).suffix("°")));
+                                row(ui, tr!("Radius", "Raio"), |ui| ui.add(egui::Slider::new(&mut em.radius, 0.0..=5.0)));
+                            }
+                            "sphere" | "ring" => {
+                                row(ui, tr!("Radius", "Raio"), |ui| ui.add(egui::Slider::new(&mut em.radius, 0.0..=20.0)));
+                            }
+                            _ => {}
+                        }
+                        row(ui, tr!("Most alive", "Máximo vivas"), |ui| ui.add(DragValue::new(&mut em.max).range(1..=5000)));
+                    });
+                    egui::CollapsingHeader::new(tr!("Motion", "Movimento")).default_open(true).show(ui, |ui| {
+                        row(ui, tr!("Speed", "Velocidade"), |ui| {
+                            ui.add(DragValue::new(&mut em.speed[0]).speed(0.05).range(0.0..=100.0));
+                            ui.add(DragValue::new(&mut em.speed[1]).speed(0.05).range(0.0..=100.0));
+                        });
+                        row(ui, tr!("Life (s)", "Vida (s)"), |ui| {
+                            ui.add(DragValue::new(&mut em.life[0]).speed(0.02).range(0.05..=30.0));
+                            ui.add(DragValue::new(&mut em.life[1]).speed(0.02).range(0.05..=30.0));
+                        });
+                        row(ui, tr!("Gravity", "Gravidade"), |ui| ui.add(egui::Slider::new(&mut em.gravity, -20.0..=10.0))).on_hover_text(tr!("Negative falls, positive rises (hot air)", "Negativo cai, positivo sobe (ar quente)"));
+                        row(ui, tr!("Drag", "Arrasto"), |ui| ui.add(egui::Slider::new(&mut em.drag, 0.0..=5.0)));
+                        row(ui, tr!("Spin (°/s)", "Giro (°/s)"), |ui| ui.add(egui::Slider::new(&mut em.spin, 0.0..=360.0)));
+                        row(ui, tr!("Follows the object", "Segue o objeto"), |ui| ui.checkbox(&mut em.follow, ""));
+                        row(ui, tr!("Bounces on the ground", "Quica no chão"), |ui| {
+                            ui.checkbox(&mut em.collide, "");
+                            if em.collide {
+                                ui.add(DragValue::new(&mut em.floor).speed(0.05).prefix(tr!("at ", "em ")).suffix(" m"));
+                                ui.add(egui::Slider::new(&mut em.bounce, 0.0..=1.0).text(tr!("bounce", "quique")));
+                            }
+                        });
+                    });
+                    egui::CollapsingHeader::new(tr!("Look", "Aparência")).default_open(true).show(ui, |ui| {
+                        row(ui, tr!("Sprite", "Formato"), |ui| {
+                            for s in crate::fx::SPRITES {
+                                ui.selectable_value(&mut em.sprite, s.to_string(), sprite_label(s));
+                            }
+                        });
+                        row(ui, tr!("Size: start, end", "Tamanho: início, fim"), |ui| {
+                            ui.add(DragValue::new(&mut em.size_start).speed(0.01).range(0.0..=20.0));
+                            ui.add(DragValue::new(&mut em.size_end).speed(0.01).range(0.0..=20.0));
+                        });
+                        row(ui, tr!("Colour: start", "Cor: início"), |ui| color_edit(ui, &mut em.color_start));
+                        row(ui, tr!("Colour: end", "Cor: fim"), |ui| color_edit(ui, &mut em.color_end));
+                        row(ui, tr!("Opacity", "Opacidade"), |ui| ui.add(egui::Slider::new(&mut em.alpha, 0.0..=1.0)));
+                        row(ui, tr!("Glows", "Brilha"), |ui| ui.checkbox(&mut em.glow, "").on_hover_text(tr!("Adds light (fire, magic) instead of covering (smoke, dust)", "Soma luz (fogo, magia) em vez de cobrir (fumaça, poeira)")));
+                        row(ui, tr!("Stretch with speed", "Esticar com a velocidade"), |ui| ui.add(egui::Slider::new(&mut em.stretch, 0.0..=0.2)));
+                    });
+                    egui::CollapsingHeader::new(tr!("Light", "Luz")).default_open(em.light > 0.0).show(ui, |ui| {
+                        row(ui, tr!("Brightness", "Brilho"), |ui| ui.add(egui::Slider::new(&mut em.light, 0.0..=8.0))).on_hover_text(tr!("A light at the emitter in its start colour; 0 for none", "Uma luz no emissor com a cor inicial; 0 desliga"));
+                        if em.light > 0.0 {
+                            row(ui, tr!("Reach", "Alcance"), |ui| ui.add(egui::Slider::new(&mut em.light_range, 0.5..=40.0)));
+                            row(ui, tr!("Flicker", "Tremular"), |ui| ui.add(egui::Slider::new(&mut em.flicker, 0.0..=1.0)));
+                        }
+                    });
+                });
+                if save_as {
+                    let em = em.clone();
+                    let name = e.name.clone();
+                    fx_to_save = Some((name, em));
+                }
+                if remove {
+                    e.emitter = None;
                 }
             }
 
@@ -583,11 +683,34 @@ impl State {
                         e.camera = Some(Camera { fov: 60.0, near: 0.1, far: 500.0 });
                         ui.close();
                     }
+                    if e.emitter.is_none() && ui.button(tr!("✨ Particles", "✨ Partículas")).clicked() {
+                        e.emitter = crate::fx::effect("campfire");
+                        ui.close();
+                    }
                 });
             });
 
             if edit_mesh {
                 self.start_mesh_edit(id);
+            }
+            if open_graph {
+                self.anim_graph = Some(crate::anim_ui::GraphUi { entity: id, ..Default::default() });
+            }
+            if let Some((name, em)) = fx_to_save {
+                // effects/<name>.cryofx, never over an existing file
+                let dir = self.project_dir.join("effects");
+                let base: String = name.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
+                let mut rel = format!("effects/{base}.cryofx");
+                let mut n = 2;
+                while self.project_dir.join(&rel).exists() {
+                    rel = format!("effects/{base}_{n}.cryofx");
+                    n += 1;
+                }
+                let res = std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|_| std::fs::write(self.project_dir.join(&rel), serde_json::to_string_pretty(&em).unwrap_or_default()).map_err(|e| e.to_string()));
+                match res {
+                    Ok(()) => self.info(tr!("Effect saved: {rel}", "Efeito salvo: {rel}")),
+                    Err(e) => self.error(e),
+                }
             }
             if new_script {
                 let base = self.scene.get(id).map(|e| e.name.clone()).unwrap_or_default();
@@ -898,5 +1021,28 @@ impl State {
                 }
             });
         });
+    }
+}
+
+fn shape_label(s: &str) -> String {
+    match s {
+        "point" => tr!("Point", "Ponto"),
+        "sphere" => tr!("Sphere", "Esfera"),
+        "box" => tr!("Box", "Caixa"),
+        "cone" => tr!("Cone (up)", "Cone (para cima)"),
+        "ring" => tr!("Ring", "Anel"),
+        o => o.to_string(),
+    }
+}
+
+fn sprite_label(s: &str) -> String {
+    match s {
+        "soft" => tr!("Soft", "Suave"),
+        "spark" => tr!("Spark", "Faísca"),
+        "smoke" => tr!("Smoke", "Fumaça"),
+        "star" => tr!("Star", "Estrela"),
+        "ring" => tr!("Ring", "Anel"),
+        "flame" => tr!("Flame", "Chama"),
+        o => o.to_string(),
     }
 }

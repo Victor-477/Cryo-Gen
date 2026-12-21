@@ -4,15 +4,53 @@ Cryo Engine is a native 3D game engine with a visual editor, scripted in the Cry
 
 | System | File |
 |---|---|
-| Windows 10/11 (64-bit) | `CryoEngine-v0.19.0-beta-windows-x86_64.zip` |
-| macOS 11+ (Apple Silicon and Intel) | `CryoEngine-v0.19.0-beta-macos-universal.zip` |
-| Linux (x86_64) | `CryoEngine-v0.19.0-beta-linux-x86_64.zip` |
+| Windows 10/11 (64-bit) | `CryoEngine-v0.21.0-beta-windows-x86_64.zip` |
+| macOS 11+ (Apple Silicon and Intel) | `CryoEngine-v0.21.0-beta-macos-universal.zip` |
+| Linux (x86_64) | `CryoEngine-v0.21.0-beta-linux-x86_64.zip` |
 
 Unzip and run. On first launch the editor creates the example game in `~/CryoProjects/FrostpeakIsles` and starts a welcome tour.
 
 **macOS:** the app is not signed. Right-click **Cryo Engine.app** and choose **Open** the first time. If macOS still refuses, run `xattr -dr com.apple.quarantine "Cryo Engine.app"` in a terminal.
 
-## New in 0.19.0-beta
+## New in 0.21.0-beta
+
+**Modelling (Edit Mesh)**
+- **Edge mode** (key 2, beside Vertex 1 and Face 3): pick edges, select a whole **edge loop** or **ring**.
+- **Loop cut** (L): splits the ring of quads around an edge with 1 to 9 new edge loops, evenly or slid towards one side.
+- **Bevel** (B): rounds the selected edges with a width; corners where several bevelled edges meet are capped, and the solid stays closed.
+- **Several materials per mesh**: a list of materials (colour, texture, roughness, metal, glow) and "Give to selected faces". Saved as `.obj` + `.mtl`, with a `.cryomesh` file next to it that keeps everything exactly.
+- **Texture projection (UV)** on the selected faces: Auto (box), Planar, Cylinder, Sphere or Per face, a size in metres per repeat, and buttons to move, rotate and scale the texture.
+- **Mirror** X / Y / Z: model one half and see the other mirrored live (vertices on the middle are welded), then Apply.
+- **Booleans** with another object of the scene (a primitive, another `.obj` or any model): Union, Subtract, Intersect. The other object is hidden afterwards.
+
+**Animation**
+- **Mix two clips** (walk and run) by an amount; both play in step whatever their lengths.
+- **Layers**: clips played over the main one, on the whole body or only on a branch of the skeleton (an attack on the arms while the legs keep running), replacing or adding to the pose, with weights that fade.
+- **Animator** (state machine): states with a clip (or a mix of two by a parameter), transitions with conditions on numbers, yes/no and triggers, waiting for part of the clip, and a cross-fade time; an "Any state". A graph window to arrange states, draw transitions and watch the playing state live; "Create from the clips" builds a ready graph (Idle, Move by speed, Attack, Hit, Die). Save and load as `animators/*.cryoanim`.
+- **Inverse kinematics**: feet planted on slopes and steps (the hips drop for the lower foot), the head turning towards a target (with a limit), hands reaching for points. Bones are found by name or chosen in the Inspector.
+- **Timeline**: a **Curves** view (drag keys in time and value, shape a key's stretch with two handles: the new Curve ease), copy and paste keys (Ctrl+C / Ctrl+V, Shift+click picks several, paste onto another object), "+ All" keys position, rotation and scale at once, and the **path of the selected object** is drawn in the Scene with a dot every tenth of a second.
+- New script calls on a rigged model: `blend_with(clip, amount)`, `layer(clip, weight, bone)`, `set_param(name, value)`, `trigger(name)`, `param(name)`, `anim_state`, `ik_look(target)`, `ik_reach("left" | "right", point)`, `foot_ik(on)`.
+- **Ashen Keep**: the knight's and the Warden's feet follow the ground, and the Warden's head follows the knight.
+- Tests: loop cuts, bevels, booleans (volumes), mirror, materials and UV saving; the walk/run mix, masked layers, the state machine with triggers and exit times, feet on a step, the head limit, a hand reaching; curve handles and copy/paste.
+
+## From 0.20.0-beta
+
+Particle emitters with 13 ready effects, sharper picture on Retina/4K, smoother small textures.
+
+## Details of 0.20.0-beta
+
+- **Particle emitters**: a Particles component for any object, with 13 ready effects in Create > Effect (torch, campfire, smoke, sparks, magic aura, fireflies, snow, rain, embers, dust, steam, portal, fountain). Emission shapes, rate and bursts, speed and life ranges, gravity, drag, spin, following the object, bouncing on the ground, size and colour over life, six sprite shapes drawn in the shader (soft, spark stretched along its motion, billowing smoke, star, ring, flame), smoke lit by the scene, and a flickering light. Effects play in the editor, save as `.cryofx` files, and scripts use `fx.play(...)` and `self.emitting`. New bursts: heal, shock, splash, snow.
+- **Sharper picture on Retina and 4K screens**: when the 3D picture is drawn smaller than the screen it is now enlarged with a sharp filter (Catmull-Rom) and a touch of sharpening instead of a blurry stretch; High draws up to 1500 lines (was 1260), new **Ultra** draws every pixel, and Options has **Sharpness** (Auto, 75%, 85%, 100%).
+- **Small textures no longer look blocky**: pictures under 512 pixels are enlarged smoothly once when loaded; pixel art (few colours) keeps its hard pixels.
+- **Ashen Keep**: torch flames are particles with flickering light, blue motes rise around the shrines, embers drift over the courtyard and dust hangs in the great hall; level-ups glow. **Outpost Kestrel**: the reactor's coolant nodes vent steam until destroyed.
+- **Controller**: the skill bar is also on the d-pad (up, right, down, left = 1-4).
+- **Tests added**: every bundled sound decodes and is heard through the mix, and the volume sliders work; a bot plays all of Ashen Keep from the gate to the Warden's defeat (real blows, skills, loot, talents, the finisher); emitters and effects in a running game; texture enlarging. Tools for testing without hardware: `CRYO_FAKE_PAD=file` plays a recorded controller, `CRYO_AUDIO_CAPTURE=file.wav` writes what the game plays to a file, and `scripts/play-test.sh` combines them.
+
+## From 0.19.0-beta
+
+RPG systems (inventory, levels, skill bar, talent tree), the HUD editor, free fonts and sounds; Ashen Keep became an action RPG.
+
+## Details of 0.19.0-beta
 
 - **RPG systems** (File > RPG: items, skills, talents…, saved in `rpg.json`): an inventory with stacks and equipment (weapon, armour, trinket), levels and experience with talent points, a skill bar with cooldowns (keys 1-4), and a talent tree with columns, tiers, ranks, requirements and skills it teaches. In-game inventory and talent screens (I and K by default, gamepad too) in the colours and fonts of the game's menus. Scripts: `inventory.*`, `level.*`, `skills.*`, `talents.*`, and events `on level_up`, `on skill`, `on item_used`, `on talent_learned`... The player's progress goes with them to the next level and can be saved.
 - **Game HUD editor** (File > Game HUD…, saved in `hud.json`): place texts, bars, the scripts' bars, boss bars, pictures, the skill bar, level and XP, crosshair, minimap and a message feed on nine anchors, drag them in the preview, choose colours, sizes, fonts, shadows and corners. New script calls: `hud.set(key, value, max)`, `hud.message(text)`, `hud.show(id, on)`; texts show values with `{key}`.

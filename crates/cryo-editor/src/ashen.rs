@@ -450,30 +450,21 @@ pub fn build_scene(dir: &Path) -> Scene {
     let mut torch = |s: &mut Scene, x: f32, z: f32| {
         let post = model(s, "Torch", "torch.obj", v(x, 0.0, z), 0.0);
         adopt(s, props, post);
+        // a small glowing core, the flame itself made of particles, and its flickering light
         let flame = s.add_mesh(Shape::Sphere);
         {
             let e = s.get_mut(flame).unwrap();
             e.name = "Flame".into();
-            e.position = v(x, 2.45, z);
-            e.scale = v(0.34, 0.5, 0.34);
+            e.position = v(x, 2.4, z);
+            e.scale = v(0.16, 0.22, 0.16);
             let m = e.mesh.as_mut().unwrap();
-            m.color = [1.0, 0.62, 0.2];
+            m.color = [1.0, 0.8, 0.4];
             m.unlit = true;
             m.cast_shadow = false;
             e.script = Some(ScriptRef { path: "scripts/Flame.cryo".into(), props: BTreeMap::new() });
+            e.emitter = Some(crate::fx::Emitter { light: 3.4, light_range: 13.0, flicker: 0.3, ..crate::fx::effect("torch").unwrap() });
         }
         adopt(s, props, flame);
-        let light = s.add_light(LightKind::Point);
-        {
-            let e = s.get_mut(light).unwrap();
-            e.name = "Torch Light".into();
-            e.position = v(x, 2.9, z);
-            let l = e.light.as_mut().unwrap();
-            l.color = [1.0, 0.55, 0.22];
-            l.intensity = 3.2;
-            l.range = 13.0;
-        }
-        adopt(s, props, light);
     };
     for (x, z) in [
         (-3.4, 5.0), (3.4, 5.0), (-3.4, -1.0), (3.4, -1.0),          // gatehouse
@@ -541,6 +532,10 @@ pub fn build_scene(dir: &Path) -> Scene {
         root
     };
     let hero = character(&mut s, "Hero", "knight.gltf", "HeroModel", v(0.0, 0.0, 51.0), 1.0, 0.0);
+    // the knight's feet follow the slopes and steps of the keep (inverse kinematics)
+    if let Some(m) = s.find_by_name("HeroModel").and_then(|id| s.get_mut(id)).and_then(|e| e.mesh.as_mut()) {
+        m.ik.feet = true;
+    }
     {
         let e = s.get_mut(hero).unwrap();
         e.tag = "player".into();
@@ -583,6 +578,13 @@ pub fn build_scene(dir: &Path) -> Scene {
         e.tag = "enemy".into();
         e.script = script("Boss", &[]);
     }
+    // the Warden plants its feet and turns its head to follow the knight (Boss.cryo: ik_look)
+    let warden_model = s.children(Some(boss)).into_iter().find(|c| s.get(*c).map(|e| e.name == "Model").unwrap_or(false));
+    if let Some(m) = warden_model.and_then(|id| s.get_mut(id)).and_then(|e| e.mesh.as_mut()) {
+        m.ik.feet = true;
+        m.ik.look = true;
+        m.ik.look_limit = 60.0;
+    }
 
     // ------------------------------------------------------------ shrines, potions, zones
     for (x, z) in [(7.0, 47.0), (6.0, -4.0), (-6.0, -37.5)] {
@@ -600,6 +602,24 @@ pub fn build_scene(dir: &Path) -> Scene {
         l.color = [0.4, 0.8, 1.0];
         l.intensity = 1.6;
         l.range = 7.0;
+        // motes of blue light rising around the stone
+        let aura = s.add_empty("Shrine Aura");
+        let e = s.get_mut(aura).unwrap();
+        e.position = v(x, 0.3, z);
+        e.emitter = Some(crate::fx::Emitter { rate: 10.0, radius: 1.1, light: 0.0, max: 60, ..crate::fx::effect("magic").unwrap() });
+    }
+    // embers drifting over the courtyard, dust in the light of the great hall
+    let air = s.add_empty("Embers in the Air");
+    {
+        let e = s.get_mut(air).unwrap();
+        e.position = v(0.0, 6.0, -10.0);
+        e.emitter = Some(crate::fx::Emitter { box_size: [36.0, 10.0, 70.0], rate: 10.0, ..crate::fx::effect("ash").unwrap() });
+    }
+    let dust = s.add_empty("Hall Dust");
+    {
+        let e = s.get_mut(dust).unwrap();
+        e.position = v(0.0, 3.0, -50.0);
+        e.emitter = Some(crate::fx::Emitter { box_size: [20.0, 5.0, 28.0], ..crate::fx::effect("dust").unwrap() });
     }
     for (x, z) in [(-8.0, 20.0), (10.0, -15.0), (-10.0, -15.0), (9.0, -38.0)] {
         let id = model(&mut s, "Potion", "potion.obj", v(x, 0.5, z), 0.0);
@@ -948,6 +968,130 @@ mod tests {
         g.run(3.5, &[], &[]);
         assert_eq!(g.bar("Health"), Some(1.0));
         assert!((g.pos("Hero").z - 51.0).abs() < 1.5, "back at the start: {:?}", g.pos("Hero"));
+    }
+
+    /// The whole level played by a simple bot: real blows, skills, potions, loot, talents
+    /// and the boss's finisher, from the gate to the victory, with no script errors.
+    #[test]
+    fn a_whole_game_from_the_gate_to_victory() {
+        use crate::rpg::Act;
+        let mut g = Game::start("whole");
+        let mut deaths = 0;
+        let mut skills_used = 0;
+        let mut potions_drunk = 0;
+        let talents = ["keen_edge", "t_whirlwind", "thick_hide", "t_shield_bash", "keen_edge", "kindled", "t_ember_burst", "keen_edge", "executioner", "iron_will"];
+        // one step of the bot: stand by the nearest foe, swing, use skills, drink when low
+        let fight = |g: &mut Game, foes: &[u64], t: f32, deaths: &mut i32, skills: &mut i32, potions: &mut i32| -> bool {
+            let alive: Vec<u64> = foes.iter().copied().filter(|id| g.scene.get(*id).map(|e| e.tag == "enemy").unwrap_or(false)).collect();
+            let Some(&target) = alive.iter().min_by(|a, b| {
+                let h = g.pos("Hero");
+                g.scene.get(**a).unwrap().position.distance(h).total_cmp(&g.scene.get(**b).unwrap().position.distance(h))
+            }) else {
+                return false;
+            };
+            let dead = g.bar("Health") == Some(0.0) || g.rt.banner() == Some("YOU DIED");
+            if dead {
+                *deaths += 1;
+                g.run(3.5, &[], &[]);
+                return true;
+            }
+            let at = g.scene.get(target).unwrap().position;
+            if g.pos("Hero").distance(at) > 2.2 {
+                g.place_hero(at.x, at.z + 1.6);
+            }
+            let health = g.bar("Health").unwrap_or(1.0);
+            let mut keys = vec!["j"];
+            if health < 0.4 && g.rt.rpg().map(|(_, s)| s.count("potion") > 0).unwrap_or(false) {
+                keys.push("q");
+                *potions += 1;
+            }
+            // skills on 1-3 when ready (stamina permitting, the hero decides)
+            let ready: Vec<usize> = g.rt.rpg().map(|(_, s)| (0..3).filter(|i| s.bar.get(*i).map(|id| !id.is_empty() && s.ready(id)).unwrap_or(false)).collect()).unwrap_or_default();
+            let key = ["1", "2", "3"];
+            if let Some(i) = ready.first() {
+                if t > 0.0 {
+                    keys.push(key[*i]);
+                    *skills += 1;
+                }
+            }
+            g.run(0.42, &keys, &[]);
+            true
+        };
+        // spends talent points and wears better gear between fights
+        let grow = |g: &mut Game, next: &mut usize| {
+            loop {
+                let Some((_, st)) = g.rt.rpg() else { return };
+                if st.points == 0 || *next >= talents.len() {
+                    break;
+                }
+                g.rt.rpg_act(&Act::Learn(talents[*next].to_string()));
+                *next += 1;
+            }
+            for better in ["iron_hauberk", "knight_blade", "warden_cleaver", "ember_ring"] {
+                let slot = g.rt.rpg().and_then(|(_, s)| s.bag.iter().position(|b| b.as_ref().map(|b| b.id == better).unwrap_or(false)));
+                if let Some(i) = slot {
+                    g.rt.rpg_act(&Act::UseSlot(i));
+                }
+            }
+        };
+        let mut next_talent = 0;
+        for area in ["bailey", "courtyard"] {
+            let foes = g.foes(area);
+            assert!(!foes.is_empty());
+            let mut t = 0.0;
+            while fight(&mut g, &foes, t, &mut deaths, &mut skills_used, &mut potions_drunk) {
+                t += 0.42;
+                assert!(t < 600.0, "the {area} takes too long: {} left", g.foes(area).len());
+                if (t as i32) % 20 == 0 {
+                    grow(&mut g, &mut next_talent);
+                }
+            }
+            eprintln!("{area} cleared in {t:.0} s of play");
+            g.run(4.0, &[], &[]);
+            grow(&mut g, &mut next_talent);
+        }
+        assert!(g.rt.hud.starts_with("Enter the great hall"), "{}", g.rt.hud);
+        // through the hall's gate: the Warden wakes
+        g.place_hero(0.0, -42.0);
+        g.run(2.5, &[], &[]);
+        assert!(g.rt.hud.starts_with("Defeat the Ashen Warden"), "{}", g.rt.hud);
+        let boss = g.id("Ashen Warden");
+        // awake, the Warden's head follows the knight
+        let model = g.scene.children(Some(boss)).into_iter().find(|c| g.scene.get(*c).map(|e| e.name == "Model").unwrap_or(false)).unwrap();
+        let look = g.scene.get(model).and_then(|e| e.mesh.as_ref()).and_then(|m| m.anim.look).expect("looks at the hero");
+        let hero_pos = g.scene.world_matrix(g.id("Hero")).w_axis.truncate();
+        assert!(look.distance(hero_pos + Vec3::Y * 1.5) < 0.5, "look {look} hero {hero_pos}");
+        let mut t = 0.0;
+        loop {
+            if let Some(q) = &g.rt.qte {
+                // the finisher: mash F
+                let key = q.keys.first().cloned().unwrap_or("f".into());
+                for _ in 0..8 {
+                    g.run(0.1, &[key.as_str()], &[]);
+                }
+                g.run(3.0, &[], &[]);
+                if g.rt.banner() == Some("VICTORY") || g.rt.hud.starts_with("The keep is yours") {
+                    break;
+                }
+            }
+            if g.rt.hud.starts_with("The keep is yours") {
+                break;
+            }
+            fight(&mut g, &[boss], t, &mut deaths, &mut skills_used, &mut potions_drunk);
+            t += 0.42;
+            assert!(t < 900.0, "the Warden still stands: {:?}", g.bar("!The Ashen Warden"));
+        }
+        eprintln!("the Warden fell after {t:.0} s");
+        g.run(2.0, &[], &[]);
+        let (_, st) = g.rt.rpg().unwrap();
+        eprintln!(
+            "whole game: level {}, deaths {deaths}, skills used {skills_used}, potions {potions_drunk}, worn {:?}, talents {:?}",
+            st.level, st.equipped, st.ranks
+        );
+        assert!(st.level >= 4, "level {}", st.level);
+        assert!(skills_used >= 1, "the bot used skills: {skills_used}");
+        assert_eq!(st.count("warden_cleaver"), 1, "the Warden's loot");
+        assert!(g.rt.hud.starts_with("The keep is yours"));
     }
 
     #[test]

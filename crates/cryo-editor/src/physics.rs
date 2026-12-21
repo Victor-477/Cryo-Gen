@@ -450,13 +450,29 @@ fn sphere_box(sp: Vec3, r: f32, bx: &Body, half: Vec3) -> Option<(Vec3, f32)> {
 /// The first solid collider a ray meets: (entity, distance, surface normal).
 /// Triggers and the `ignore` entity are skipped; so is a box the ray starts inside.
 pub fn raycast(scene: &Scene, origin: Vec3, dir: Vec3, max: f32, ignore: Option<u64>) -> Option<(u64, f32, Vec3)> {
+    RayWorld::new(scene).cast(origin, dir, max, ignore.as_slice())
+}
+
+/// The solid bodies of a scene gathered once, for many rays in the same frame
+/// (feet looking for the ground).
+pub struct RayWorld {
+    bodies: Vec<Body>,
+}
+
+impl RayWorld {
+    pub fn new(scene: &Scene) -> Self {
+        RayWorld { bodies: gather(scene).into_iter().filter(|b| !b.trigger).collect() }
+    }
+
+    /// Like `raycast`, ignoring several entities.
+    pub fn cast(&self, origin: Vec3, dir: Vec3, max: f32, ignore: &[u64]) -> Option<(u64, f32, Vec3)> {
     let d = dir.normalize_or_zero();
     if d == Vec3::ZERO {
         return None;
     }
     let mut best: Option<(u64, f32, Vec3)> = None;
-    for b in gather(scene) {
-        if b.trigger || Some(b.id) == ignore {
+    for b in &self.bodies {
+        if b.trigger || ignore.contains(&b.id) {
             continue;
         }
         let hit = match &b.col {
@@ -530,6 +546,7 @@ pub fn raycast(scene: &Scene, origin: Vec3, dir: Vec3, max: f32, ignore: Option<
         }
     }
     best
+    }
 }
 
 /// Advances the simulation and returns the contacts found.

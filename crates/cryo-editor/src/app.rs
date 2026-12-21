@@ -147,6 +147,13 @@ pub struct State {
     rpg_pick: Option<String>,
     /// What the player had, carried to the next level by `scene.load`.
     rpg_carry: Option<crate::rpg::RpgState>,
+    /// Particles of the scene's emitters while editing, and whether they run.
+    pub editor_fx: crate::fx::Particles,
+    /// The materials / UV / booleans panel of Edit Mesh mode is open.
+    pub show_mesh_panel: bool,
+    /// The Animator graph window, when open.
+    pub anim_graph: Option<crate::anim_ui::GraphUi>,
+    pub preview_fx: bool,
     /// Pictures of the HUD and the RPG icons, by file.
     icon_tex: HashMap<String, Option<egui::TextureHandle>>,
     /// Where each panel is on screen, so tutorials can point at it.
@@ -1131,7 +1138,7 @@ impl State {
     pub fn graphics_choice(&mut self, ui: &mut egui::Ui) {
         ui.label(tr!("Graphics", "Gráficos"));
         ui.horizontal(|ui| {
-            for (code, name) in [("low", tr!("Low", "Baixo")), ("medium", tr!("Medium", "Médio")), ("high", tr!("High", "Alto"))] {
+            for (code, name) in [("low", tr!("Low", "Baixo")), ("medium", tr!("Medium", "Médio")), ("high", tr!("High", "Alto")), ("ultra", tr!("Ultra", "Ultra"))] {
                 let on = self.settings.graphics == code || (code == "high" && self.settings.graphics.is_empty());
                 if ui.selectable_label(on, name).clicked() {
                     self.settings.graphics = code.to_string();
@@ -1141,8 +1148,24 @@ impl State {
         })
         .response
         .on_hover_text(tr!(
-            "Low turns off post-processing and the shadows of lamps; Medium turns off reflections. For slower computers.",
-            "Baixo desliga o pós-processamento e as sombras das luzes; Médio desliga os reflexos. Para computadores mais lentos."
+            "Low turns off post-processing and the shadows of lamps; Medium turns off reflections. For slower computers. Ultra draws every pixel of dense screens (Retina, 4K).",
+            "Baixo desliga o pós-processamento e as sombras das luzes; Médio desliga os reflexos. Para computadores mais lentos. Ultra desenha todos os pixels de telas densas (Retina, 4K)."
+        ));
+        // sharpness: how much of a dense screen's pixels the 3D picture uses
+        ui.label(tr!("Sharpness", "Nitidez"));
+        ui.horizontal(|ui| {
+            let cur = self.settings.resolution.unwrap_or(0.0);
+            for (v, name) in [(0.0, tr!("Auto", "Automática")), (0.75, "75%".to_string()), (0.85, "85%".to_string()), (1.0, "100%".to_string())] {
+                if ui.selectable_label((cur - v).abs() < 0.01, name).clicked() {
+                    self.settings.resolution = if v == 0.0 { None } else { Some(v) };
+                    self.settings.save();
+                }
+            }
+        })
+        .response
+        .on_hover_text(tr!(
+            "On Retina and 4K screens the 3D picture can be drawn smaller and enlarged (faster). 100% is the sharpest.",
+            "Em telas Retina e 4K a imagem 3D pode ser desenhada menor e ampliada (mais rápido). 100% é o mais nítido."
         ));
     }
 
@@ -2257,6 +2280,44 @@ impl State {
             self.add_terrain();
             ui.close();
         }
+        ui.menu_button(tr!("✨  Effect", "✨  Efeito"), |ui| {
+            for name in crate::fx::EFFECTS {
+                if ui.button(effect_name(name)).clicked() {
+                    let id = self.scene.add_empty(&effect_name(name));
+                    if let Some(e) = self.scene.get_mut(id) {
+                        e.emitter = crate::fx::effect(name);
+                    }
+                    self.place_new(id);
+                    // weather fills the air above the view
+                    if matches!(*name, "snow" | "rain" | "ash") {
+                        if let Some(e) = self.scene.get_mut(id) {
+                            e.position.y += 10.0;
+                        }
+                    }
+                    ui.close();
+                }
+            }
+            let files = crate::project::list_files(&self.project_dir, "cryofx");
+            if !files.is_empty() {
+                ui.separator();
+                for f in files {
+                    if ui.button(format!("✨ {f}")).clicked() {
+                        match crate::fx::load_effect(&self.project_dir, &f) {
+                            Ok(em) => {
+                                let name = std::path::Path::new(&f).file_stem().and_then(|n| n.to_str()).unwrap_or("Effect").to_string();
+                                let id = self.scene.add_empty(&name);
+                                if let Some(e) = self.scene.get_mut(id) {
+                                    e.emitter = Some(em);
+                                }
+                                self.place_new(id);
+                            }
+                            Err(e) => self.error(e),
+                        }
+                        ui.close();
+                    }
+                }
+            }
+        });
         if ui
             .button(tr!("🎬  Cutscene", "🎬  Cutscene"))
             .on_hover_text(tr!(
@@ -2671,6 +2732,10 @@ impl App {
             rpg_pick: None,
             rpg_carry: None,
             icon_tex: HashMap::new(),
+            editor_fx: crate::fx::Particles::default(),
+            show_mesh_panel: true,
+            anim_graph: None,
+            preview_fx: true,
             logs: vec![],
             undo: vec![],
             redo: vec![],
@@ -2757,6 +2822,66 @@ impl App {
         // CRYO_DEMO=menus opens the Game menus window (for screenshots)
         match std::env::var("CRYO_DEMO").as_deref() {
             Ok("menus") => st.show_menus_editor = true,
+            // CRYO_DEMO=curves: a clip moving the selection along a curved path, in the Curves view
+            Ok("curves") => {
+                if let Some(id) = st.selected {
+                    let p = st.scene.get(id).map(|e| e.position).unwrap_or_default();
+                    let mut clip = crate::anim::Clip::new("Hop");
+                    clip.duration = 3.0;
+                    let tr = clip.track_mut(id, crate::anim::Property::Position);
+                    for (t, d) in [(0.0, glam::Vec3::ZERO), (1.0, glam::Vec3::new(2.0, 2.5, 0.0)), (2.0, glam::Vec3::new(4.0, 0.0, 1.0)), (3.0, glam::Vec3::new(6.0, 1.5, 3.0))] {
+                        tr.set_key(t, (p + d).to_array());
+                    }
+                    tr.keys[0].ease = crate::anim::Ease::Curve;
+                    tr.keys[0].handles = [0.15, 0.9, 0.35, 1.0];
+                    tr.keys[1].ease = crate::anim::Ease::Bounce;
+                    st.scene.animations.push(clip);
+                    st.timeline.clip = st.scene.animations.len() - 1;
+                    st.timeline.selected_key = Some((0, 0));
+                    st.timeline.curves = true;
+                    st.timeline.time = 1.4;
+                    st.focus_tab = Some(Tab::Timeline);
+                    st.cam.frame(p + glam::Vec3::new(3.0, 1.0, 1.5), 7.0);
+                }
+            }
+            // CRYO_DEMO=animator: the selected rigged model gets an Animator (from its clips),
+            // feet IK and the graph window open (screenshots)
+            Ok("animator") => {
+                if let Some(id) = st.selected {
+                    let clips = st.scene.get(id).and_then(|e| e.mesh.as_ref()).and_then(|m| m.model.clone()).map(|p| st.assets.clip_names(&p)).unwrap_or_default();
+                    if let Some(m) = st.scene.get_mut(id).and_then(|e| e.mesh.as_mut()) {
+                        if m.animator.is_none() {
+                            m.animator = Some(crate::animator::Animator::from_clips(&clips));
+                        }
+                        m.ik.feet = true;
+                        m.anim.machine.params.insert("speed".into(), 4.0);
+                    }
+                    if std::env::var("CRYO_GRAPH").as_deref() != Ok("0") {
+                        st.anim_graph = Some(crate::anim_ui::GraphUi { entity: id, ..Default::default() });
+                    }
+                    let centre = st.scene.world_matrix(id).transform_point3(glam::Vec3::new(0.0, 0.8, 0.0));
+                    st.cam.frame(centre, 1.6);
+                }
+            }
+            // CRYO_DEMO=fx: every ready-made effect in a row in front of the camera (screenshots)
+            Ok("fx") => {
+                st.cam.pos = glam::Vec3::new(0.0, 4.0, 14.0);
+                st.cam.yaw = 0.0;
+                st.cam.pitch = -0.12;
+                let names: Vec<&str> = crate::fx::EFFECTS.iter().copied().filter(|n| !matches!(*n, "snow" | "rain" | "ash" | "dust" | "fireflies")).collect();
+                for (i, name) in names.iter().enumerate() {
+                    let id = st.scene.add_empty(name);
+                    if let Some(e) = st.scene.get_mut(id) {
+                        e.position = glam::Vec3::new((i as f32 - (names.len() as f32 - 1.0) / 2.0) * 3.2, 0.5, 0.0);
+                        e.emitter = crate::fx::effect(name);
+                    }
+                }
+                let snow = st.scene.add_empty("snow");
+                if let Some(e) = st.scene.get_mut(snow) {
+                    e.position = glam::Vec3::new(0.0, 9.0, 4.0);
+                    e.emitter = Some(crate::fx::Emitter { box_size: [30.0, 0.5, 14.0], ..crate::fx::effect("snow").unwrap() });
+                }
+            }
             Ok("hud") => st.show_hud_editor = true,
             Ok("rpg") => st.show_rpg_editor = true,
             _ => {}
@@ -2927,6 +3052,7 @@ impl App {
                     ui.close();
                 }
                 ui.checkbox(&mut st.show_grid, tr!("Show grid", "Mostrar grade"));
+                ui.checkbox(&mut st.preview_fx, tr!("Play particles while editing", "Tocar partículas durante a edição"));
             });
             ui.menu_button(tr!("Help", "Ajuda"), |ui| {
                 if ui.button(tr!("Tutorials…                F1", "Tutoriais…                F1")).clicked() {
@@ -3077,7 +3203,7 @@ impl eframe::App for App {
         if self.st.play.is_none() {
             let dt = ctx.input(|i| i.stable_dt).min(0.1);
             if let Some(m) = self.st.selected.and_then(|id| self.st.scene.get_mut(id)).and_then(|e| e.mesh.as_mut()) {
-                if m.model.is_some() && !m.animation.is_empty() {
+                if m.model.is_some() && m.is_animated() {
                     m.advance_animation(dt);
                     ctx.request_repaint();
                 }
@@ -3200,6 +3326,7 @@ impl eframe::App for App {
         self.st.menus_editor_ui(&ctx);
         self.st.hud_editor_ui(&ctx);
         self.st.rpg_editor_ui(&ctx);
+        self.st.animator_ui(&ctx);
         if !self.st.game_only {
             self.st.controls_ui(&ctx);
         }
@@ -3330,4 +3457,24 @@ fn apply_theme(ctx: &egui::Context) {
         s.spacing.item_spacing = egui::vec2(6.0, 5.0);
         s.spacing.button_padding = egui::vec2(7.0, 3.0);
     });
+}
+
+/// The name of a ready-made effect in the menus.
+pub fn effect_name(code: &str) -> String {
+    match code {
+        "torch" => tr!("Torch flame", "Chama de tocha"),
+        "campfire" => tr!("Campfire", "Fogueira"),
+        "smoke" => tr!("Smoke column", "Coluna de fumaça"),
+        "sparks" => tr!("Sparks fountain", "Chafariz de faíscas"),
+        "magic" => tr!("Magic aura", "Aura mágica"),
+        "fireflies" => tr!("Fireflies", "Vaga-lumes"),
+        "snow" => tr!("Snow", "Neve"),
+        "rain" => tr!("Rain", "Chuva"),
+        "ash" => tr!("Falling embers", "Brasas no ar"),
+        "dust" => tr!("Dust motes", "Poeira no ar"),
+        "steam" => tr!("Steam vent", "Vapor"),
+        "portal" => tr!("Portal", "Portal"),
+        "fountain" => tr!("Water fountain", "Fonte de água"),
+        other => other.to_string(),
+    }
 }

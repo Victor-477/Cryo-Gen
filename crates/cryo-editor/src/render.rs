@@ -76,19 +76,40 @@ pub struct RenderFrame {
     pub indirect: f32,
     /// Lines: x, y, z, r, g, b, a per vertex.
     pub lines: Vec<f32>,
-    /// Particles to draw: position, size, colour and opacity, and whether they add light.
-    pub particles: Vec<(Vec3, f32, [f32; 4], bool)>,
+    /// Particles to draw.
+    pub particles: Vec<crate::fx::Sprite>,
     /// Shadows from the first directional light: (centre of the covered area, radius).
     pub shadow: Option<(Vec3, f32)>,
 }
 
 impl RenderFrame {
+    /// Adds the lights of particle emitters (torches, campfires), keeping the ones that
+    /// matter most when there are too many.
+    pub fn add_fx_lights(&mut self, lights: &[crate::fx::FxLight]) {
+        if lights.is_empty() {
+            return;
+        }
+        for l in lights {
+            self.locals.push(LocalLight { pos: l.pos, color: l.color, range: l.range.max(0.1), dir: Vec3::NEG_Y, cos_outer: -2.0, shadow: false });
+        }
+        if self.locals.len() > MAX_POINT {
+            let cam = self.cam_pos;
+            self.locals.sort_by(|a, b| {
+                let score = |l: &LocalLight| (l.pos.distance(cam) - l.range).max(0.0);
+                score(a).total_cmp(&score(b))
+            });
+            self.locals.truncate(MAX_POINT);
+        }
+    }
+
     pub fn from_scene(scene: &Scene, assets: &mut Assets, view: Mat4, proj: Mat4, selected: Option<u64>) -> Self {
         let cam_pos = view.inverse().w_axis.truncate();
         let mut items = vec![];
         let mut dir_lights = vec![];
         let mut locals = vec![];
         let mut first_dir_shadows = None;
+        // bodies for the rays of inverse kinematics (gathered once, only when needed)
+        let mut rays: Option<crate::physics::RayWorld> = None;
         for e in &scene.entities {
             if !scene.is_visible(e.id) {
                 continue;
@@ -98,11 +119,24 @@ impl RenderFrame {
                 let mut joints = None;
                 let mesh = match &m.model {
                     Some(path) => assets.model(path).map(|base| {
-                        joints = assets.pose_matrices(e.id, &base, m);
+                        let ik = base.skeleton.is_some() && crate::pose::uses_ik(m);
+                        let rays = if ik { Some(&*rays.get_or_insert_with(|| crate::physics::RayWorld::new(scene))) } else { None };
+                        let mut ignore = vec![e.id];
+                        let mut up = e.parent;
+                        while let Some(p) = up.filter(|_| ik && ignore.len() < 16) {
+                            ignore.push(p);
+                            up = scene.get(p).and_then(|x| x.parent);
+                        }
+                        let ground = |from: Vec3, max: f32| -> Option<f32> {
+                            rays.and_then(|r| r.cast(from, Vec3::NEG_Y, max, &ignore)).map(|(_, d, _)| from.y - d)
+                        };
+                        let w = crate::pose::World { world, ground: &ground };
+                        let w = if ik { Some(&w) } else { None };
+                        joints = assets.pose_matrices(e.id, &base, m, w);
                         if joints.is_some() {
                             MeshRef::Model(base)
                         } else {
-                            MeshRef::Model(assets.posed(e.id, &base, m))
+                            MeshRef::Model(assets.posed(e.id, &base, m, w))
                         }
                     }),
                     None => Some(MeshRef::Shape(m.shape)),
@@ -660,12 +694,17 @@ const FX_VS: &str = r#"
 in vec3 a_pos;
 in vec4 a_color;
 in vec2 a_uv;
+in float a_shape;
 uniform mat4 u_view_proj;
 out vec4 v_color;
 out vec2 v_uv;
+flat out int v_shape;
+out float v_seed;
 void main() {
     v_color = a_color;
     v_uv = a_uv;
+    v_shape = int(a_shape + 0.5) & 7;
+    v_seed = floor(a_shape / 8.0);
     gl_Position = u_view_proj * vec4(a_pos, 1.0);
 }
 "#;
@@ -673,15 +712,50 @@ void main() {
 const FX_FS: &str = r#"
 in vec4 v_color;
 in vec2 v_uv;
+flat in int v_shape;
+in float v_seed;
 out vec4 frag;
 uniform int u_post;
 uniform int u_glow;
+uniform vec3 u_light;
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float noise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
+}
 void main() {
-    // a soft round sprite
-    float d = length(v_uv * 2.0 - 1.0);
-    float a = v_color.a * smoothstep(1.0, 0.25, d);
+    vec2 q = v_uv * 2.0 - 1.0;
+    float d = length(q);
+    float a;
+    if (v_shape == 1) {
+        // spark: a thin bright streak with a hot core (the quad is stretched along the motion)
+        a = smoothstep(1.0, 0.0, abs(q.y)) * smoothstep(1.0, 0.6, abs(q.x));
+        a = a * a;
+    } else if (v_shape == 2) {
+        // smoke: a billowing puff, different for each particle
+        float n = noise(q * 2.2 + v_seed * 13.7) * 0.6 + noise(q * 4.7 - v_seed * 7.1) * 0.4;
+        a = smoothstep(1.0, 0.2, d + (0.5 - n) * 0.7);
+    } else if (v_shape == 3) {
+        // star: a glowing point with four rays
+        float rays = max(smoothstep(0.16, 0.0, abs(q.x)) * (1.0 - abs(q.y)), smoothstep(0.16, 0.0, abs(q.y)) * (1.0 - abs(q.x)));
+        a = max(exp(-d * d * 9.0), rays * 0.85);
+    } else if (v_shape == 4) {
+        // ring
+        a = smoothstep(0.2, 0.0, abs(d - 0.7));
+    } else if (v_shape == 5) {
+        // flame: a tongue, narrow at the top, licking with noise
+        vec2 p = vec2(q.x * (1.3 + q.y * 0.5), q.y);
+        float n = noise(vec2(q.x * 3.0, q.y * 2.0 - v_seed * 3.1) + v_seed);
+        a = smoothstep(1.0, 0.3, length(p * vec2(1.0, 0.85)) + (n - 0.5) * 0.55);
+    } else {
+        a = smoothstep(1.0, 0.25, d);
+    }
+    a *= v_color.a;
     if (a < 0.003) discard;
     vec3 c = v_color.rgb;
+    // smoke and dust take the light of the scene; glowing particles make their own
+    if (u_glow == 0) c *= u_light;
     if (u_post == 1) c = pow(c, vec3(2.2)) * (u_glow == 1 ? 4.0 : 1.0);
     frag = u_glow == 1 ? vec4(c * a, 1.0) : vec4(c, a);
 }
@@ -832,17 +906,19 @@ impl Renderer {
             let mesh_prog = compile(gl, MESH_VS, MESH_FS, &["a_pos", "a_normal", "a_uv", "a_joints", "a_weights"])?;
             let depth_prog = compile(gl, DEPTH_VS, DEPTH_FS, &["a_pos", "a_normal", "a_uv", "a_joints", "a_weights"])?;
             let line_prog = compile(gl, LINE_VS, LINE_FS, &["a_pos", "a_color"])?;
-            let fx_prog = compile(gl, FX_VS, FX_FS, &["a_pos", "a_color", "a_uv"])?;
+            let fx_prog = compile(gl, FX_VS, FX_FS, &["a_pos", "a_color", "a_uv", "a_shape"])?;
             let fx_vao = gl.create_vertex_array()?;
             gl.bind_vertex_array(Some(fx_vao));
             let fx_vbo = gl.create_buffer()?;
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(fx_vbo));
             gl.enable_vertex_attrib_array(0);
-            gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, 36, 0);
+            gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, 40, 0);
             gl.enable_vertex_attrib_array(1);
-            gl.vertex_attrib_pointer_f32(1, 4, glow::FLOAT, false, 36, 12);
+            gl.vertex_attrib_pointer_f32(1, 4, glow::FLOAT, false, 40, 12);
             gl.enable_vertex_attrib_array(2);
-            gl.vertex_attrib_pointer_f32(2, 2, glow::FLOAT, false, 36, 28);
+            gl.vertex_attrib_pointer_f32(2, 2, glow::FLOAT, false, 40, 28);
+            gl.enable_vertex_attrib_array(3);
+            gl.vertex_attrib_pointer_f32(3, 1, glow::FLOAT, false, 40, 36);
             gl.bind_vertex_array(None);
             let sky_prog = compile(gl, SKY_VS, SKY_FS, &[])?;
 
@@ -1500,22 +1576,41 @@ impl Renderer {
             if !f.particles.is_empty() {
                 let inv = f.view.inverse();
                 let (right, up) = (inv.x_axis.truncate(), inv.y_axis.truncate());
-                let mut order: Vec<&(Vec3, f32, [f32; 4], bool)> = f.particles.iter().collect();
+                let mut order: Vec<&crate::fx::Sprite> = f.particles.iter().collect();
                 // covering particles far to near; glowing ones need no order
-                order.sort_by(|a, b| (a.3 as u8).cmp(&(b.3 as u8)).then(b.0.distance(f.cam_pos).total_cmp(&a.0.distance(f.cam_pos))));
-                let split = order.iter().position(|p| p.3).unwrap_or(order.len());
-                let mut verts: Vec<f32> = Vec::with_capacity(order.len() * 54);
-                for (pos, size, c, _) in &order {
-                    let (r, u) = (right * *size, up * *size);
-                    let corners = [(*pos - r - u, 0.0, 0.0), (*pos + r - u, 1.0, 0.0), (*pos + r + u, 1.0, 1.0), (*pos - r + u, 0.0, 1.0)];
+                order.sort_by(|a, b| (a.glow as u8).cmp(&(b.glow as u8)).then(b.pos.distance(f.cam_pos).total_cmp(&a.pos.distance(f.cam_pos))));
+                let split = order.iter().position(|p| p.glow).unwrap_or(order.len());
+                let fwd = -inv.z_axis.truncate();
+                let mut verts: Vec<f32> = Vec::with_capacity(order.len() * 60);
+                for (i, sp) in order.iter().enumerate() {
+                    // stretched along the motion as seen on screen, or turned by its angle
+                    let along = sp.vel - fwd * sp.vel.dot(fwd);
+                    let (r, u) = if along.length() > 0.001 {
+                        let dir = along.normalize();
+                        let side = fwd.cross(dir).normalize_or_zero();
+                        (dir * (sp.size + along.length()), side * sp.size)
+                    } else if sp.angle != 0.0 {
+                        let (s, c) = sp.angle.sin_cos();
+                        ((right * c + up * s) * sp.size, (up * c - right * s) * sp.size)
+                    } else {
+                        (right * sp.size, up * sp.size)
+                    };
+                    let corners = [(sp.pos - r - u, 0.0, 0.0), (sp.pos + r - u, 1.0, 0.0), (sp.pos + r + u, 1.0, 1.0), (sp.pos - r + u, 0.0, 1.0)];
+                    // the shape, and a number that makes each smoke puff and flame different
+                    let shape = sp.shape as f32 + ((i * 7919) % 61) as f32 * 8.0;
+                    let c = sp.color;
                     for k in [0, 1, 2, 0, 2, 3] {
                         let (p, s, t) = corners[k];
-                        verts.extend_from_slice(&[p.x, p.y, p.z, c[0], c[1], c[2], c[3], s, t]);
+                        verts.extend_from_slice(&[p.x, p.y, p.z, c[0], c[1], c[2], c[3], s, t, shape]);
                     }
                 }
                 gl.use_program(Some(self.fx_prog));
                 gl.uniform_matrix_4_f32_slice(loc(self.fx_prog, "u_view_proj").as_ref(), false, &view_proj.to_cols_array());
                 gl.uniform_1_i32(loc(self.fx_prog, "u_post").as_ref(), post_on as i32);
+                // light on smoke: the ambient plus some of the sun
+                let sun = f.dir_lights.first().map(|l| l.1).unwrap_or([0.0; 3]);
+                let lit = [0, 1, 2].map(|i| (f.ambient[i] * 1.6 + sun[i] * 0.5).clamp(0.25, 1.6));
+                gl.uniform_3_f32(loc(self.fx_prog, "u_light").as_ref(), lit[0], lit[1], lit[2]);
                 gl.bind_vertex_array(Some(self.fx_vao));
                 gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.fx_vbo));
                 gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes(&verts), glow::STREAM_DRAW);
@@ -1629,6 +1724,9 @@ impl Renderer {
                 gl.uniform_1_f32(loc(q, "u_bloom_amount").as_ref(), f.bloom);
                 gl.uniform_1_f32(loc(q, "u_ssr").as_ref(), f.reflections);
                 gl.uniform_1_f32(loc(q, "u_gi").as_ref(), f.indirect.clamp(0.0, 3.0));
+                // enlarging a smaller picture: sharp filter, and sharpening that grows with the stretch
+                let upscale = if scale < 0.999 && std::env::var("CRYO_SHARP").as_deref() != Ok("0") { (0.25 + (1.0 - scale) * 0.6).min(0.55) } else { 0.0 };
+                gl.uniform_1_f32(loc(q, "u_upscale").as_ref(), upscale);
                 gl.draw_arrays(glow::TRIANGLES, 0, 3);
                 gl.depth_func(glow::LEQUAL);
                 for unit in (0..4).rev() {

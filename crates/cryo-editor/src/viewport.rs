@@ -307,12 +307,17 @@ impl State {
         // forces full size.
         let budget = match self.settings.graphics.as_str() {
             "low" => 900.0,
-            "medium" => 1080.0,
-            _ => 1260.0,
+            "medium" => 1200.0,
+            "ultra" => f32::INFINITY,
+            _ => 1500.0,
         };
         frame.render_scale = match std::env::var("CRYO_RENDER_SCALE").ok().and_then(|v| v.parse::<f32>().ok()) {
             Some(v) => v.clamp(0.25, 1.0),
-            None => (budget / pixels_high.max(1.0)).clamp(0.5, 1.0),
+            None => match self.settings.resolution {
+                // the player's own choice in Options
+                Some(r) if r > 0.0 => r.clamp(0.5, 1.0),
+                _ => (budget / pixels_high.max(1.0)).clamp(0.6, 1.0),
+            },
         };
         match self.settings.graphics.as_str() {
             "low" => {
@@ -811,7 +816,17 @@ impl State {
         let mut frame = RenderFrame::from_scene(&self.scene, &mut self.assets, view, proj, self.selected);
         self.apply_quality(&mut frame, rect.height() * ui.ctx().pixels_per_point());
         if let Some(play) = &self.play {
-            frame.particles = play.rt.fx.list.iter().map(|p| { let (s, c) = p.look(); (p.pos, s, c, p.glow) }).collect();
+            frame.particles = play.rt.fx.sprites();
+            frame.add_fx_lights(&play.rt.fx.lights);
+        } else if self.preview_fx && self.scene.entities.iter().any(|e| e.emitter.is_some()) {
+            // the scene's particle emitters run in the editor too, so effects can be tuned
+            let dt = ui.ctx().input(|i| i.stable_dt).min(0.1);
+            self.editor_fx.run(&self.scene, dt);
+            frame.particles = self.editor_fx.sprites();
+            frame.add_fx_lights(&self.editor_fx.lights);
+            ui.ctx().request_repaint();
+        } else if !self.editor_fx.list.is_empty() {
+            self.editor_fx.clear();
         }
         if self.cam.ortho {
             // in orthographic views the "camera" has no useful position: shadows around the pivot
@@ -849,6 +864,10 @@ impl State {
         // ---------- 2D overlays ----------
         let painter = ui.painter_at(rect);
         self.mesh_edit_overlay(&painter, vp, rect);
+        // path of the selected object in the Timeline's clip
+        if !self.playing() {
+            self.motion_path(&painter, vp, rect);
+        }
         for e in &self.scene.entities {
             let icon = if e.light.is_some() {
                 "☀"
@@ -1045,7 +1064,8 @@ impl State {
         let mut frame = RenderFrame::from_scene(&self.scene, &mut self.assets, view, proj, None);
         self.apply_quality(&mut frame, rect.height() * ui.ctx().pixels_per_point());
         if let Some(play) = &self.play {
-            frame.particles = play.rt.fx.list.iter().map(|p| { let (s, c) = p.look(); (p.pos, s, c, p.glow) }).collect();
+            frame.particles = play.rt.fx.sprites();
+            frame.add_fx_lights(&play.rt.fx.lights);
         }
         // a video cutscene covers the whole game screen
         let film = self.play.as_ref().and_then(|p| p.rt.film_frame().map(|(f, i)| (f.file.clone(), f.video.clone(), i)));

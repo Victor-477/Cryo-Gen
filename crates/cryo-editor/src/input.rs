@@ -50,6 +50,11 @@ pub fn defaults() -> Vec<Binding> {
         b("q", tr!("Item", "Item"), &["q", "pad_rb"]),
         b("r", tr!("Reload", "Recarregar"), &["r", "pad_b"]),
         b("enter", tr!("Skip / confirm", "Pular cena / confirmar"), &["enter", "pad_a"]),
+        // the skill bar of RPG games: the d-pad on a controller
+        b("1", tr!("Skill 1", "Habilidade 1"), &["1", "pad_up"]),
+        b("2", tr!("Skill 2", "Habilidade 2"), &["2", "pad_right"]),
+        b("3", tr!("Skill 3", "Habilidade 3"), &["3", "pad_down"]),
+        b("4", tr!("Skill 4", "Habilidade 4"), &["4", "pad_left"]),
     ]
 }
 
@@ -87,7 +92,77 @@ pub struct Pad {
 
 pub struct Gamepads {
     gilrs: Option<gilrs::Gilrs>,
+    /// A recorded controller (`CRYO_FAKE_PAD=file`): what is pressed when, for testing games
+    /// without a controller plugged in.
+    fake: Option<(std::time::Instant, Vec<FakeInput>)>,
 }
+
+/// One line of a fake controller file: `start seconds  how long  input` where the input is a
+/// button (`pad_a`) or an axis with a value (`lx=-1`, `rt=0.8`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FakeInput {
+    pub at: f32,
+    pub hold: f32,
+    pub what: String,
+    pub value: f32,
+}
+
+/// Reads a fake controller file; lines starting with # are comments.
+pub fn parse_fake_pad(text: &str) -> Result<Vec<FakeInput>, String> {
+    let mut out = vec![];
+    for (n, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        let err = || format!("line {}: expected `start hold input`, got `{line}`", n + 1);
+        if parts.len() != 3 {
+            return Err(err());
+        }
+        let at: f32 = parts[0].parse().map_err(|_| err())?;
+        let hold: f32 = parts[1].parse().map_err(|_| err())?;
+        let (what, value) = match parts[2].split_once('=') {
+            Some((a, v)) => (a.to_string(), v.parse().map_err(|_| err())?),
+            None => (parts[2].to_string(), 1.0),
+        };
+        out.push(FakeInput { at, hold, what, value });
+    }
+    Ok(out)
+}
+
+/// The state of a fake controller `t` seconds after it started.
+pub fn fake_pad_at(list: &[FakeInput], t: f32) -> Pad {
+    let mut pad = Pad::default();
+    for f in list.iter().filter(|f| t >= f.at && t < f.at + f.hold.max(0.02)) {
+        pad.name = Some("Fake controller".into());
+        match f.what.as_str() {
+            "lx" => pad.lx = f.value,
+            "ly" => pad.ly = f.value,
+            "rx" => pad.rx = f.value,
+            "ry" => pad.ry = f.value,
+            "lt" => pad.lt = f.value,
+            "rt" => pad.rt = f.value,
+            b => {
+                if let Some(name) = BUTTONS.iter().find(|x| **x == b) {
+                    pad.buttons.insert(name);
+                }
+            }
+        }
+    }
+    if pad.lt > 0.5 {
+        pad.buttons.insert("pad_lt");
+    }
+    if pad.rt > 0.5 {
+        pad.buttons.insert("pad_rt");
+    }
+    pad
+}
+
+/// Every gamepad button name.
+pub const BUTTONS: [&str; 16] = [
+    "pad_a", "pad_b", "pad_x", "pad_y", "pad_lb", "pad_rb", "pad_lt", "pad_rt", "pad_start", "pad_select", "pad_up", "pad_down", "pad_left", "pad_right", "pad_ls", "pad_rs",
+];
 
 fn dead(v: f32) -> f32 {
     let d = 0.18;
@@ -100,12 +175,22 @@ fn dead(v: f32) -> f32 {
 
 impl Gamepads {
     pub fn new() -> Gamepads {
-        Gamepads { gilrs: gilrs::Gilrs::new().ok() }
+        let fake = std::env::var("CRYO_FAKE_PAD").ok().and_then(|path| match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| parse_fake_pad(&t)) {
+            Ok(list) => Some((std::time::Instant::now(), list)),
+            Err(e) => {
+                eprintln!("CRYO_FAKE_PAD {path}: {e}");
+                None
+            }
+        });
+        Gamepads { gilrs: if fake.is_some() { None } else { gilrs::Gilrs::new().ok() }, fake }
     }
 
     /// Reads the controllers (call once a frame).
     pub fn poll(&mut self) -> Pad {
         use gilrs::{Axis, Button};
+        if let Some((start, list)) = &self.fake {
+            return fake_pad_at(list, start.elapsed().as_secs_f32());
+        }
         let Some(g) = &mut self.gilrs else { return Pad::default() };
         while g.next_event().is_some() {}
         let Some((_, pad)) = g.gamepads().find(|(_, p)| p.is_connected()) else { return Pad::default() };
@@ -223,6 +308,19 @@ mod tests {
 
     fn set(keys: &[&str]) -> HashSet<String> {
         keys.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_fake_controller_presses_buttons_and_moves_sticks_on_time() {
+        let list = parse_fake_pad("# menu\n1.0 0.2 pad_down\n2 3 ly=1\n2.5 0.5 rt=1\n").unwrap();
+        assert_eq!(list.len(), 3);
+        assert!(fake_pad_at(&list, 0.5).buttons.is_empty());
+        assert!(fake_pad_at(&list, 1.1).buttons.contains("pad_down"));
+        assert!(!fake_pad_at(&list, 1.3).buttons.contains("pad_down"));
+        let p = fake_pad_at(&list, 2.7);
+        assert_eq!(p.ly, 1.0);
+        assert!(p.buttons.contains("pad_rt"), "a trigger past half way is a button too");
+        assert!(parse_fake_pad("1 pad_a").is_err());
     }
 
     #[test]

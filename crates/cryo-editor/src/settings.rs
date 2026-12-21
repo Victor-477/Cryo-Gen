@@ -20,6 +20,10 @@ pub struct Settings {
     /// "high", "medium" or "low": how much of a scene's effects and shadows are drawn.
     #[serde(default)]
     pub graphics: String,
+    /// Size of the 3D picture on dense screens, 0.5 to 1 (not set or 0: automatic from the
+    /// quality). 1 draws every pixel of the screen.
+    #[serde(default)]
+    pub resolution: Option<f32>,
     /// Most frames per second a running game draws: 30, 60, 120, or 0 for no limit.
     /// Not set: 60.
     #[serde(default)]

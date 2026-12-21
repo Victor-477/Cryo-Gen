@@ -1,12 +1,13 @@
-// A torch flame that flickers.
+// A torch flame: its particles and flickering light come from the Particles component;
+// this keeps the glowing core breathing and throws a stray ember now and then.
 script Flame {
     var base = vec3(1)
     on start() {
         base = self.scale
-        every(0.2, "spark")
+        every(0.7, "spark")
     }
     on spark() {
-        fx.burst(self.position + vec3(0, 0.2, 0), "embers", 1)
+        fx.burst(self.position + vec3(0, 0.25, 0), "embers", 1)
     }
     on update(dt) {
         self.scale = base * (0.85 + random() * 0.3)

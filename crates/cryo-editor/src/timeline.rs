@@ -1,6 +1,6 @@
 //! Timeline panel: create animation clips, set keyframes, place timed events and preview them.
 
-use crate::anim::{read_property, Action, Clip, Ease, Marker, Property};
+use crate::anim::{read_property, Action, Clip, CopiedKey, Ease, Marker, Property};
 use crate::app::{State, ACCENT};
 use crate::assets::SOUND_EXTS;
 use crate::project;
@@ -15,7 +15,24 @@ pub struct TimelineState {
     /// Previewing in the editor (outside Play mode).
     pub previewing: bool,
     pub selected_key: Option<(usize, usize)>,
+    /// More keys picked with Shift+click (copied and moved together with `selected_key`).
+    pub extra_keys: Vec<(usize, usize)>,
     pub selected_marker: Option<usize>,
+    /// Curves view instead of the lanes.
+    pub curves: bool,
+    /// Keys copied with Ctrl+C.
+    pub clipboard: Vec<CopiedKey>,
+    /// Hides the path of the selected object in the Scene.
+    pub hide_path: bool,
+}
+
+impl TimelineState {
+    fn picked(&self) -> Vec<(usize, usize)> {
+        let mut v: Vec<(usize, usize)> = self.selected_key.into_iter().chain(self.extra_keys.iter().copied()).collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
 }
 
 pub fn property_name(p: Property) -> String {
@@ -37,6 +54,7 @@ fn ease_name(e: Ease) -> String {
         Ease::EaseOut => tr!("Ease out (brake)", "Frear"),
         Ease::Overshoot => tr!("Overshoot", "Passar e voltar"),
         Ease::Bounce => tr!("Bounce", "Quicar"),
+        Ease::Curve => tr!("Curve (handles)", "Curva (alças)"),
     }
 }
 
@@ -219,6 +237,20 @@ impl State {
         let mut seek: Option<f32> = None;
         let mut add_key: Option<Property> = None;
         let mut add_marker: Option<Action> = None;
+        let mut key_all = false;
+        let mut copy_keys = false;
+        let mut paste_keys = false;
+        if !playing_game && ui.ui_contains_pointer() && !ui.ctx().egui_wants_keyboard_input() {
+            ui.input(|i| {
+                for ev in &i.events {
+                    match ev {
+                        egui::Event::Copy => copy_keys = true,
+                        egui::Event::Paste(_) => paste_keys = true,
+                        _ => {}
+                    }
+                }
+            });
+        }
         ui.horizontal_wrapped(|ui| {
             ui.add_enabled_ui(!playing_game, |ui| {
                 if ui.button("⏮").on_hover_text(tr!("Back to the start", "Voltar ao início")).clicked() {
@@ -235,9 +267,30 @@ impl State {
             });
             ui.label(RichText::new(format!("{:.2} / {:.2} s", self.timeline.time, duration)).monospace());
             ui.separator();
+            ui.add_enabled_ui(!playing_game, |ui| {
+                ui.toggle_value(&mut self.timeline.curves, tr!("〰 Curves", "〰 Curvas")).on_hover_text(tr!(
+                    "Shows the values of a track as curves: drag keys up and down, and the handles of a Curve key",
+                    "Mostra os valores de uma trilha como curvas: arraste as chaves para cima e para baixo, e as alças de uma chave Curva"
+                ));
+                let picked = self.timeline.picked();
+                if ui.add_enabled(!picked.is_empty(), egui::Button::new(tr!("Copy", "Copiar"))).on_hover_text(tr!("Copies the selected keys (Ctrl+C). Shift+click picks more keys.", "Copia as chaves selecionadas (Ctrl+C). Shift+clique seleciona mais chaves.")).clicked() {
+                    copy_keys = true;
+                }
+                if ui.add_enabled(!self.timeline.clipboard.is_empty(), egui::Button::new(tr!("Paste", "Colar"))).on_hover_text(tr!("Pastes at the playhead (Ctrl+V), on the selected object if there is one", "Cola no cursor de tempo (Ctrl+V), no objeto selecionado se houver um")).clicked() {
+                    paste_keys = true;
+                }
+            });
+            ui.separator();
             match selected {
                 Some(id) => {
                     ui.label(tr!("Key for {}:", "Chave para {}:", self.entity_label(id)));
+                    if ui
+                        .add_enabled(!playing_game, egui::Button::new(tr!("+ All", "+ Tudo")))
+                        .on_hover_text(tr!("Records position, rotation and scale at once", "Grava posição, rotação e escala de uma vez"))
+                        .clicked()
+                    {
+                        key_all = true;
+                    }
                     ui.add_enabled_ui(!playing_game, |ui| {
                         for p in Property::ALL {
                             if read_property(&self.scene, id, p).is_some()
@@ -308,6 +361,30 @@ impl State {
                 self.timeline.selected_marker = None;
             }
         }
+        if key_all {
+            if let Some(id) = selected {
+                let t = self.timeline.time;
+                for p in [Property::Position, Property::Rotation, Property::Scale] {
+                    if let Some(value) = read_property(&self.scene, id, p) {
+                        self.scene.animations[ci].track_mut(id, p).set_key(t, value);
+                    }
+                }
+                self.timeline.extra_keys.clear();
+            }
+        }
+        if copy_keys {
+            let picked = self.timeline.picked();
+            self.timeline.clipboard = self.scene.animations[ci].copy_keys(&picked);
+        }
+        if paste_keys && !self.timeline.clipboard.is_empty() {
+            // on the selected object when the keys came from a single one
+            let one_entity = self.timeline.clipboard.iter().all(|c| c.entity == self.timeline.clipboard[0].entity);
+            let target = selected.filter(|_| one_entity);
+            let placed = self.scene.animations[ci].paste_keys(&self.timeline.clipboard.clone(), self.timeline.time, target);
+            self.timeline.selected_key = placed.first().copied();
+            self.timeline.extra_keys = placed.into_iter().skip(1).collect();
+            self.timeline.selected_marker = None;
+        }
         if let Some(action) = add_marker {
             let t = self.timeline.time;
             let clip = &mut self.scene.animations[ci];
@@ -325,6 +402,11 @@ impl State {
         let mut marker_moved: Option<(usize, f32)> = None;
         let mut resort = false;
         let clip = self.scene.animations[ci].clone();
+        if self.timeline.curves {
+            if let Some(t) = self.curve_view(ui, ci, duration) {
+                seek = Some(t);
+            }
+        } else {
         egui::ScrollArea::vertical().auto_shrink([false, false]).max_height((ui.available_height() - 40.0).max(60.0)).show(ui, |ui| {
             let width = ui.available_width();
             let lane_w = (width - label_w - 14.0).max(80.0);
@@ -404,11 +486,25 @@ impl State {
                     let resp = ui
                         .interact(Rect::from_center_size(c, egui::vec2(14.0, row_h)), ui.id().with(("key", ti, ki)), Sense::click_and_drag())
                         .on_hover_text(format!("{:.2} s", key.t));
-                    let selected = self.timeline.selected_key == Some((ti, ki));
+                    let selected = self.timeline.selected_key == Some((ti, ki)) || self.timeline.extra_keys.contains(&(ti, ki));
                     diamond(&painter, c, 6.0, if selected { ACCENT } else { Color32::from_rgb(230, 190, 90) }, selected);
-                    if resp.clicked() || resp.drag_started() {
-                        self.timeline.selected_key = Some((ti, ki));
+                    let shift = ui.input(|i| i.modifiers.shift);
+                    if resp.clicked() && shift {
+                        if let Some(p) = self.timeline.extra_keys.iter().position(|k| *k == (ti, ki)) {
+                            self.timeline.extra_keys.remove(p);
+                        } else if self.timeline.selected_key.is_none() {
+                            self.timeline.selected_key = Some((ti, ki));
+                        } else if self.timeline.selected_key != Some((ti, ki)) {
+                            self.timeline.extra_keys.push((ti, ki));
+                        }
                         self.timeline.selected_marker = None;
+                    } else if (resp.clicked() || resp.drag_started()) && !selected {
+                        self.timeline.selected_key = Some((ti, ki));
+                        self.timeline.extra_keys.clear();
+                        self.timeline.selected_marker = None;
+                    } else if resp.clicked() {
+                        self.timeline.selected_key = Some((ti, ki));
+                        self.timeline.extra_keys.clear();
                     }
                     if resp.dragged() && !playing_game {
                         key_moved = Some((ti, ki, resp.drag_delta().x / lane.width() * duration));
@@ -432,14 +528,21 @@ impl State {
                 Stroke::NONE,
             ));
         });
+        }
 
         if let Some(ti) = remove_track {
             self.scene.animations[ci].tracks.remove(ti);
             self.timeline.selected_key = None;
         }
         if let Some((ti, ki, dt)) = key_moved {
-            if let Some(k) = self.scene.animations[ci].tracks.get_mut(ti).and_then(|t| t.keys.get_mut(ki)) {
-                k.t = (k.t + dt).clamp(0.0, duration);
+            let mut picked = self.timeline.picked();
+            if !picked.contains(&(ti, ki)) {
+                picked = vec![(ti, ki)];
+            }
+            for (ti, ki) in picked {
+                if let Some(k) = self.scene.animations[ci].tracks.get_mut(ti).and_then(|t| t.keys.get_mut(ki)) {
+                    k.t = (k.t + dt).clamp(0.0, duration);
+                }
             }
         }
         if let Some((mi, dt)) = marker_moved {
@@ -449,6 +552,7 @@ impl State {
         }
         if resort {
             // keep keys in time order, and the selection on the same key
+            self.timeline.extra_keys.clear();
             if let Some((ti, ki)) = self.timeline.selected_key {
                 if let Some(track) = self.scene.animations[ci].tracks.get_mut(ti) {
                     let t = track.keys.get(ki).map(|k| k.t);
@@ -490,6 +594,15 @@ impl State {
                                     ui.selectable_value(&mut key.ease, e, ease_name(e));
                                 }
                             });
+                            if key.ease == Ease::Curve {
+                                for (i, h) in key.handles.iter_mut().enumerate() {
+                                    let range = if i % 2 == 0 { 0.0..=1.0 } else { -1.0..=2.0 };
+                                    ui.add(DragValue::new(h).speed(0.01).range(range).max_decimals(2));
+                                }
+                                if !self.timeline.curves && ui.small_button(tr!("Edit in Curves", "Editar em Curvas")).clicked() {
+                                    self.timeline.curves = true;
+                                }
+                            }
                             if ui.button(tr!("🗑 Delete key", "🗑 Excluir chave")).clicked() {
                                 delete = true;
                             }
@@ -499,6 +612,7 @@ impl State {
                 if delete {
                     track.keys.remove(ki);
                     self.timeline.selected_key = None;
+                    self.timeline.extra_keys.clear();
                 }
             }
             self.scene.animations[ci] = clip;
@@ -656,6 +770,225 @@ impl State {
                 .weak()
                 .small(),
             );
+        }
+    }
+}
+
+const COMPONENT_COLORS: [Color32; 3] = [Color32::from_rgb(235, 95, 95), Color32::from_rgb(110, 210, 110), Color32::from_rgb(100, 150, 245)];
+
+impl State {
+    /// The Curves view: the values of one track over time. Keys drag in time and value, and
+    /// a key with a Curve ease shows the two handles of its stretch. Returns a time to seek to.
+    fn curve_view(&mut self, ui: &mut egui::Ui, ci: usize, duration: f32) -> Option<f32> {
+        let playing_game = self.playing();
+        let clip = &self.scene.animations[ci];
+        if clip.tracks.is_empty() {
+            ui.label(RichText::new(tr!("No track yet: add a key first.", "Nenhuma trilha ainda: adicione uma chave primeiro.")).weak());
+            return None;
+        }
+        let mut ti = self.timeline.selected_key.map(|k| k.0).unwrap_or(0).min(clip.tracks.len() - 1);
+        let mut seek = None;
+        ui.horizontal(|ui| {
+            ui.label(tr!("Track", "Trilha"));
+            egui::ComboBox::from_id_salt("curve_track")
+                .selected_text(format!("{} · {}", self.entity_label(clip.tracks[ti].entity), property_name(clip.tracks[ti].property)))
+                .show_ui(ui, |ui| {
+                    for (i, t) in clip.tracks.iter().enumerate() {
+                        if ui.selectable_label(i == ti, format!("{} · {}", self.entity_label(t.entity), property_name(t.property))).clicked() {
+                            ti = i;
+                        }
+                    }
+                });
+            let n = if clip.tracks[ti].property == Property::Fov { 1 } else { 3 };
+            let names = if clip.tracks[ti].property == Property::Color { ["R", "G", "B"] } else { ["X", "Y", "Z"] };
+            for c in 0..n {
+                ui.label(RichText::new(names[c]).color(COMPONENT_COLORS[c]).strong());
+            }
+            ui.label(RichText::new(tr!("Drag keys · the round handles shape a Curve key", "Arraste as chaves · as alças redondas moldam uma chave Curva")).weak().small());
+        });
+        if self.timeline.selected_key.map(|k| k.0) != Some(ti) {
+            self.timeline.selected_key = (!clip.tracks[ti].keys.is_empty()).then_some((ti, 0));
+            self.timeline.extra_keys.clear();
+        }
+        let track = clip.tracks[ti].clone();
+        let n = if track.property == Property::Fov { 1 } else { 3 };
+
+        let size = egui::vec2(ui.available_width(), (ui.available_height() - 34.0).max(90.0));
+        let (rect, bg) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        let p = ui.painter_at(rect);
+        p.rect_filled(rect, 3.0, Color32::from_rgb(26, 27, 32));
+        let plot = rect.shrink2(egui::vec2(36.0, 12.0));
+
+        // value range: the keys and the curve between them
+        let samples: Vec<[f32; 3]> = (0..=160).map(|i| track.sample(i as f32 / 160.0 * duration).unwrap_or([0.0; 3])).collect();
+        let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+        for v in samples.iter().chain(track.keys.iter().map(|k| &k.value)) {
+            for c in 0..n {
+                lo = lo.min(v[c]);
+                hi = hi.max(v[c]);
+            }
+        }
+        if !lo.is_finite() || hi - lo < 1e-3 {
+            lo -= 1.0;
+            hi += 1.0;
+        }
+        let pad = (hi - lo) * 0.12;
+        let (lo, hi) = (lo - pad, hi + pad);
+        let x_of = |t: f32| plot.left() + t / duration * plot.width();
+        let y_of = |v: f32| plot.bottom() - (v - lo) / (hi - lo) * plot.height();
+        let t_of = |x: f32| ((x - plot.left()) / plot.width() * duration).clamp(0.0, duration);
+        let dv_of = |dy: f32| -dy / plot.height() * (hi - lo);
+
+        // grid
+        for i in 0..=4 {
+            let v = lo + (hi - lo) * i as f32 / 4.0;
+            let y = y_of(v);
+            p.line_segment([Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)], Stroke::new(1.0, Color32::from_gray(40)));
+            p.text(Pos2::new(rect.left() + 2.0, y), Align2::LEFT_CENTER, format!("{v:.2}"), FontId::monospace(9.5), Color32::GRAY);
+        }
+        let mut t = 0.0;
+        let step = [0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0].into_iter().find(|s| plot.width() / (duration / s) >= 50.0).unwrap_or(60.0);
+        while t <= duration + 1e-4 {
+            let x = x_of(t);
+            p.line_segment([Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())], Stroke::new(1.0, Color32::from_gray(36)));
+            p.text(Pos2::new(x + 2.0, plot.bottom() + 1.0), Align2::LEFT_TOP, format!("{t:.1}"), FontId::monospace(9.5), Color32::GRAY);
+            t += step;
+        }
+        // curves
+        for c in 0..n {
+            let pts: Vec<Pos2> = samples.iter().enumerate().map(|(i, v)| Pos2::new(x_of(i as f32 / 160.0 * duration), y_of(v[c]))).collect();
+            p.add(egui::Shape::line(pts, Stroke::new(1.8, COMPONENT_COLORS[c])));
+        }
+
+        // keys
+        let mut edits: Vec<(usize, Option<f32>, Option<(usize, f32)>)> = vec![];
+        for (ki, k) in track.keys.iter().enumerate() {
+            for c in 0..n {
+                let pos = Pos2::new(x_of(k.t), y_of(k.value[c]));
+                let resp = ui.interact(Rect::from_center_size(pos, egui::vec2(12.0, 12.0)), ui.id().with(("ck", ti, ki, c)), Sense::click_and_drag()).on_hover_text(format!("{:.2} s · {:.3}", k.t, k.value[c]));
+                let sel = self.timeline.selected_key == Some((ti, ki));
+                diamond(&p, pos, 5.5, if sel { ACCENT } else { COMPONENT_COLORS[c] }, sel);
+                if resp.clicked() || resp.drag_started() {
+                    self.timeline.selected_key = Some((ti, ki));
+                    self.timeline.extra_keys.clear();
+                }
+                if resp.double_clicked() {
+                    seek = Some(k.t);
+                }
+                if resp.dragged() && !playing_game {
+                    let d = resp.drag_delta();
+                    let free_time = !ui.input(|i| i.modifiers.shift); // Shift: value only
+                    edits.push((ki, free_time.then(|| d.x / plot.width() * duration), Some((c, dv_of(d.y)))));
+                }
+            }
+        }
+        // handles of the selected Curve key
+        let mut handle_edit: Option<(usize, [f32; 4])> = None;
+        if let Some((sti, ki)) = self.timeline.selected_key.filter(|k| k.0 == ti) {
+            if let (Some(a), Some(b)) = (track.keys.get(ki), track.keys.get(ki + 1)) {
+                if a.ease == Ease::Curve {
+                    // shown on the component that changes the most
+                    let c = (0..n).max_by(|x, y| (b.value[*x] - a.value[*x]).abs().total_cmp(&(b.value[*y] - a.value[*y]).abs())).unwrap_or(0);
+                    let dv = b.value[c] - a.value[c];
+                    let span = (b.t - a.t).max(1e-4);
+                    let h = a.handles;
+                    let to_screen = |hx: f32, hy: f32| Pos2::new(x_of(a.t + hx * span), y_of(a.value[c] + hy * if dv.abs() < 1e-4 { 1.0 } else { dv }));
+                    let (p0, p3) = (to_screen(0.0, 0.0), to_screen(1.0, 1.0));
+                    let (h1, h2) = (to_screen(h[0], h[1]), to_screen(h[2], h[3]));
+                    let mut nh = h;
+                    for (i, (from, pos)) in [(p0, h1), (p3, h2)].into_iter().enumerate() {
+                        p.line_segment([from, pos], Stroke::new(1.0, Color32::from_gray(200)));
+                        p.circle_filled(pos, 5.0, Color32::WHITE);
+                        let resp = ui.interact(Rect::from_center_size(pos, egui::vec2(14.0, 14.0)), ui.id().with(("handle", sti, ki, i)), Sense::drag());
+                        if resp.dragged() && !playing_game {
+                            let d = resp.drag_delta();
+                            nh[i * 2] = (nh[i * 2] + d.x / plot.width() * duration / span).clamp(0.0, 1.0);
+                            let unit = if dv.abs() < 1e-4 { 1.0 } else { dv };
+                            nh[i * 2 + 1] = (nh[i * 2 + 1] + dv_of(d.y) / unit).clamp(-1.0, 2.0);
+                        }
+                    }
+                    if nh != h {
+                        handle_edit = Some((ki, nh));
+                    }
+                }
+            }
+        }
+        // playhead
+        let x = x_of(self.timeline.time);
+        p.line_segment([Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())], Stroke::new(1.5, Color32::from_rgb(255, 90, 90)));
+        if (bg.clicked() || bg.dragged()) && !playing_game {
+            if let Some(pp) = bg.interact_pointer_pos() {
+                seek = Some(t_of(pp.x));
+                self.timeline.previewing = false;
+            }
+        }
+
+        let tr = &mut self.scene.animations[ci].tracks[ti];
+        for (ki, dt, dv) in edits {
+            if let Some(k) = tr.keys.get_mut(ki) {
+                if let Some(dt) = dt {
+                    k.t = (k.t + dt).clamp(0.0, duration);
+                }
+                if let Some((c, dv)) = dv {
+                    k.value[c] += dv;
+                }
+            }
+        }
+        if let Some((ki, h)) = handle_edit {
+            if let Some(k) = tr.keys.get_mut(ki) {
+                k.handles = h;
+            }
+        }
+        if bg.drag_stopped() || ui.input(|i| i.pointer.any_released()) {
+            let t = self.timeline.selected_key.and_then(|(_, ki)| tr.keys.get(ki).map(|k| k.t));
+            tr.sort();
+            if let Some(t) = t {
+                self.timeline.selected_key = tr.keys.iter().position(|k| k.t == t).map(|k| (ti, k));
+            }
+        }
+        if seek.is_none() && !playing_game && self.timeline.selected_key.is_some() {
+            // keep the scene showing the edited values
+            let clip = self.scene.animations[ci].clone();
+            clip.apply(&mut self.scene, self.timeline.time);
+        }
+        seek
+    }
+
+    /// The path the selected object follows in the Timeline's clip, drawn in the Scene view.
+    pub fn motion_path(&self, painter: &egui::Painter, vp: glam::Mat4, rect: Rect) {
+        if self.timeline.hide_path {
+            return;
+        }
+        let (Some(id), Some(clip)) = (self.selected, self.scene.animations.get(self.timeline.clip)) else { return };
+        let Some(track) = clip.tracks.iter().find(|t| t.entity == id && t.property == Property::Position) else { return };
+        if track.keys.len() < 2 {
+            return;
+        }
+        let parent = self.scene.parent_matrix(id);
+        let to_screen = |v: [f32; 3]| crate::viewport::project(vp, rect, parent.transform_point3(glam::Vec3::from_array(v)));
+        let d = clip.duration.max(0.01);
+        let n = 120;
+        let pts: Vec<Option<Pos2>> = (0..=n).map(|i| track.sample(i as f32 / n as f32 * d).and_then(to_screen)).collect();
+        for (i, w) in pts.windows(2).enumerate() {
+            if let (Some(a), Some(b)) = (w[0], w[1]) {
+                // brighter up to the playhead
+                let done = (i as f32 / n as f32) * d <= self.timeline.time;
+                let col = if done { Color32::from_rgb(255, 200, 90) } else { Color32::from_rgba_unmultiplied(255, 200, 90, 110) };
+                painter.line_segment([a, b], Stroke::new(2.0, col));
+            }
+        }
+        // a tick every tenth of a second shows where the motion is fast or slow
+        let mut t = 0.0;
+        while t <= d {
+            if let Some(p) = track.sample(t).and_then(to_screen) {
+                painter.circle_filled(p, 1.6, Color32::from_rgb(255, 230, 170));
+            }
+            t += 0.1;
+        }
+        for k in &track.keys {
+            if let Some(p) = to_screen(k.value) {
+                diamond(painter, p, 5.0, Color32::from_rgb(230, 190, 90), false);
+            }
         }
     }
 }

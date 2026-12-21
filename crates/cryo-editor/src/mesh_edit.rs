@@ -1,19 +1,55 @@
 //! In-editor 3D modelling: an editable polygon mesh and the operations of Edit Mesh mode
-//! (extrude, inset, subdivide, delete, fill, merge, flip), saved to the project as `.obj`.
+//! (extrude, inset, subdivide, delete, fill, merge, flip, loop cut, bevel, booleans, mirror,
+//! materials per face and texture projection), saved to the project as `.obj` (with a `.mtl`
+//! for its materials) plus a `.cryomesh` file that keeps what an `.obj` cannot (mirror,
+//! texture coordinates set by hand).
 
-use crate::assets::{ModelData, SubMesh};
+use crate::assets::{ModelData, SubMesh, TextureData};
 use crate::scene::Shape;
 use glam::{Vec2, Vec3};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
+use std::sync::Arc;
+
+/// A material of an edited mesh: faces choose one by index.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MeshMaterial {
+    pub name: String,
+    pub color: [f32; 3],
+    /// A picture of the project (`textures/brick.png`), or empty.
+    pub texture: String,
+    /// Roughness 0 (mirror) to 1 (chalk); negative: the entity's Shininess.
+    pub rough: f32,
+    pub metal: f32,
+    pub emissive: [f32; 3],
+}
+
+impl Default for MeshMaterial {
+    fn default() -> Self {
+        MeshMaterial { name: "Material".into(), color: [0.8, 0.8, 0.8], texture: String::new(), rough: -1.0, metal: 0.0, emissive: [0.0; 3] }
+    }
+}
 
 /// Polygon mesh: shared vertex positions and faces with any number of corners.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct EditMesh {
     pub positions: Vec<Vec3>,
     pub faces: Vec<Vec<u32>>,
     /// Smooth shading (averaged normals) instead of flat faces.
     pub smooth: bool,
+    /// The material of each face (index in `materials`). With no materials the whole mesh
+    /// takes the look of the entity (colour, texture).
+    pub face_mat: Vec<u32>,
+    /// Texture coordinates of each face's corners, set by the UV tools; `None` is projected
+    /// automatically from the face's direction (1 metre = one repeat).
+    pub face_uv: Vec<Option<Vec<[f32; 2]>>>,
+    pub materials: Vec<MeshMaterial>,
+    /// Mirror modifier: the mesh is mirrored across the X, Y and/or Z plane through its
+    /// origin (model half, see the whole). Applied when saving the `.obj`.
+    pub mirror: [bool; 3],
 }
 
 fn edge_key(a: u32, b: u32) -> (u32, u32) {
@@ -21,6 +57,55 @@ fn edge_key(a: u32, b: u32) -> (u32, u32) {
 }
 
 impl EditMesh {
+    // ------------------------------------------------------------------ per-face data
+
+    /// Keeps the per-face lists as long as the faces (new faces: first material, projected UVs).
+    pub fn sync(&mut self) {
+        self.face_mat.resize(self.faces.len(), 0);
+        self.face_uv.resize(self.faces.len(), None);
+    }
+
+    /// Keeps the faces for which `keep` is true, with their data.
+    pub fn retain_faces(&mut self, keep: impl Fn(usize, &[u32]) -> bool) {
+        self.sync();
+        let flags: Vec<bool> = self.faces.iter().enumerate().map(|(i, f)| keep(i, f)).collect();
+        let mut i = 0;
+        self.faces.retain(|_| {
+            i += 1;
+            flags[i - 1]
+        });
+        let mut i = 0;
+        self.face_mat.retain(|_| {
+            i += 1;
+            flags[i - 1]
+        });
+        let mut i = 0;
+        self.face_uv.retain(|_| {
+            i += 1;
+            flags[i - 1]
+        });
+    }
+
+    /// Adds a face with the material of `like` (when given) and projected UVs.
+    pub fn push_face(&mut self, face: Vec<u32>, like: Option<usize>) -> usize {
+        self.sync();
+        let mat = like.and_then(|f| self.face_mat.get(f).copied()).unwrap_or(0);
+        self.faces.push(face);
+        self.face_mat.push(mat);
+        self.face_uv.push(None);
+        self.faces.len() - 1
+    }
+
+    /// The texture coordinate of corner `i` of face `f`.
+    pub fn corner_uv(&self, f: usize, i: usize) -> Vec2 {
+        if let Some(Some(uv)) = self.face_uv.get(f) {
+            if let Some(c) = uv.get(i) {
+                return Vec2::from(*c);
+            }
+        }
+        box_uv(self.positions[self.faces[f][i] as usize], self.face_normal(f))
+    }
+
     // ------------------------------------------------------------------ queries
 
     pub fn face_normal(&self, f: usize) -> Vec3 {
@@ -101,6 +186,7 @@ impl EditMesh {
     /// Extrudes the selected faces as one region along their average normal.
     /// Returns the faces that were moved out (the same indices, now the caps).
     pub fn extrude(&mut self, faces: &BTreeSet<usize>, distance: f32) -> BTreeSet<usize> {
+        self.sync();
         let faces: BTreeSet<usize> = faces.iter().copied().filter(|f| *f < self.faces.len()).collect();
         if faces.is_empty() {
             return faces;
@@ -126,18 +212,21 @@ impl EditMesh {
             for i in 0..face.len() {
                 let (a, b) = (face[i], face[(i + 1) % face.len()]);
                 if count[&edge_key(a, b)] == 1 {
-                    sides.push(vec![a, b, copy[&b], copy[&a]]);
+                    sides.push((vec![a, b, copy[&b], copy[&a]], *f));
                 }
             }
             self.faces[*f] = face.iter().map(|v| copy[v]).collect();
         }
-        self.faces.extend(sides);
+        for (side, like) in sides {
+            self.push_face(side, Some(like));
+        }
         faces
     }
 
     /// Insets each selected face: a smaller face inside it plus a ring of quads.
     /// Returns the inner faces.
     pub fn inset(&mut self, faces: &BTreeSet<usize>, amount: f32) -> BTreeSet<usize> {
+        self.sync();
         let amount = amount.clamp(0.01, 0.95);
         let mut out = BTreeSet::new();
         let count = self.faces.len();
@@ -154,7 +243,7 @@ impl EditMesh {
                 .collect();
             for i in 0..face.len() {
                 let j = (i + 1) % face.len();
-                self.faces.push(vec![face[i], face[j], inner[j], inner[i]]);
+                self.push_face(vec![face[i], face[j], inner[j], inner[i]], Some(f));
             }
             self.faces[f] = inner;
             out.insert(f);
@@ -165,10 +254,11 @@ impl EditMesh {
     /// Splits each selected face into quads (one per corner). Neighbouring faces receive the new
     /// edge midpoints so the surface stays closed. Returns the new faces.
     pub fn subdivide(&mut self, faces: &BTreeSet<usize>) -> BTreeSet<usize> {
+        self.sync();
         let selected: Vec<usize> = faces.iter().copied().filter(|f| *f < self.faces.len()).collect();
         let mut mids: HashMap<(u32, u32), u32> = HashMap::new();
         let mut out = BTreeSet::new();
-        let mut new_faces: Vec<Vec<u32>> = vec![];
+        let mut new_faces: Vec<(Vec<u32>, usize)> = vec![];
         for &f in &selected {
             let face = self.faces[f].clone();
             let n = face.len();
@@ -187,9 +277,10 @@ impl EditMesh {
                 let quad = vec![face[i], mid[i], center, mid[(i + n - 1) % n]];
                 if i == 0 {
                     self.faces[f] = quad;
+                    self.face_uv[f] = None;
                     out.insert(f);
                 } else {
-                    new_faces.push(quad);
+                    new_faces.push((quad, f));
                 }
             }
         }
@@ -207,34 +298,36 @@ impl EditMesh {
                     patched.push(*m);
                 }
             }
+            if patched.len() != face.len() {
+                self.face_uv[f] = None;
+            }
             *face = patched;
         }
-        for q in new_faces {
-            out.insert(self.faces.len());
-            self.faces.push(q);
+        for (q, like) in new_faces {
+            out.insert(self.push_face(q, Some(like)));
         }
         out
     }
 
     pub fn delete_faces(&mut self, faces: &BTreeSet<usize>) {
-        let mut i = 0;
-        self.faces.retain(|_| {
-            i += 1;
-            !faces.contains(&(i - 1))
-        });
+        self.retain_faces(|i, _| !faces.contains(&i));
         self.remove_unused_vertices();
     }
 
     /// Removes vertices and every face that uses them.
     pub fn delete_vertices(&mut self, vertices: &BTreeSet<usize>) {
-        self.faces.retain(|f| !f.iter().any(|v| vertices.contains(&(*v as usize))));
+        self.retain_faces(|_, f| !f.iter().any(|v| vertices.contains(&(*v as usize))));
         self.remove_unused_vertices();
     }
 
     pub fn flip(&mut self, faces: &BTreeSet<usize>) {
+        self.sync();
         for f in faces {
             if let Some(face) = self.faces.get_mut(*f) {
                 face.reverse();
+                if let Some(Some(uv)) = self.face_uv.get_mut(*f) {
+                    uv.reverse();
+                }
             }
         }
     }
@@ -271,8 +364,7 @@ impl EditMesh {
             })
             .collect();
         ordered.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-        self.faces.push(ordered.into_iter().map(|(_, v)| v as u32).collect());
-        Some(self.faces.len() - 1)
+        Some(self.push_face(ordered.into_iter().map(|(_, v)| v as u32).collect(), None))
     }
 
     /// Merges the vertices into one at their centre. Returns the surviving vertex.
@@ -282,9 +374,11 @@ impl EditMesh {
             return None;
         }
         let center = verts.iter().map(|v| self.positions[*v]).sum::<Vec3>() / verts.len() as f32;
+        self.sync();
         let keep = verts[0] as u32;
         self.positions[keep as usize] = center;
-        for face in &mut self.faces {
+        for (fi, face) in self.faces.iter_mut().enumerate() {
+            let before = face.len();
             for v in face.iter_mut() {
                 if vertices.contains(&(*v as usize)) {
                     *v = keep;
@@ -294,8 +388,11 @@ impl EditMesh {
             if face.len() > 1 && face.first() == face.last() {
                 face.pop();
             }
+            if face.len() != before {
+                self.face_uv[fi] = None;
+            }
         }
-        self.faces.retain(|f| f.len() >= 3);
+        self.retain_faces(|_, f| f.len() >= 3);
         let before = self.positions[keep as usize];
         self.remove_unused_vertices();
         self.positions.iter().position(|p| *p == before)
@@ -428,23 +525,34 @@ impl EditMesh {
 
     // ------------------------------------------------------------------ rendering and files
 
-    /// Triangulated copy for the renderer (flat or smooth normals, box-projected UVs).
+    /// Triangulated copy for the renderer (flat or smooth normals, the faces' UVs), one part
+    /// per material; the mirror modifier is applied.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn to_model(&self, id: u64) -> ModelData {
-        let smooth = self.vertex_normals();
-        let mut vertices = vec![];
-        let mut indices = vec![];
+        self.to_model_with(id, &mut |_| None)
+    }
+
+    /// Same, loading the materials' textures with `texture`.
+    pub fn to_model_with(&self, id: u64, texture: &mut dyn FnMut(&str) -> Option<Arc<TextureData>>) -> ModelData {
+        let m = self.baked();
+        let smooth = m.vertex_normals();
+        let parts = m.materials.len().max(1);
+        let mut verts: Vec<Vec<f32>> = vec![vec![]; parts];
+        let mut idx: Vec<Vec<u32>> = vec![vec![]; parts];
         let mut min = Vec3::splat(f32::INFINITY);
         let mut max = Vec3::splat(f32::NEG_INFINITY);
-        for (f, face) in self.faces.iter().enumerate() {
+        for (f, face) in m.faces.iter().enumerate() {
             if face.len() < 3 {
                 continue;
             }
-            let n = self.face_normal(f);
+            let part = if m.materials.is_empty() { 0 } else { (m.face_mat.get(f).copied().unwrap_or(0) as usize).min(parts - 1) };
+            let n = m.face_normal(f);
+            let (vertices, indices) = (&mut verts[part], &mut idx[part]);
             let base = (vertices.len() / 8) as u32;
-            for v in face {
-                let p = self.positions[*v as usize];
-                let normal = if self.smooth { smooth[*v as usize] } else { n };
-                let uv = box_uv(p, n);
+            for (i, v) in face.iter().enumerate() {
+                let p = m.positions[*v as usize];
+                let normal = if m.smooth { smooth[*v as usize] } else { n };
+                let uv = m.corner_uv(f, i);
                 vertices.extend_from_slice(&[p.x, p.y, p.z, normal.x, normal.y, normal.z, uv.x, uv.y]);
                 min = min.min(p);
                 max = max.max(p);
@@ -457,42 +565,73 @@ impl EditMesh {
             min = Vec3::ZERO;
             max = Vec3::ZERO;
         }
-        let triangles = indices.len() / 3;
+        let triangles = idx.iter().map(|i| i.len()).sum::<usize>() / 3;
+        let mut subs = vec![];
+        for (part, (vertices, indices)) in verts.into_iter().zip(idx).enumerate() {
+            if indices.is_empty() && !(subs.is_empty() && part == parts - 1) {
+                continue;
+            }
+            let (color, tex, rough, metal, emissive) = match m.materials.get(part) {
+                Some(mat) => (mat.color, if mat.texture.is_empty() { None } else { texture(&mat.texture) }, mat.rough, mat.metal, mat.emissive),
+                None => ([1.0; 3], None, -1.0, 0.0, [0.0; 3]),
+            };
+            subs.push(SubMesh { vertices, indices, color, texture: tex, skin: None, normal: None, rough, metal, emissive, opacity: 1.0, blend: None });
+        }
         ModelData {
             id,
             version: 0,
             skeleton: None,
             lods: vec![],
             terrain: None,
-            subs: vec![SubMesh { vertices, indices, color: [1.0; 3], texture: None, skin: None, normal: None, rough: -1.0, metal: 0.0, emissive: [0.0; 3], opacity: 1.0, blend: None }],
+            subs,
             center: (min + max) * 0.5,
             half: ((max - min) * 0.5).max(Vec3::splat(0.001)),
             triangles,
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn to_obj(&self) -> String {
+        self.to_obj_with(None)
+    }
+
+    /// The `.obj` text; `mtl` names the material library written next to it.
+    pub fn to_obj_with(&self, mtl: Option<&str>) -> String {
+        let m = self.baked();
         let mut out = String::from("# Made with the Cryo Engine mesh editor\n");
-        out.push_str(if self.smooth { "s 1\n" } else { "s off\n" });
-        for p in &self.positions {
+        if let (Some(lib), false) = (mtl, m.materials.is_empty()) {
+            out.push_str(&format!("mtllib {lib}\n"));
+        }
+        out.push_str(if m.smooth { "s 1\n" } else { "s off\n" });
+        for p in &m.positions {
             out.push_str(&format!("v {} {} {}\n", p.x, p.y, p.z));
         }
-        let normals = self.vertex_normals();
-        if self.smooth {
+        let normals = m.vertex_normals();
+        if m.smooth {
             for n in &normals {
                 out.push_str(&format!("vn {} {} {}\n", n.x, n.y, n.z));
             }
         }
+        // faces grouped by material
+        let mut order: Vec<usize> = (0..m.faces.len()).collect();
+        order.sort_by_key(|f| m.face_mat.get(*f).copied().unwrap_or(0));
+        let mut current: Option<u32> = None;
         let mut vt = 0;
-        for (f, face) in self.faces.iter().enumerate() {
-            let n = self.face_normal(f);
+        for f in order {
+            let face = &m.faces[f];
+            let mat = m.face_mat.get(f).copied().unwrap_or(0);
+            if !m.materials.is_empty() && current != Some(mat) {
+                current = Some(mat);
+                let name = m.materials.get(mat as usize).map(|x| mtl_name(&x.name, mat)).unwrap_or_else(|| format!("m{mat}"));
+                out.push_str(&format!("usemtl {name}\n"));
+            }
             let mut line = String::from("f");
-            for v in face {
+            for (i, v) in face.iter().enumerate() {
                 // OBJ stores V flipped compared to the engine
-                let uv = box_uv(self.positions[*v as usize], n);
+                let uv = m.corner_uv(f, i);
                 out.push_str(&format!("vt {} {}\n", uv.x, 1.0 - uv.y));
                 vt += 1;
-                if self.smooth {
+                if m.smooth {
                     line.push_str(&format!(" {}/{}/{}", v + 1, vt, v + 1));
                 } else {
                     line.push_str(&format!(" {}/{}", v + 1, vt));
@@ -504,9 +643,33 @@ impl EditMesh {
         out
     }
 
+    /// The `.mtl` text of the materials (texture paths relative to the model's folder).
+    pub fn to_mtl(&self, model_dir_depth: usize) -> String {
+        let up = "../".repeat(model_dir_depth);
+        let mut out = String::from("# Made with the Cryo Engine mesh editor\n");
+        for (i, m) in self.materials.iter().enumerate() {
+            out.push_str(&format!("newmtl {}\nKd {} {} {}\n", mtl_name(&m.name, i as u32), m.color[0], m.color[1], m.color[2]));
+            if m.rough >= 0.0 {
+                out.push_str(&format!("Pr {}\n", m.rough));
+            }
+            if m.metal > 0.0 {
+                out.push_str(&format!("Pm {}\n", m.metal));
+            }
+            if m.emissive.iter().any(|c| *c > 0.0) {
+                out.push_str(&format!("Ke {} {} {}\n", m.emissive[0], m.emissive[1], m.emissive[2]));
+            }
+            if !m.texture.is_empty() {
+                out.push_str(&format!("map_Kd {up}{}\n", m.texture));
+            }
+            out.push('\n');
+        }
+        out
+    }
+
     /// Reads the polygons of an `.obj` file (positions and faces; materials are not edited).
     pub fn from_obj(src: &str) -> Result<EditMesh, String> {
         let mut m = EditMesh::default();
+        let mut current_mat = 0u32;
         for (ln, line) in src.lines().enumerate() {
             let mut it = line.split_whitespace();
             match it.next() {
@@ -518,6 +681,16 @@ impl EditMesh {
                     m.positions.push(Vec3::new(v[0], v[1], v[2]));
                 }
                 Some("vn") => m.smooth = true,
+                Some("usemtl") => {
+                    let name = it.next().unwrap_or("").to_string();
+                    current_mat = match m.materials.iter().position(|x| x.name == name) {
+                        Some(i) => i as u32,
+                        None => {
+                            m.materials.push(MeshMaterial { name, ..Default::default() });
+                            (m.materials.len() - 1) as u32
+                        }
+                    };
+                }
                 Some("s") => {
                     if matches!(it.next(), Some("off") | Some("0")) {
                         m.smooth = false;
@@ -537,6 +710,8 @@ impl EditMesh {
                     face.dedup();
                     if face.len() >= 3 {
                         m.faces.push(face);
+                        m.face_mat.push(current_mat);
+                        m.face_uv.push(None);
                     }
                 }
                 _ => {}
@@ -552,21 +727,134 @@ impl EditMesh {
         Ok(m)
     }
 
+    /// Reads a model to edit: its `.cryomesh` when there is one (it keeps the mirror and the
+    /// hand-made UVs), otherwise the `.obj` and its materials.
     pub fn load(path: &Path) -> Result<EditMesh, String> {
+        let side = path.with_extension("cryomesh");
+        if let (Ok(text), Ok(obj_time), Ok(side_time)) = (std::fs::read_to_string(&side), std::fs::metadata(path).and_then(|m| m.modified()), std::fs::metadata(&side).and_then(|m| m.modified())) {
+            // an .obj changed after the .cryomesh (by another program) wins
+            if side_time >= obj_time {
+                if let Ok(mut m) = serde_json::from_str::<EditMesh>(&text) {
+                    m.sync();
+                    return Ok(m);
+                }
+            }
+        }
         let src = std::fs::read_to_string(path).map_err(|e| format!("could not read ({e})"))?;
-        EditMesh::from_obj(&src)
+        let mut m = EditMesh::from_obj(&src)?;
+        // the colours and textures of its materials
+        if let Some(lib) = src.lines().find_map(|l| l.trim().strip_prefix("mtllib ").map(|s| s.trim().to_string())) {
+            let dir = path.parent().unwrap_or(Path::new("."));
+            if let Ok(mtl) = std::fs::read_to_string(dir.join(&lib)) {
+                read_mtl(&mtl, &mut m.materials, dir);
+            }
+        }
+        Ok(m)
     }
 
+    /// Writes the `.obj` (the mirror applied), its `.mtl` when it has materials, and the
+    /// `.cryomesh` used to edit it again.
     pub fn save(&self, path: &Path) -> Result<(), String> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
-        std::fs::write(path, self.to_obj()).map_err(|e| format!("could not save the model: {e}"))
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("model").to_string();
+        let mtl = (!self.materials.is_empty()).then(|| format!("{stem}.mtl"));
+        std::fs::write(path, self.to_obj_with(mtl.as_deref())).map_err(|e| format!("could not save the model: {e}"))?;
+        if let Some(lib) = &mtl {
+            // texture paths are project-relative; the model sits in a sub-folder of the project
+            let depth = path.parent().map(|p| p.components().rev().take_while(|c| c.as_os_str() != "models").count() + 1).unwrap_or(1).min(4);
+            std::fs::write(path.with_file_name(lib), self.to_mtl(depth)).map_err(|e| format!("could not save the materials: {e}"))?;
+        }
+        let side = serde_json::to_string(self).map_err(|e| e.to_string())?;
+        std::fs::write(path.with_extension("cryomesh"), side).map_err(|e| format!("could not save the mesh: {e}"))
+    }
+}
+
+/// A material name safe for `.mtl` files.
+fn mtl_name(name: &str, i: u32) -> String {
+    let s: String = name.chars().map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
+    if s.is_empty() {
+        format!("m{i}")
+    } else {
+        s
+    }
+}
+
+/// Reads colours, finish and textures of an `.mtl` into materials found by name.
+fn read_mtl(src: &str, mats: &mut [MeshMaterial], dir: &Path) {
+    let mut cur: Option<usize> = None;
+    for line in src.lines() {
+        let line = line.trim();
+        let (key, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        let rest = rest.trim();
+        let nums: Vec<f32> = rest.split_whitespace().filter_map(|t| t.parse().ok()).collect();
+        match key {
+            "newmtl" => cur = mats.iter().position(|m| m.name == rest),
+            _ if cur.is_none() => {}
+            "Kd" if nums.len() >= 3 => mats[cur.unwrap()].color = [nums[0], nums[1], nums[2]],
+            "Ke" if nums.len() >= 3 => mats[cur.unwrap()].emissive = [nums[0], nums[1], nums[2]],
+            "Pr" if !nums.is_empty() => mats[cur.unwrap()].rough = nums[0],
+            "Pm" if !nums.is_empty() => mats[cur.unwrap()].metal = nums[0],
+            "map_Kd" => {
+                // back to a project-relative path: drop the "../" that leave the models folder
+                let joined = dir.join(rest);
+                let s = joined.to_string_lossy().replace('\\', "/");
+                let rel = match s.find("textures/") {
+                    Some(i) => s[i..].to_string(),
+                    None => rest.trim_start_matches("../").to_string(),
+                };
+                mats[cur.unwrap()].texture = rel;
+            }
+            _ => {}
+        }
+    }
+}
+
+impl EditMesh {
+    /// The mesh with the mirror modifier applied (vertices on a mirror plane are shared).
+    pub fn baked(&self) -> EditMesh {
+        let mut m = self.clone();
+        m.sync();
+        m.mirror = [false; 3];
+        for axis in 0..3 {
+            if !self.mirror[axis] {
+                continue;
+            }
+            let eps = 1e-4;
+            let n = m.positions.len();
+            let mut map = vec![0u32; n];
+            for i in 0..n {
+                let p = m.positions[i];
+                if p[axis].abs() < eps {
+                    map[i] = i as u32;
+                } else {
+                    let mut q = p;
+                    q[axis] = -q[axis];
+                    m.positions.push(q);
+                    map[i] = (m.positions.len() - 1) as u32;
+                }
+            }
+            let count = m.faces.len();
+            for f in 0..count {
+                let mut face: Vec<u32> = m.faces[f].iter().map(|v| map[*v as usize]).collect();
+                face.reverse();
+                let uv = m.face_uv[f].clone().map(|mut u| {
+                    u.reverse();
+                    u
+                });
+                let mat = m.face_mat[f];
+                m.faces.push(face);
+                m.face_mat.push(mat);
+                m.face_uv.push(uv);
+            }
+        }
+        m
     }
 }
 
 /// Texture coordinates by projecting along the face's dominant axis (1 unit = 1 tile).
-fn box_uv(p: Vec3, n: Vec3) -> Vec2 {
+pub fn box_uv(p: Vec3, n: Vec3) -> Vec2 {
     let a = n.abs();
     if a.x >= a.y && a.x >= a.z {
         Vec2::new(p.z + 0.5, 0.5 - p.y)

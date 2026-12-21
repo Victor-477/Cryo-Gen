@@ -359,6 +359,8 @@ pub fn build_scene(dir: &Path) -> Scene {
         let e = s.get_mut(id).unwrap();
         e.tag = "target".into();
         e.script = script("Node", &[]);
+        // each coolant node vents steam until it is destroyed
+        e.emitter = Some(crate::fx::Emitter { rate: 12.0, speed: [2.0, 3.0], ..crate::fx::effect("steam").unwrap() });
     }
     for (kind, x, z) in [("medkit", -4.0, 6.0), ("ammo", 4.0, 6.0), ("ammo", -12.0, -12.0), ("medkit", 12.0, -16.0), ("ammo", 3.0, -33.0), ("medkit", -3.0, -33.0)] {
         let id = model(&mut s, if kind == "ammo" { "Ammo" } else { "Medkit" }, &format!("{kind}.obj"), v(x, 0.3, z), 0.0);

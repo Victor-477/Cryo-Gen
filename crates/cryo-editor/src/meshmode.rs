@@ -14,6 +14,7 @@ use std::sync::Arc;
 #[derive(Clone, Copy, PartialEq)]
 pub enum SelectMode {
     Vertex,
+    Edge,
     Face,
 }
 
@@ -25,8 +26,16 @@ pub struct MeshSession {
     pub mesh: EditMesh,
     original: EditMesh,
     pub mode: SelectMode,
+    /// Vertex, edge (index in `mesh.edges()`) or face indices, by mode.
     pub selection: BTreeSet<usize>,
     undo: Vec<(EditMesh, BTreeSet<usize>, SelectMode)>,
+    /// Tool settings: loop cut count, bevel width, metres per texture repeat, the material
+    /// faces get, the object a boolean uses.
+    pub cuts: usize,
+    pub bevel: f32,
+    pub uv_scale: f32,
+    pub material: u32,
+    pub other: Option<u64>,
 }
 
 impl MeshSession {
@@ -35,7 +44,25 @@ impl MeshSession {
         match self.mode {
             SelectMode::Vertex => self.selection.iter().copied().filter(|v| *v < self.mesh.positions.len()).collect(),
             SelectMode::Face => self.mesh.face_vertices(&self.selection),
+            SelectMode::Edge => {
+                let edges = self.mesh.edges();
+                self.selection.iter().filter_map(|e| edges.get(*e)).flat_map(|(a, b)| [*a as usize, *b as usize]).collect()
+            }
         }
+    }
+
+    /// The selected edges as vertex pairs.
+    fn selected_edges(&self) -> BTreeSet<(u32, u32)> {
+        let edges = self.mesh.edges();
+        self.selection.iter().filter_map(|e| edges.get(*e).copied()).collect()
+    }
+
+    /// Selects edges given as vertex pairs (in Edge mode).
+    fn select_edges(&mut self, pairs: &[(u32, u32)]) {
+        let edges = self.mesh.edges();
+        let want: BTreeSet<(u32, u32)> = pairs.iter().map(|(a, b)| ((*a).min(*b), (*a).max(*b))).collect();
+        self.selection = edges.iter().enumerate().filter(|(_, e)| want.contains(e)).map(|(i, _)| i).collect();
+        self.mode = SelectMode::Edge;
     }
 
     fn centroid(&self) -> Option<Vec3> {
@@ -113,6 +140,11 @@ impl State {
             mode: SelectMode::Face,
             selection: BTreeSet::new(),
             undo: vec![],
+            cuts: 1,
+            bevel: 0.08,
+            uv_scale: 1.0,
+            material: 0,
+            other: None,
         });
         self.refresh_mesh_preview();
         self.focus_tab = Some(crate::app::Tab::Scene);
@@ -121,8 +153,11 @@ impl State {
     /// Shows the mesh as it is being edited (without touching the file on disk).
     fn refresh_mesh_preview(&mut self) {
         if let Some(s) = &self.mesh_edit {
-            let model = s.mesh.to_model(assets::next_id());
-            self.assets.overrides.insert(s.path.clone(), Arc::new(model));
+            let mesh = s.mesh.clone();
+            let path = s.path.clone();
+            let assets = &mut self.assets;
+            let model = mesh.to_model_with(assets::next_id(), &mut |rel| assets.texture(rel));
+            self.assets.overrides.insert(path, Arc::new(model));
         }
     }
 
@@ -161,7 +196,11 @@ impl State {
     /// Runs one modelling tool on the current selection.
     pub fn mesh_op(&mut self, op: &str) {
         let Some(s) = &mut self.mesh_edit else { return };
-        let needs_faces = matches!(op, "extrude" | "inset" | "subdivide" | "flip");
+        let needs_faces = matches!(op, "extrude" | "inset" | "subdivide" | "flip" | "material" | "uv_planar" | "uv_cylinder" | "uv_sphere" | "uv_face" | "uv_auto" | "uv_left" | "uv_up" | "uv_bigger" | "uv_smaller" | "uv_turn");
+        if matches!(op, "loopcut" | "bevel" | "loop" | "ring") && (s.mode != SelectMode::Edge || s.selection.is_empty()) {
+            self.info(tr!("Switch to Edges and select an edge first.", "Mude para Arestas e selecione uma aresta primeiro."));
+            return;
+        }
         if needs_faces && (s.mode != SelectMode::Face || s.selection.is_empty()) {
             self.info(tr!("Select one or more faces first.", "Selecione uma ou mais faces primeiro."));
             return;
@@ -181,7 +220,83 @@ impl State {
                 match s.mode {
                     SelectMode::Face => s.mesh.delete_faces(&sel),
                     SelectMode::Vertex => s.mesh.delete_vertices(&sel),
+                    SelectMode::Edge => {
+                        // removing an edge removes the faces on both sides
+                        let edges = s.selected_edges();
+                        s.mesh.retain_faces(|_, f| !(0..f.len()).any(|i| {
+                            let (a, b) = (f[i], f[(i + 1) % f.len()]);
+                            edges.contains(&(a.min(b), a.max(b)))
+                        }));
+                        s.mesh.remove_unused();
+                    }
                 }
+                s.selection.clear();
+            }
+            "loopcut" => {
+                let first = s.selected_edges().into_iter().next().unwrap();
+                let made = s.mesh.loop_cut(first, s.cuts, 0.5);
+                if made.is_empty() {
+                    s.undo.pop();
+                    self.info(tr!("A loop cut needs an edge between four-sided faces.", "O corte em anel precisa de uma aresta entre faces de quatro lados."));
+                    return;
+                }
+                s.select_edges(&made);
+            }
+            "bevel" => {
+                let edges = s.selected_edges();
+                let made = s.mesh.bevel(&edges, s.bevel);
+                if made.is_empty() {
+                    s.undo.pop();
+                    self.info(tr!("Bevel needs edges between two faces.", "O chanfro precisa de arestas entre duas faces."));
+                    return;
+                }
+                s.mode = SelectMode::Face;
+                s.selection = made;
+            }
+            "loop" | "ring" => {
+                s.undo.pop();
+                let mut all = vec![];
+                for e in s.selected_edges() {
+                    all.extend(if op == "loop" { s.mesh.edge_loop(e) } else { s.mesh.edge_ring(e) });
+                }
+                s.select_edges(&all);
+            }
+            "material" => {
+                let m = s.material;
+                s.mesh.set_material(&sel, m);
+            }
+            "uv_auto" | "uv_planar" | "uv_cylinder" | "uv_sphere" | "uv_face" => {
+                use crate::mesh_ops::Projection;
+                let how = match op {
+                    "uv_planar" => Projection::Planar,
+                    "uv_cylinder" => Projection::Cylinder,
+                    "uv_sphere" => Projection::Sphere,
+                    "uv_face" => Projection::PerFace,
+                    _ => Projection::Auto,
+                };
+                let scale = s.uv_scale;
+                s.mesh.project_uv(&sel, how, scale);
+            }
+            "uv_left" => s.mesh.transform_uv(&sel, glam::Vec2::new(0.1, 0.0), glam::Vec2::ONE, 0.0),
+            "uv_up" => s.mesh.transform_uv(&sel, glam::Vec2::new(0.0, 0.1), glam::Vec2::ONE, 0.0),
+            "uv_bigger" => s.mesh.transform_uv(&sel, glam::Vec2::ZERO, glam::Vec2::splat(0.8), 0.0),
+            "uv_smaller" => s.mesh.transform_uv(&sel, glam::Vec2::ZERO, glam::Vec2::splat(1.25), 0.0),
+            "uv_turn" => s.mesh.transform_uv(&sel, glam::Vec2::ZERO, glam::Vec2::ONE, 90.0),
+            "mirror_x" | "mirror_y" | "mirror_z" => {
+                let axis = match op {
+                    "mirror_x" => 0,
+                    "mirror_y" => 1,
+                    _ => 2,
+                };
+                s.mesh.mirror[axis] = !s.mesh.mirror[axis];
+                if s.mesh.mirror[axis] {
+                    // model one half: the far half is cut away and built by the mirror
+                    s.mesh.keep_half(axis);
+                    s.selection.clear();
+                }
+            }
+            "mirror_apply" => {
+                s.mesh.apply_mirror();
                 s.selection.clear();
             }
             "fill" => {
@@ -201,7 +316,11 @@ impl State {
             },
             "all" => {
                 s.undo.pop();
-                let n = if s.mode == SelectMode::Face { s.mesh.faces.len() } else { s.mesh.positions.len() };
+                let n = match s.mode {
+                    SelectMode::Face => s.mesh.faces.len(),
+                    SelectMode::Edge => s.mesh.edges().len(),
+                    SelectMode::Vertex => s.mesh.positions.len(),
+                };
                 s.selection = if s.selection.len() == n { BTreeSet::new() } else { (0..n).collect() };
             }
             "smooth" => s.mesh.smooth = !s.mesh.smooth,
@@ -212,15 +331,126 @@ impl State {
         self.refresh_mesh_preview();
     }
 
+    /// Union, subtraction or intersection with another object of the scene (which is then
+    /// hidden).
+    pub fn mesh_boolean(&mut self, op: crate::mesh_ops::BoolOp) {
+        let Some(s) = &self.mesh_edit else { return };
+        let Some(other) = s.other else {
+            self.info(tr!("Choose the other object first.", "Escolha o outro objeto primeiro."));
+            return;
+        };
+        let me = s.entity;
+        let Some(o) = self.scene.get(other).cloned() else { return };
+        let Some(om) = o.mesh.clone() else { return };
+        let other_mesh = match &om.model {
+            None => EditMesh::from_shape(om.shape),
+            Some(path) if assets::ext_of(path) == "obj" => match EditMesh::load(&self.project_dir.join(path)) {
+                Ok(m) => m,
+                Err(e) => {
+                    self.error(e);
+                    return;
+                }
+            },
+            Some(path) => match self.assets.model(path) {
+                Some(model) => {
+                    let mut pts = vec![];
+                    let mut tris = vec![];
+                    for sub in &model.subs {
+                        let base = pts.len() as u32;
+                        for v in sub.vertices.chunks(8) {
+                            pts.push(Vec3::new(v[0], v[1], v[2]));
+                        }
+                        for t in sub.indices.chunks(3) {
+                            tris.push([base + t[0], base + t[1], base + t[2]]);
+                        }
+                    }
+                    EditMesh::from_triangles(&pts, &tris)
+                }
+                None => return,
+            },
+        };
+        let w_me = self.scene.world_matrix(me);
+        if w_me.determinant().abs() < 1e-9 {
+            return;
+        }
+        let xf = w_me.inverse() * self.scene.world_matrix(other);
+        let Some(s) = &mut self.mesh_edit else { return };
+        s.checkpoint();
+        let mat = if s.mesh.materials.is_empty() { 0 } else { s.material };
+        s.mesh.boolean(&other_mesh, xf, op, mat);
+        s.selection.clear();
+        if s.mesh.faces.is_empty() {
+            self.info(tr!("Nothing is left: the objects do not overlap that way.", "Não sobrou nada: os objetos não se sobrepõem desse jeito."));
+        }
+        if let Some(e) = self.scene.get_mut(other) {
+            e.visible = false;
+        }
+        self.info(tr!("Boolean done; {} was hidden.", "Booleana feita; {} foi escondido.", o.name));
+        self.refresh_mesh_preview();
+    }
+
     /// Small scripted edit used by automated screenshots: extrude and inset the top face.
     pub fn mesh_demo(&mut self) {
         if let Some(s) = &mut self.mesh_edit {
             let top = (0..s.mesh.faces.len()).find(|f| s.mesh.face_normal(*f).y > 0.9);
             s.selection = top.into_iter().collect();
         }
-        self.mesh_op("extrude");
-        self.mesh_op("inset");
-        self.mesh_op("extrude");
+        if std::env::var("CRYO_EDIT_MESH").as_deref() != Ok("2") {
+            self.mesh_op("extrude");
+            self.mesh_op("inset");
+            self.mesh_op("extrude");
+            return;
+        }
+        // CRYO_EDIT_MESH=2: the newer tools, for screenshots — two loop cuts around the sides,
+        // the top edges bevelled, a second material on top with a planar texture, a hole
+        // carved by a cylinder, and the mirror on X
+        let Some(s) = &mut self.mesh_edit else { return };
+        let side = s.mesh.edges().into_iter().position(|(a, b)| {
+            let (pa, pb) = (s.mesh.positions[a as usize], s.mesh.positions[b as usize]);
+            (pa.y - pb.y).abs() > 0.5 && (pa.x - pb.x).abs() < 1e-3 && (pa.z - pb.z).abs() < 1e-3
+        });
+        s.mode = SelectMode::Edge;
+        s.selection = side.into_iter().collect();
+        s.cuts = 2;
+        self.mesh_op("loopcut");
+        let Some(s) = &mut self.mesh_edit else { return };
+        let top: Vec<usize> = (0..s.mesh.faces.len()).filter(|f| s.mesh.face_normal(*f).y > 0.9).collect();
+        let top_edges: Vec<(u32, u32)> = top.iter().flat_map(|f| {
+            let face = &s.mesh.faces[*f];
+            (0..face.len()).map(|i| (face[i], face[(i + 1) % face.len()])).collect::<Vec<_>>()
+        }).collect();
+        s.select_edges(&top_edges);
+        s.bevel = 0.1;
+        self.mesh_op("bevel");
+        let images: Vec<String> = crate::assets::IMAGE_EXTS.iter().flat_map(|x| project::list_files(&self.project_dir, x)).collect();
+        let Some(s) = &mut self.mesh_edit else { return };
+        s.mesh.set_material(&BTreeSet::new(), 1);
+        s.mesh.materials[0].color = [0.75, 0.75, 0.8];
+        s.mesh.materials[1].color = [0.9, 0.35, 0.25];
+        s.mesh.materials[1].texture = images.first().cloned().unwrap_or_default();
+        s.material = 1;
+        s.mode = SelectMode::Face;
+        s.selection = (0..s.mesh.faces.len()).filter(|f| s.mesh.face_normal(*f).y > 0.5).collect();
+        s.uv_scale = 0.5;
+        self.mesh_op("material");
+        self.mesh_op("uv_planar");
+        // a cylinder through the middle, carved out
+        let me = self.mesh_edit.as_ref().map(|s| s.entity).unwrap();
+        let pos = self.scene.get(me).map(|e| e.position).unwrap_or_default();
+        let cyl = self.scene.add_mesh(crate::scene::Shape::Cylinder);
+        if let Some(e) = self.scene.get_mut(cyl) {
+            e.position = pos;
+            e.scale = Vec3::new(0.45, 2.0, 0.45);
+            e.rotation = Vec3::new(90.0, 0.0, 0.0);
+        }
+        if let Some(s) = &mut self.mesh_edit {
+            s.other = Some(cyl);
+        }
+        self.mesh_boolean(crate::mesh_ops::BoolOp::Subtract);
+        if let Some(s) = &mut self.mesh_edit {
+            s.selection.clear();
+        }
+        self.refresh_mesh_preview();
     }
 
     /// World-space position of the gizmo while editing (centre of the selection).
@@ -298,6 +528,25 @@ impl State {
                     s.mesh.pick_face(inv.transform_point3(origin), inv.transform_vector3(dir)).map(|(f, _)| f)
                 }
             }
+            SelectMode::Edge => {
+                // the edge nearest the pointer on screen
+                let mut best: Option<(f32, usize)> = None;
+                for (i, (a, b)) in s.mesh.edges().iter().enumerate() {
+                    let (Some(pa), Some(pb)) = (
+                        crate::viewport::project(vp, rect, world.transform_point3(s.mesh.positions[*a as usize])),
+                        crate::viewport::project(vp, rect, world.transform_point3(s.mesh.positions[*b as usize])),
+                    ) else {
+                        continue;
+                    };
+                    let ab = pb - pa;
+                    let t = ((pointer - pa).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
+                    let d = (pa + ab * t - pointer).length();
+                    if d < 10.0 && best.map(|(bd, _)| d < bd).unwrap_or(true) {
+                        best = Some((d, i));
+                    }
+                }
+                best.map(|(_, i)| i)
+            }
         };
         match (hit, add) {
             (Some(i), true) => {
@@ -343,6 +592,28 @@ impl State {
                 }
             }
         }
+        if s.mode == SelectMode::Edge {
+            for (i, (a, b)) in s.mesh.edges().iter().enumerate() {
+                if !s.selection.contains(&i) {
+                    continue;
+                }
+                if let (Some(pa), Some(pb)) = (to_screen(s.mesh.positions[*a as usize]), to_screen(s.mesh.positions[*b as usize])) {
+                    painter.line_segment([pa, pb], Stroke::new(3.0, orange));
+                }
+            }
+        }
+        // the half the mirror builds, outlined faintly
+        if s.mesh.mirror.iter().any(|m| *m) {
+            let full = s.mesh.baked();
+            for (a, b) in full.edges().iter().skip(0) {
+                let (pa, pb) = (full.positions[*a as usize], full.positions[*b as usize]);
+                if (0..3).any(|k| s.mesh.mirror[k] && (pa[k] > 1e-4 || pb[k] > 1e-4)) {
+                    if let (Some(x), Some(y)) = (to_screen(pa), to_screen(pb)) {
+                        painter.line_segment([x, y], Stroke::new(1.0, Color32::from_rgba_unmultiplied(120, 200, 255, 90)));
+                    }
+                }
+            }
+        }
         if s.mode == SelectMode::Vertex {
             for (i, p) in s.mesh.positions.iter().enumerate() {
                 if let Some(sp) = to_screen(*p) {
@@ -367,7 +638,7 @@ impl State {
         );
         let bar = Rect::from_min_size(
             rect.left_top() + egui::vec2(8.0, 40.0),
-            egui::vec2((rect.width() - 130.0).max(200.0), 64.0),
+            egui::vec2((rect.width() - 130.0).max(200.0), 96.0),
         );
         let mut op: Option<&'static str> = None;
         let mut set_mode: Option<SelectMode> = None;
@@ -382,6 +653,9 @@ impl State {
                     ui.label(RichText::new(tr!("EDIT MESH", "EDITAR MALHA")).strong().color(Color32::from_rgb(255, 170, 60)));
                     if ui.selectable_label(mode == SelectMode::Face, tr!("Faces", "Faces")).clicked() {
                         set_mode = Some(SelectMode::Face);
+                    }
+                    if ui.selectable_label(mode == SelectMode::Edge, tr!("Edges", "Arestas")).on_hover_text(tr!("Pick edges: loop cut, bevel, loops (2)", "Escolha arestas: corte em anel, chanfro, anéis (2)")).clicked() {
+                        set_mode = Some(SelectMode::Edge);
                     }
                     if ui.selectable_label(mode == SelectMode::Vertex, tr!("Vertices", "Vértices")).clicked() {
                         set_mode = Some(SelectMode::Vertex);
@@ -416,17 +690,47 @@ impl State {
                         finish = Some(false);
                     }
                 });
+                // the second row: edge tools, mirror, and the panel for materials, UVs and booleans
+                ui.horizontal_wrapped(|ui| {
+                    if let Some(s) = &mut self.mesh_edit {
+                        ui.label(RichText::new(tr!("Edges:", "Arestas:")).small());
+                        if ui.button(tr!("Loop cut", "Corte em anel")).on_hover_text(tr!("New edge loops across the ring of four-sided faces of the selected edge (L)", "Novos anéis de arestas atravessando as faces de quatro lados da aresta selecionada (L)")).clicked() {
+                            op = Some("loopcut");
+                        }
+                        ui.add(egui::DragValue::new(&mut s.cuts).range(1..=16).prefix("×")).on_hover_text(tr!("How many cuts", "Quantos cortes"));
+                        if ui.button(tr!("Bevel", "Chanfro")).on_hover_text(tr!("Cut the selected edges into a slanted strip (B)", "Corta as arestas selecionadas numa faixa inclinada (B)")).clicked() {
+                            op = Some("bevel");
+                        }
+                        ui.add(egui::DragValue::new(&mut s.bevel).range(0.005..=2.0).speed(0.005).suffix(" m")).on_hover_text(tr!("Bevel width", "Largura do chanfro"));
+                        if ui.button(tr!("Loop", "Laço")).on_hover_text(tr!("Select the edge loop through the selected edge", "Seleciona o laço de arestas que passa pela aresta")).clicked() {
+                            op = Some("loop");
+                        }
+                        if ui.button(tr!("Ring", "Anel")).on_hover_text(tr!("Select the parallel edges across the quads", "Seleciona as arestas paralelas através dos quadriláteros")).clicked() {
+                            op = Some("ring");
+                        }
+                        ui.separator();
+                        ui.label(RichText::new(tr!("Mirror:", "Espelho:")).small());
+                        for (i, (name, code)) in [("X", "mirror_x"), ("Y", "mirror_y"), ("Z", "mirror_z")].into_iter().enumerate() {
+                            if ui.selectable_label(s.mesh.mirror[i], name).on_hover_text(tr!("Model one half; the other is built mirrored (the far half is removed)", "Modele uma metade; a outra é construída espelhada (a metade de lá é removida)")).clicked() {
+                                op = Some(code);
+                            }
+                        }
+                        if s.mesh.mirror.iter().any(|m| *m) && ui.small_button(tr!("Apply", "Aplicar")).on_hover_text(tr!("Make the mirrored half real geometry", "Transforma a metade espelhada em geometria de verdade")).clicked() {
+                            op = Some("mirror_apply");
+                        }
+                        ui.separator();
+                        let label = if self.show_mesh_panel { tr!("Materials, UV, booleans ▾", "Materiais, UV, booleanas ▾") } else { tr!("Materials, UV, booleans ▸", "Materiais, UV, booleanas ▸") };
+                        if ui.button(label).clicked() {
+                            self.show_mesh_panel = !self.show_mesh_panel;
+                        }
+                    }
+                });
                 ui.label(RichText::new(stats).small().weak());
             });
         if let Some(m) = set_mode {
-            if let Some(s) = &mut self.mesh_edit {
-                if s.mode != m {
-                    // carry the selection over: faces -> their vertices; vertices -> nothing
-                    s.selection = if m == SelectMode::Vertex { s.mesh.face_vertices(&s.selection) } else { BTreeSet::new() };
-                    s.mode = m;
-                }
-            }
+            self.mesh_set_mode(m);
         }
+        self.mesh_panel(ui.ctx(), rect);
         match op {
             Some("undo") => self.mesh_undo(),
             Some(o) => self.mesh_op(o),
@@ -434,6 +738,186 @@ impl State {
         }
         if let Some(save) = finish {
             self.finish_mesh_edit(save);
+        }
+    }
+
+    /// Changes what clicks select, carrying the selection over.
+    pub fn mesh_set_mode(&mut self, m: SelectMode) {
+        let Some(s) = &mut self.mesh_edit else { return };
+        if s.mode == m {
+            return;
+        }
+        let verts = s.active_vertices();
+        let edges = s.mesh.edges();
+        s.selection = match m {
+            SelectMode::Vertex => verts,
+            SelectMode::Edge => edges.iter().enumerate().filter(|(_, (a, b))| verts.contains(&(*a as usize)) && verts.contains(&(*b as usize))).map(|(i, _)| i).collect(),
+            SelectMode::Face => (0..s.mesh.faces.len()).filter(|f| !verts.is_empty() && s.mesh.faces[*f].iter().all(|v| verts.contains(&(*v as usize)))).collect(),
+        };
+        s.mode = m;
+    }
+
+    /// The side panel of Edit Mesh mode: materials per face, texture projection, booleans.
+    fn mesh_panel(&mut self, ctx: &egui::Context, rect: Rect) {
+        if !self.show_mesh_panel || self.mesh_edit.is_none() {
+            return;
+        }
+        let images = {
+            let mut v: Vec<String> = crate::assets::IMAGE_EXTS.iter().flat_map(|x| project::list_files(&self.project_dir, x)).collect();
+            v.sort();
+            v
+        };
+        let others: Vec<(u64, String)> = {
+            let me = self.mesh_edit.as_ref().map(|s| s.entity);
+            self.scene.entities.iter().filter(|e| e.mesh.is_some() && Some(e.id) != me && e.visible).map(|e| (e.id, e.name.clone())).collect()
+        };
+        let mut op: Option<&'static str> = None;
+        let mut boolean: Option<crate::mesh_ops::BoolOp> = None;
+        let mut changed = false;
+        let pos = rect.right_top() + egui::vec2(-300.0, 140.0);
+        egui::Window::new(tr!("Mesh: materials, UV, booleans", "Malha: materiais, UV, booleanas"))
+            .default_pos(pos)
+            .default_width(280.0)
+            .resizable(false)
+            .collapsible(true)
+            .show(ctx, |ui| {
+                let Some(s) = &mut self.mesh_edit else { return };
+                ui.label(RichText::new(tr!("Materials", "Materiais")).strong());
+                if s.mesh.materials.is_empty() {
+                    ui.label(RichText::new(tr!("The whole mesh uses the object's colour and texture. Add materials to give faces different looks.", "A malha toda usa a cor e a textura do objeto. Adicione materiais para faces com aparências diferentes.")).small().weak());
+                }
+                let mut remove = None;
+                for (i, m) in s.mesh.materials.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        if ui.radio(s.material == i as u32, "").clicked() {
+                            s.material = i as u32;
+                        }
+                        changed |= ui.add(egui::TextEdit::singleline(&mut m.name).desired_width(80.0)).changed();
+                        let mut c = Color32::from_rgb((m.color[0] * 255.0) as u8, (m.color[1] * 255.0) as u8, (m.color[2] * 255.0) as u8);
+                        if ui.color_edit_button_srgba(&mut c).changed() {
+                            m.color = [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0];
+                            changed = true;
+                        }
+                        egui::ComboBox::from_id_salt(("mat_tex", i)).width(80.0).selected_text(if m.texture.is_empty() { tr!("no texture", "sem textura") } else { m.texture.rsplit('/').next().unwrap_or("").to_string() }).show_ui(ui, |ui| {
+                            if ui.selectable_label(m.texture.is_empty(), tr!("no texture", "sem textura")).clicked() {
+                                m.texture.clear();
+                                changed = true;
+                            }
+                            for f in &images {
+                                if ui.selectable_label(m.texture == *f, f).clicked() {
+                                    m.texture = f.clone();
+                                    changed = true;
+                                }
+                            }
+                        });
+                        if ui.small_button("🗑").clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.add_space(24.0);
+                        let mut rough = m.rough.max(0.0);
+                        if ui.add(egui::Slider::new(&mut rough, 0.0..=1.0).text(tr!("rough", "aspereza"))).changed() {
+                            m.rough = rough;
+                            changed = true;
+                        }
+                        changed |= ui.add(egui::Slider::new(&mut m.metal, 0.0..=1.0).text(tr!("metal", "metal"))).changed();
+                    });
+                }
+                if let Some(i) = remove {
+                    let i = i as u32;
+                    s.mesh.materials.remove(i as usize);
+                    for fm in s.mesh.face_mat.iter_mut() {
+                        if *fm == i {
+                            *fm = 0;
+                        } else if *fm > i {
+                            *fm -= 1;
+                        }
+                    }
+                    s.material = 0;
+                    changed = true;
+                }
+                ui.horizontal(|ui| {
+                    if ui.button(tr!("+ Material", "+ Material")).clicked() {
+                        let n = s.mesh.materials.len() as u32;
+                        if n == 0 {
+                            // the first two: what the mesh was, and a new one
+                            s.mesh.set_material(&BTreeSet::new(), 1);
+                            s.material = 1;
+                        } else {
+                            s.mesh.set_material(&BTreeSet::new(), n);
+                            s.material = n;
+                        }
+                        changed = true;
+                    }
+                    if ui.add_enabled(s.mode == SelectMode::Face && !s.selection.is_empty(), egui::Button::new(tr!("Give to selected faces", "Aplicar nas faces"))).clicked() {
+                        op = Some("material");
+                    }
+                });
+                ui.separator();
+                ui.label(RichText::new(tr!("Texture on the selected faces (UV)", "Textura nas faces selecionadas (UV)")).strong());
+                ui.horizontal_wrapped(|ui| {
+                    for (code, name, tip) in [
+                        ("uv_auto", tr!("Auto", "Auto"), tr!("From each face's direction", "Pela direção de cada face")),
+                        ("uv_planar", tr!("Planar", "Plana"), tr!("Flat and continuous across the faces", "Plana e contínua entre as faces")),
+                        ("uv_cylinder", tr!("Cylinder", "Cilindro"), tr!("Wrapped around the vertical axis", "Enrolada em volta do eixo vertical")),
+                        ("uv_sphere", tr!("Sphere", "Esfera"), tr!("Wrapped around the centre", "Enrolada em volta do centro")),
+                        ("uv_face", tr!("Per face", "Por face"), tr!("The whole picture on each face", "A imagem inteira em cada face")),
+                    ] {
+                        if ui.button(name).on_hover_text(tip).clicked() {
+                            op = Some(code);
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(tr!("metres per repeat", "metros por repetição")).small());
+                    ui.add(egui::DragValue::new(&mut s.uv_scale).range(0.05..=50.0).speed(0.05));
+                });
+                ui.horizontal(|ui| {
+                    for (code, name, tip) in [
+                        ("uv_left", "⇠", tr!("Slide the texture", "Desliza a textura")),
+                        ("uv_up", "⇡", tr!("Slide the texture", "Desliza a textura")),
+                        ("uv_bigger", "＋", tr!("Bigger", "Maior")),
+                        ("uv_smaller", "－", tr!("Smaller", "Menor")),
+                        ("uv_turn", "⟳", tr!("Turn 90°", "Girar 90°")),
+                    ] {
+                        if ui.button(name).on_hover_text(tip).clicked() {
+                            op = Some(code);
+                        }
+                    }
+                });
+                ui.separator();
+                ui.label(RichText::new(tr!("Boolean with another object", "Booleana com outro objeto")).strong());
+                egui::ComboBox::from_id_salt("bool_other")
+                    .width(240.0)
+                    .selected_text(s.other.and_then(|id| others.iter().find(|o| o.0 == id)).map(|o| o.1.clone()).unwrap_or(tr!("(choose)", "(escolha)")))
+                    .show_ui(ui, |ui| {
+                        for (id, name) in &others {
+                            ui.selectable_value(&mut s.other, Some(*id), name);
+                        }
+                    });
+                ui.horizontal(|ui| {
+                    use crate::mesh_ops::BoolOp;
+                    if ui.button(tr!("Union", "União")).on_hover_text(tr!("Join both into one solid", "Junta os dois num sólido só")).clicked() {
+                        boolean = Some(BoolOp::Union);
+                    }
+                    if ui.button(tr!("Subtract", "Subtrair")).on_hover_text(tr!("Carve the other object out of this one", "Escava o outro objeto neste")).clicked() {
+                        boolean = Some(BoolOp::Subtract);
+                    }
+                    if ui.button(tr!("Intersect", "Interseção")).on_hover_text(tr!("Keep only where both overlap", "Mantém só onde os dois se sobrepõem")).clicked() {
+                        boolean = Some(BoolOp::Intersect);
+                    }
+                });
+                ui.label(RichText::new(tr!("Works on closed solids. The other object is hidden afterwards.", "Funciona com sólidos fechados. O outro objeto é escondido depois.")).small().weak());
+            });
+        if changed {
+            self.refresh_mesh_preview();
+        }
+        if let Some(o) = op {
+            self.mesh_op(o);
+        }
+        if let Some(b) = boolean {
+            self.mesh_boolean(b);
         }
     }
 
@@ -459,11 +943,19 @@ impl State {
             (Key::N, "flip"),
             (Key::M, "merge"),
             (Key::A, "all"),
+            (Key::L, "loopcut"),
+            (Key::B, "bevel"),
             (Key::Delete, "delete"),
             (Key::Backspace, "delete"),
         ] {
             if pressed(key) {
                 self.mesh_op(op);
+                return true;
+            }
+        }
+        for (key, mode) in [(Key::Num1, SelectMode::Vertex), (Key::Num2, SelectMode::Edge), (Key::Num3, SelectMode::Face)] {
+            if pressed(key) {
+                self.mesh_set_mode(mode);
                 return true;
             }
         }

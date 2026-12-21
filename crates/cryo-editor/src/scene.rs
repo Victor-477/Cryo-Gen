@@ -80,8 +80,116 @@ pub struct MeshRenderer {
     pub anim_speed: f32,
     #[serde(default = "yes")]
     pub anim_loop: bool,
+    /// A second clip mixed into the main one (walk + run): `blend` 0 is only `animation`,
+    /// 1 is only `blend_clip`. Both play in step, whatever their lengths.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub blend_clip: String,
+    #[serde(default)]
+    pub blend: f32,
+    /// Clips played over the main one, on the whole body or on one branch of the skeleton
+    /// (an attack on the arms while the legs keep running).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<AnimLayer>,
+    /// A state machine that chooses the clip from parameters set by scripts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub animator: Option<crate::animator::Animator>,
+    /// Inverse kinematics: feet on the ground, head looking at a target, hands reaching.
+    #[serde(default, skip_serializing_if = "IkSettings::is_off")]
+    pub ik: IkSettings,
     #[serde(skip)]
     pub anim: AnimState,
+}
+
+/// A clip playing over the main animation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AnimLayer {
+    pub clip: String,
+    #[serde(default = "one")]
+    pub weight: f32,
+    /// Only this bone and the ones below it are moved (empty = the whole body).
+    #[serde(default)]
+    pub mask: String,
+    #[serde(default = "one")]
+    pub speed: f32,
+    #[serde(default = "yes")]
+    pub looping: bool,
+    /// Adds its motion on top of the pose instead of replacing it (breathing, recoil, leaning).
+    #[serde(default)]
+    pub additive: bool,
+    #[serde(skip)]
+    pub time: f32,
+    /// The weight the layer is fading to (scripts); it is removed once it fades to 0.
+    #[serde(skip)]
+    pub target: Option<f32>,
+}
+
+impl AnimLayer {
+    pub fn new(clip: &str) -> Self {
+        AnimLayer { clip: clip.into(), weight: 1.0, mask: String::new(), speed: 1.0, looping: true, additive: false, time: 0.0, target: None }
+    }
+}
+
+/// Inverse kinematics settings of a rigged model. Bone names left empty are found by name
+/// ("Foot", "LeftLeg", "ShinL", "Head"...).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct IkSettings {
+    /// Plants the feet on the ground under them (slopes, steps).
+    #[serde(default)]
+    pub feet: bool,
+    #[serde(default)]
+    pub left_foot: String,
+    #[serde(default)]
+    pub right_foot: String,
+    /// Height of the ankle (or of the end of the shin) above the sole.
+    #[serde(default = "foot_height")]
+    pub foot_height: f32,
+    /// How far up or down a foot may move to reach the ground.
+    #[serde(default = "max_step")]
+    pub max_step: f32,
+    /// Turns the head towards the look target set by scripts.
+    #[serde(default)]
+    pub look: bool,
+    #[serde(default)]
+    pub head: String,
+    /// Largest turn of the head, in degrees.
+    #[serde(default = "look_limit")]
+    pub look_limit: f32,
+    #[serde(default = "one")]
+    pub weight: f32,
+}
+
+fn foot_height() -> f32 {
+    0.08
+}
+
+fn max_step() -> f32 {
+    0.45
+}
+
+fn look_limit() -> f32 {
+    70.0
+}
+
+impl Default for IkSettings {
+    fn default() -> Self {
+        IkSettings {
+            feet: false,
+            left_foot: String::new(),
+            right_foot: String::new(),
+            foot_height: foot_height(),
+            max_step: max_step(),
+            look: false,
+            head: String::new(),
+            look_limit: look_limit(),
+            weight: 1.0,
+        }
+    }
+}
+
+impl IkSettings {
+    pub fn is_off(&self) -> bool {
+        *self == IkSettings::default()
+    }
 }
 
 /// Where the entity's skeletal animation is right now (not saved with the scene).
@@ -93,6 +201,16 @@ pub struct AnimState {
     pub prev_time: f32,
     /// 1 right after changing clips, falling to 0 as the new one takes over.
     pub fade: f32,
+    /// Seconds the current cross-fade lasts (0 = the default quarter of a second).
+    pub fade_len: f32,
+    /// The mix the previous clip had when it was replaced.
+    pub prev_blend: (String, f32),
+    /// Where the state machine is.
+    pub machine: crate::animator::MachineState,
+    /// World point the head turns to (scripts: `look_at_point`).
+    pub look: Option<Vec3>,
+    /// World points the left and right hands reach for (scripts: `reach`).
+    pub hands: [Option<Vec3>; 2],
 }
 
 fn one() -> f32 {
@@ -109,20 +227,66 @@ impl MeshRenderer {
         if self.animation == clip {
             return;
         }
+        self.play_animation_over(clip, if blend { 0.25 } else { 0.0 });
+    }
+
+    /// Switches to another clip, cross-fading over `seconds` (0 = cut).
+    pub fn play_animation_over(&mut self, clip: &str, seconds: f32) {
         self.anim.prev = std::mem::replace(&mut self.animation, clip.to_string());
+        self.anim.prev_blend = (self.blend_clip.clone(), self.blend);
         self.anim.prev_time = self.anim.time;
-        self.anim.fade = if blend { 1.0 } else { 0.0 };
+        self.anim.fade = if seconds > 0.0 { 1.0 } else { 0.0 };
+        self.anim.fade_len = seconds;
         self.anim.time = 0.0;
     }
 
-    /// Advances the animation clock.
+    /// Adds a layer playing `clip`, or changes the one already playing it; the weight fades
+    /// over 0.2 s, and a layer faded to 0 is removed.
+    pub fn set_layer(&mut self, clip: &str, weight: f32, mask: Option<&str>) {
+        let weight = weight.clamp(0.0, 1.0);
+        match self.layers.iter_mut().find(|l| l.clip == clip) {
+            Some(l) => {
+                l.target = Some(weight);
+                if let Some(m) = mask {
+                    l.mask = m.to_string();
+                }
+            }
+            None if weight > 0.0 => {
+                let mut l = AnimLayer::new(clip);
+                l.weight = 0.0;
+                l.target = Some(weight);
+                l.mask = mask.unwrap_or_default().to_string();
+                self.layers.push(l);
+            }
+            None => {}
+        }
+    }
+
+    /// Advances the animation clock (and the state machine, the layers and their fades).
     pub fn advance_animation(&mut self, dt: f32) {
+        if self.animator.is_some() {
+            crate::animator::step(self, dt);
+        }
+        for l in &mut self.layers {
+            l.time += dt * l.speed;
+            if let Some(target) = l.target {
+                let step = dt / 0.2;
+                l.weight = if l.weight < target { (l.weight + step).min(target) } else { (l.weight - step).max(target) };
+            }
+        }
+        self.layers.retain(|l| !(l.target == Some(0.0) && l.weight <= 0.0));
         if self.animation.is_empty() && self.anim.fade <= 0.0 {
             return;
         }
         self.anim.time += dt * self.anim_speed;
         self.anim.prev_time += dt * self.anim_speed;
-        self.anim.fade = (self.anim.fade - dt / 0.25).max(0.0);
+        let len = if self.anim.fade_len > 0.0 { self.anim.fade_len } else { 0.25 };
+        self.anim.fade = (self.anim.fade - dt / len).max(0.0);
+    }
+
+    /// Whether the pose changes over time or depends on more than one clip.
+    pub fn is_animated(&self) -> bool {
+        !self.animation.is_empty() || !self.layers.is_empty() || self.animator.is_some() || self.anim.fade > 0.0
     }
 
     pub fn primitive(shape: Shape) -> Self {
@@ -138,6 +302,11 @@ impl MeshRenderer {
             animation: String::new(),
             anim_speed: 1.0,
             anim_loop: true,
+            blend_clip: String::new(),
+            blend: 0.0,
+            layers: vec![],
+            animator: None,
+            ik: IkSettings::default(),
             anim: AnimState::default(),
         }
     }
@@ -297,6 +466,9 @@ pub struct Entity {
     pub physics: Option<Physics>,
     #[serde(default)]
     pub script: Option<ScriptRef>,
+    /// Particles it keeps emitting (Inspector > Particles).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emitter: Option<crate::fx::Emitter>,
 }
 
 fn yes() -> bool {
@@ -452,6 +624,7 @@ impl Scene {
             camera: None,
             physics: None,
             script: None,
+            emitter: None,
         });
         id
     }
