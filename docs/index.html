@@ -747,7 +747,7 @@ color = 1 1 1</code></pre>
   <li>Models over 2500 triangles get two simpler versions automatically, used when they are far away; animated models keep their skeleton in them. Tiny far objects are skipped.</li>
   <li>Lamps only light the objects they can reach, the shadows of lamps that stay still are redrawn every other frame, and the renderer asks the graphics driver for each shader setting once instead of every frame.</li>
   <li><b>Window &gt; Frame rate limit</b> (and the pause menu): 30, 60, 120 or no limit; 60 by default. A lower limit keeps the computer cooler and quieter. "No limit" also turns off the screen's own sync the next time the program starts.</li>
-  <li>On very dense screens (Retina, 4K) the 3D picture is drawn up to 1260 lines high on High, 1080 on Medium and 900 on Low, then stretched to the window; the interface stays sharp. <code>CRYO_RENDER_SCALE=1</code> forces full size.</li>
+  <li>On very dense screens (Retina, 4K) the 3D picture is drawn up to 1500 lines high on High, 1200 on Medium and 900 on Low (Ultra draws every pixel), then enlarged to the window with a sharp filter; the interface stays sharp. Options &gt; Sharpness can raise it. <code>CRYO_RENDER_SCALE=1</code> forces full size.</li>
   <li><kbd>F3</kbd> in a running game shows the frame rate and frame time.</li>
   <li><code>cryo MyGame --bench</code> runs the game for 20 seconds (or <code>--bench=60</code>), with vsync off, and writes <code>bench-report.txt</code> in the project: graphics card, resolution, average frame rate, median, 95% and 99% frame times, and the 1% low. On macOS, <code>scripts/check-mac.command</code> in the source builds the engine, runs the tests and benchmarks both examples into <code>mac-report.txt</code>.</li>
 </ul>
@@ -804,7 +804,7 @@ color = 1 1 1</code></pre>
 <tr><td><code>bar(name, value, colour)</code>, <code>banner(text, seconds)</code></td><td>The health, stamina and boss meters and the large messages. A bar named <code>"!Name"</code> is drawn wide at the bottom; a negative value removes it.</td></tr>
 <tr><td><code>tools/make_ashen_assets.py</code></td><td>Generates every model (rigged characters with their animation clips, walls, towers, props) and texture from code.</td></tr>
 </table></div>
-<p>The models are generated from code and textured; the renderer has textures, coloured lights, shadows and fog (<b>Scene settings &gt; Fog</b>), but no PBR materials, normal maps or post-processing.</p>
+<p>The models and their textures (with normal maps) are generated from code; the level uses coloured lights, shadows, fog (<b>Scene settings &gt; Fog</b>), bloom and particle torches. The knight's and the Warden's feet follow the ground (inverse kinematics).</p>
 
 <h2 id="outpost">Example: Outpost Kestrel</h2>
 <p>A first-person shooter with one complete level. Create it with <b>File &gt; New example: Outpost Kestrel</b> and an empty folder. <kbd>WASD</kbd> moves, the mouse aims, left click fires, <kbd>R</kbd> reloads.</p>
