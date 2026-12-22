@@ -1,0 +1,583 @@
+//! The Rapier physics engine behind the same components as Cryo's own physics: stable stacks
+//! of boxes, joints, a character controller that climbs steps, continuous collision
+//! detection for fast bodies, and collision layers.
+//!
+//! The Rapier world lives next to the scene and is kept in step with it every frame: bodies
+//! are created when an entity gets a Physics component and rebuilt when its shape changes;
+//! scripts keep moving entities and setting velocities as they always did.
+
+use crate::physics::Contact;
+use crate::scene::{BodyKind, ColliderShape, JointKind, Scene};
+use glam::{Quat, Vec3};
+use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
+use rapier3d::prelude as rp;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+
+type RVec = rapier3d::math::Vector;
+type RQuat = rapier3d::math::Rotation;
+
+fn rv(v: Vec3) -> RVec {
+    RVec::new(v.x, v.y, v.z)
+}
+fn gv(v: RVec) -> Vec3 {
+    Vec3::new(v.x, v.y, v.z)
+}
+fn rq(q: Quat) -> RQuat {
+    RQuat::from_xyzw(q.x, q.y, q.z, q.w)
+}
+fn gq(q: RQuat) -> Quat {
+    Quat::from_xyzw(q.x, q.y, q.z, q.w)
+}
+fn pose(pos: Vec3, rot: Quat) -> rapier3d::math::Pose {
+    rapier3d::math::Pose::from_parts(rv(pos), rq(rot))
+}
+
+struct Link {
+    body: rp::RigidBodyHandle,
+    collider: rp::ColliderHandle,
+    /// Hash of everything that needs the body rebuilt when it changes.
+    sig: u64,
+    /// World pose last written to the entity (to notice when a script moved it).
+    pos: Vec3,
+    rot: Quat,
+    /// Where the collider sits from the entity's origin (world-space size, entity rotation).
+    offset: Vec3,
+    dynamic: bool,
+    character: bool,
+}
+
+struct JointLink {
+    handle: rp::ImpulseJointHandle,
+    bodies: (rp::RigidBodyHandle, rp::RigidBodyHandle),
+    sig: u64,
+    /// The fixed body the joint holds on to when it is attached to the world.
+    anchor_body: Option<rp::RigidBodyHandle>,
+}
+
+/// Rapier's world for one scene.
+pub struct RapierWorld {
+    w: rp::PhysicsWorld,
+    links: HashMap<u64, Link>,
+    joints: HashMap<u64, JointLink>,
+    /// Trimeshes of terrains and mesh colliders, by the address of their data.
+    meshes: HashMap<usize, rp::SharedShape>,
+}
+
+impl Default for RapierWorld {
+    fn default() -> Self {
+        RapierWorld { w: rp::PhysicsWorld::default(), links: HashMap::new(), joints: HashMap::new(), meshes: HashMap::new() }
+    }
+}
+
+fn groups(p: &crate::scene::Physics) -> rp::InteractionGroups {
+    rp::InteractionGroups::new(
+        rp::Group::from_bits_retain(1 << p.layer.min(15)),
+        rp::Group::from_bits_retain(p.mask),
+        rp::InteractionTestMode::And,
+    )
+}
+
+impl RapierWorld {
+    /// Brings the Rapier world in line with the scene: new, changed and removed bodies, poses
+    /// and velocities set by scripts.
+    fn sync_in(&mut self, scene: &Scene) {
+        self.w.gravity = RVec::new(0.0, scene.gravity, 0.0);
+        let mut alive = std::collections::HashSet::new();
+        for e in &scene.entities {
+            let Some(p) = &e.physics else { continue };
+            if !scene.is_visible(e.id) {
+                continue;
+            }
+            let world = scene.world_matrix(e.id);
+            if world.determinant().abs() < 1e-9 {
+                continue;
+            }
+            alive.insert(e.id);
+            let (scale, rot, pos) = world.to_scale_rotation_translation();
+            let (center, base) = match &e.mesh {
+                Some(m) => m.local_bounds(),
+                None => (Vec3::ZERO, Vec3::splat(0.5)),
+            };
+            let half = (base * scale.abs()).max(Vec3::splat(0.005));
+            let offset = rot * (center * scale);
+            let dynamic = p.kind == BodyKind::Dynamic;
+            let mesh_ptr = p.mesh.as_ref().map(|m| std::sync::Arc::as_ptr(m) as usize).or(p.terrain.as_ref().map(|t| std::sync::Arc::as_ptr(t) as usize));
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (format!("{:?}{:?}", p.kind, p.collider), p.is_trigger, p.character, p.can_rotate, p.ccd, p.layer, p.mask, mesh_ptr).hash(&mut h);
+            // rounded: the scale read back from a turning body wobbles in the last digits
+            for x in [half.x, half.y, half.z, scale.x, scale.y, scale.z, p.friction, p.bounciness] {
+                ((x * 1000.0).round() as i64).hash(&mut h);
+            }
+            let sig = h.finish();
+            if self.links.get(&e.id).map(|l| l.sig != sig).unwrap_or(false) {
+                self.remove(e.id);
+            }
+            if !self.links.contains_key(&e.id) {
+                let link = self.create(e.id, p, pos, rot, scale, half, offset, sig, mesh_ptr);
+                self.links.insert(e.id, link);
+            }
+            let l = self.links.get_mut(&e.id).unwrap();
+            // (what the scene stores goes through degrees and back: ignore that rounding)
+            let moved = l.pos.distance_squared(pos) > 1e-6 || l.rot.angle_between(rot) > 2e-3;
+            let Some(b) = self.w.bodies.get_mut(l.body) else { continue };
+            if l.character {
+                // moved by the controller in `step`; a script teleport still applies
+                if moved {
+                    b.set_position(pose(pos + l.offset, rot), true);
+                }
+            } else if dynamic {
+                if moved {
+                    b.set_position(pose(pos + l.offset, rot), true);
+                }
+                // only what a script changed: touching the solver's own values every frame
+                // would throw away what it carries from one step to the next
+                if gv(b.linvel()).distance_squared(p.velocity) > 1e-6 {
+                    b.set_linvel(rv(p.velocity), true);
+                }
+                if p.can_rotate && gv(b.angvel()).distance_squared(p.angular) > 1e-6 {
+                    b.set_angvel(rv(p.angular), true);
+                }
+                let g = if p.use_gravity { 1.0 } else { 0.0 };
+                if b.gravity_scale() != g {
+                    b.set_gravity_scale(g, true);
+                }
+            } else if moved {
+                // a static body moved by a script or a clip: it becomes kinematic and pushes
+                // dynamic bodies out of its way
+                if b.body_type() == rp::RigidBodyType::Fixed {
+                    b.set_body_type(rp::RigidBodyType::KinematicPositionBased, true);
+                }
+                b.set_next_kinematic_position(pose(pos + l.offset, rot));
+            }
+            l.pos = pos;
+            l.rot = rot;
+            l.offset = offset;
+        }
+        let gone: Vec<u64> = self.links.keys().copied().filter(|id| !alive.contains(id)).collect();
+        for id in gone {
+            self.remove(id);
+        }
+        self.sync_joints(scene);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create(&mut self, id: u64, p: &crate::scene::Physics, pos: Vec3, rot: Quat, scale: Vec3, half: Vec3, offset: Vec3, sig: u64, mesh_ptr: Option<usize>) -> Link {
+        let dynamic = p.kind == BodyKind::Dynamic;
+        let character = p.character;
+        let body = if character {
+            rp::RigidBodyBuilder::kinematic_position_based()
+        } else if dynamic {
+            let mut b = rp::RigidBodyBuilder::dynamic().ccd_enabled(p.ccd).linvel(rv(p.velocity));
+            if !p.can_rotate {
+                b = b.lock_rotations();
+            }
+            b
+        } else {
+            rp::RigidBodyBuilder::fixed()
+        }
+        .pose(pose(pos + offset, rot))
+        .user_data(id as u128)
+        .build();
+        let shape = match p.collider {
+            ColliderShape::Sphere => rp::SharedShape::ball(half.max_element()),
+            ColliderShape::Mesh if !dynamic && (p.mesh.is_some() || p.terrain.is_some()) => {
+                let key = mesh_ptr.unwrap_or(0) ^ (scale.x.to_bits() as usize) << 1 ^ (scale.z.to_bits() as usize) << 7;
+                if let Some(s) = self.meshes.get(&key) {
+                    s.clone()
+                } else {
+                    let tris: Vec<[Vec3; 3]> = match (&p.mesh, &p.terrain) {
+                        (Some(m), _) => m.iter().copied().collect(),
+                        (None, Some(t)) => terrain_triangles(t),
+                        _ => vec![],
+                    };
+                    // the body sits at the collider's centre: put the triangles around it
+                    let inv = rot.inverse();
+                    let verts: Vec<RVec> = tris.iter().flatten().map(|v| rv(inv * (rot * (*v * scale) - offset))).collect();
+                    let idx: Vec<[u32; 3]> = (0..tris.len() as u32).map(|i| [i * 3, i * 3 + 1, i * 3 + 2]).collect();
+                    let s = rp::SharedShape::trimesh_with_flags(verts, idx, rp::TriMeshFlags::FIX_INTERNAL_EDGES | rp::TriMeshFlags::MERGE_DUPLICATE_VERTICES)
+                        .unwrap_or_else(|_| rp::SharedShape::cuboid(half.x, half.y, half.z));
+                    self.meshes.insert(key, s.clone());
+                    s
+                }
+            }
+            _ if character => {
+                // a capsule climbs steps and slides along walls smoothly
+                let r = half.x.min(half.z);
+                rp::SharedShape::capsule_y((half.y - r).max(0.01), r)
+            }
+            _ => rp::SharedShape::cuboid(half.x, half.y, half.z),
+        };
+        let mut cb = rp::ColliderBuilder::new(shape)
+            .friction(p.friction)
+            .restitution(p.bounciness)
+            .sensor(p.is_trigger)
+            .collision_groups(groups(p))
+            .user_data(id as u128);
+        if p.is_trigger || character {
+            // triggers and characters also notice static and kinematic things
+            cb = cb.active_collision_types(rp::ActiveCollisionTypes::all());
+        }
+        let (body, collider) = self.w.insert(body, cb);
+        Link { body, collider, sig, pos, rot, offset, dynamic: dynamic && !character, character }
+    }
+
+    fn remove(&mut self, id: u64) {
+        if let Some(l) = self.links.remove(&id) {
+            self.w.remove_body_with_colliders(l.body, true);
+        }
+    }
+
+    fn sync_joints(&mut self, scene: &Scene) {
+        let mut alive = std::collections::HashSet::new();
+        for e in &scene.entities {
+            let Some(j) = e.physics.as_ref().and_then(|p| p.joint.as_ref()) else { continue };
+            let Some(a) = self.links.get(&e.id).map(|l| l.body) else { continue };
+            let b = if j.other == 0 { None } else { self.links.get(&j.other).map(|l| l.body) };
+            if j.other != 0 && b.is_none() {
+                continue;
+            }
+            alive.insert(e.id);
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            format!("{j:?}").hash(&mut h);
+            let sig = h.finish();
+            let same = self.joints.get(&e.id).map(|jl| jl.sig == sig && jl.bodies.0 == a && (b.is_none() || Some(jl.bodies.1) == b)).unwrap_or(false);
+            if same {
+                continue;
+            }
+            self.remove_joint(e.id);
+            // the anchor in world space, then in each body's space
+            let world = scene.world_matrix(e.id);
+            let anchor = world.transform_point3(Vec3::from(j.anchor));
+            let axis_world = world.transform_vector3(Vec3::from(j.axis)).normalize_or(Vec3::Y);
+            let (b2, anchor_body) = match b {
+                Some(b) => (b, None),
+                None => {
+                    let fixed = self.w.insert_body(rp::RigidBodyBuilder::fixed().translation(rv(anchor)));
+                    (fixed, Some(fixed))
+                }
+            };
+            let local = |w: &rp::PhysicsWorld, body: rp::RigidBodyHandle, p: Vec3| -> Vec3 {
+                let rb = &w.bodies[body];
+                gq(*rb.rotation()).inverse() * (p - gv(rb.translation()))
+            };
+            let local_axis = |w: &rp::PhysicsWorld, body: rp::RigidBodyHandle, v: Vec3| -> Vec3 { gq(*w.bodies[body].rotation()).inverse() * v };
+            let (a1, a2) = (local(&self.w, a, anchor), local(&self.w, b2, anchor));
+            let data: rp::GenericJoint = match j.kind {
+                JointKind::Hinge => {
+                    let ax1 = local_axis(&self.w, a, axis_world);
+                    let ax2 = local_axis(&self.w, b2, axis_world);
+                    let mut g = rp::RevoluteJointBuilder::new(rv(ax1)).local_anchor1(rv(a1)).local_anchor2(rv(a2)).build().data;
+                    g.set_local_axis2(rv(ax2));
+                    if j.limits[0] < j.limits[1] {
+                        g.set_limits(rp::JointAxis::AngX, [j.limits[0].to_radians(), j.limits[1].to_radians()]);
+                    }
+                    g
+                }
+                JointKind::Ball => rp::SphericalJointBuilder::new().local_anchor1(rv(a1)).local_anchor2(rv(a2)).build().data,
+                JointKind::Fixed => {
+                    let mut g = rp::FixedJointBuilder::new().local_anchor1(rv(a1)).local_anchor2(rv(a2)).build().data;
+                    // keep the two turned as they are now
+                    let (r1, r2) = (gq(*self.w.bodies[a].rotation()), gq(*self.w.bodies[b2].rotation()));
+                    g.set_local_frame2(pose(a2, r2.inverse() * r1));
+                    g
+                }
+                JointKind::Spring => rp::SpringJointBuilder::new(j.length.max(0.0), j.stiffness.max(0.0), j.damping.max(0.0)).local_anchor1(rv(a1)).local_anchor2(rv(a2)).build().data,
+                JointKind::Rope => rp::RopeJointBuilder::new(j.length.max(0.01)).local_anchor1(rv(a1)).local_anchor2(rv(a2)).build().data,
+            };
+            let handle = self.w.impulse_joints.insert(a, b2, data, true);
+            self.joints.insert(e.id, JointLink { handle, bodies: (a, b2), sig, anchor_body });
+        }
+        let gone: Vec<u64> = self.joints.keys().copied().filter(|id| !alive.contains(id)).collect();
+        for id in gone {
+            self.remove_joint(id);
+        }
+    }
+
+    fn remove_joint(&mut self, id: u64) {
+        if let Some(j) = self.joints.remove(&id) {
+            self.w.impulse_joints.remove(j.handle, true);
+            if let Some(b) = j.anchor_body {
+                self.w.remove_body_with_colliders(b, true);
+            }
+        }
+    }
+
+    /// Advances the scene's physics by `dt` with Rapier. Returns the contacts, like
+    /// `physics::step`.
+    pub fn step(&mut self, scene: &mut Scene, dt: f32) -> Vec<Contact> {
+        let dt = dt.clamp(1e-4, 1.0 / 20.0);
+        for e in &mut scene.entities {
+            if let Some(p) = &mut e.physics {
+                p.grounded = false;
+            }
+        }
+        self.sync_in(scene);
+        self.w.integration_parameters.dt = dt;
+
+        // characters: the controller moves them along the world, climbing steps
+        let mut contacts: Vec<Contact> = vec![];
+        let ids: Vec<u64> = self.links.iter().filter(|(_, l)| l.character).map(|(id, _)| *id).collect();
+        let gravity = self.w.gravity.y;
+        for id in ids {
+            let (body, collider) = {
+                let l = &self.links[&id];
+                (l.body, l.collider)
+            };
+            let Some(p) = scene.get_mut(id).and_then(|e| e.physics.as_mut()) else { continue };
+            if p.use_gravity {
+                p.velocity.y += gravity * dt;
+            }
+            let p = scene.get(id).and_then(|e| e.physics.clone()).unwrap();
+            let (shape, pos) = match (self.w.colliders.get(collider), self.w.bodies.get(body)) {
+                (Some(c), Some(b)) => (c.shared_shape().clone(), *b.position()),
+                _ => continue,
+            };
+            let controller = KinematicCharacterController {
+                autostep: Some(CharacterAutostep { max_height: CharacterLength::Absolute(0.45), min_width: CharacterLength::Absolute(0.15), include_dynamic_bodies: false }),
+                snap_to_ground: Some(CharacterLength::Absolute(0.3)),
+                max_slope_climb_angle: 46f32.to_radians(),
+                min_slope_slide_angle: 50f32.to_radians(),
+                offset: CharacterLength::Absolute(0.02),
+                ..Default::default()
+            };
+            let filter = rp::QueryFilter::default().exclude_rigid_body(body).exclude_sensors().groups(groups(&p));
+            let queries = self.w.query_pipeline_with_filter(filter);
+            let mut hit: Vec<(u64, Vec3)> = vec![];
+            let colliders = &self.w.colliders;
+            let moved = controller.move_shape(dt, &queries, &*shape, &pos, rv(p.velocity * dt), |c| {
+                if let Some(other) = colliders.get(c.handle) {
+                    hit.push((other.user_data as u64, -gv(c.hit.normal1)));
+                }
+            });
+            let target = gv(pos.translation) + gv(moved.translation);
+            if let Some(b) = self.w.bodies.get_mut(body) {
+                b.set_next_kinematic_translation(rv(target));
+            }
+            if let Some(ph) = scene.get_mut(id).and_then(|e| e.physics.as_mut()) {
+                ph.grounded = moved.grounded;
+                if moved.grounded && ph.velocity.y < 0.0 {
+                    ph.velocity.y = 0.0;
+                }
+            }
+            for (other, n) in hit {
+                if !contacts.iter().any(|c| c.a == id && c.b == other) {
+                    contacts.push(Contact { a: id, b: other, normal: n });
+                }
+            }
+        }
+
+        self.w.step();
+
+        // write the simulation back into the scene
+        let updates: Vec<(u64, Vec3, Quat, Vec3, Vec3, bool, bool)> = self
+            .links
+            .iter()
+            .filter(|(_, l)| l.dynamic || l.character)
+            .filter_map(|(id, l)| {
+                let b = self.w.bodies.get(l.body)?;
+                let rot = gq(*b.rotation());
+                let pos = gv(b.translation()) - l.offset;
+                Some((*id, pos, rot, gv(b.linvel()), gv(b.angvel()), l.character, b.is_rotation_locked().iter().all(|x| *x)))
+            })
+            .collect();
+        for (id, pos, rot, v, w, character, locked) in updates {
+            // a body that cannot turn keeps the rotation scripts give it
+            let rot_now = if locked || character { self.links[&id].rot } else { rot };
+            scene.set_world_pose(id, pos, rot_now);
+            if let Some(l) = self.links.get_mut(&id) {
+                l.pos = pos;
+                l.rot = rot_now;
+            }
+            if !character {
+                if let Some(p) = scene.get_mut(id).and_then(|e| e.physics.as_mut()) {
+                    p.velocity = v;
+                    p.angular = if locked { Vec3::ZERO } else { w };
+                }
+            }
+        }
+
+        // contacts: touching pairs (normal from b towards a) and triggers
+        let entity = |c: rp::ColliderHandle| self.w.colliders.get(c).map(|c| c.user_data as u64);
+        for pair in self.w.narrow_phase.contact_pairs() {
+            if !pair.has_any_active_contact() {
+                continue;
+            }
+            let (Some(e1), Some(e2)) = (entity(pair.collider1), entity(pair.collider2)) else { continue };
+            let Some(m) = pair.manifolds().iter().find(|m| !m.points.is_empty()) else { continue };
+            let n = gv(m.data.normal);
+            contacts.push(Contact { a: e2, b: e1, normal: n });
+        }
+        for (c1, col1, c2, col2, touching) in self.w.intersection_pairs() {
+            if !touching {
+                continue;
+            }
+            let _ = (c1, c2);
+            let (e1, e2) = (col1.user_data as u64, col2.user_data as u64);
+            let n = (gv(col1.position().translation) - gv(col2.position().translation)).normalize_or(Vec3::Y);
+            contacts.push(Contact { a: e1, b: e2, normal: n });
+        }
+        // standing on something
+        for c in &contacts {
+            for (me, n) in [(c.a, c.normal), (c.b, -c.normal)] {
+                if n.y > 0.6 {
+                    if let Some(p) = scene.get_mut(me).and_then(|e| e.physics.as_mut()) {
+                        if p.kind == BodyKind::Dynamic && !p.is_trigger {
+                            p.grounded = true;
+                        }
+                    }
+                }
+            }
+        }
+        contacts.dedup_by(|a, b| a.a == b.a && a.b == b.b);
+        contacts
+    }
+}
+
+/// The two triangles of every cell of a terrain, in the terrain's space.
+fn terrain_triangles(t: &crate::terrain::Heightfield) -> Vec<[Vec3; 3]> {
+    let (cols, rows) = (t.cols, t.rows);
+    let dx = t.size.x / (cols - 1) as f32;
+    let dz = t.size.y / (rows - 1) as f32;
+    let at = |c: usize, r: usize| Vec3::new(-t.size.x * 0.5 + c as f32 * dx, t.heights[r * cols + c], -t.size.y * 0.5 + r as f32 * dz);
+    let mut out = Vec::with_capacity((cols - 1) * (rows - 1) * 2);
+    for r in 0..rows - 1 {
+        for c in 0..cols - 1 {
+            let (a, b, cc, d) = (at(c, r), at(c + 1, r), at(c, r + 1), at(c + 1, r + 1));
+            out.push([a, cc, b]);
+            out.push([b, cc, d]);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::{Joint, Physics, Scene, Shape};
+
+    fn rapier_scene() -> Scene {
+        let mut s = Scene::default_scene(); // a static ground with its top at y = 0
+        s.physics_engine = crate::scene::PhysicsEngine::Rapier;
+        s
+    }
+
+    fn body(s: &mut Scene, shape: Shape, pos: Vec3, kind: BodyKind) -> u64 {
+        let id = s.add_mesh(shape);
+        let e = s.get_mut(id).unwrap();
+        e.position = pos;
+        let col = if shape == Shape::Sphere { ColliderShape::Sphere } else { ColliderShape::Box };
+        e.physics = Some(Physics::new(kind, col));
+        id
+    }
+
+    #[test]
+    fn a_stack_of_boxes_stays_up() {
+        let mut s = rapier_scene();
+        let mut stack = vec![];
+        for i in 0..8 {
+            let id = body(&mut s, Shape::Cube, Vec3::new(4.0, 0.5 + i as f32 * 1.001, 0.0), BodyKind::Dynamic);
+            s.get_mut(id).unwrap().physics.as_mut().unwrap().can_rotate = true;
+            stack.push(id);
+        }
+        let mut w = RapierWorld::default();
+        for _ in 0..(60 * 6) {
+            w.step(&mut s, 1.0 / 60.0);
+        }
+        for (i, id) in stack.iter().enumerate() {
+            let p = s.get(*id).unwrap().position;
+            assert!((p.x - 4.0).abs() < 0.1 && (p.y - (0.5 + i as f32)).abs() < 0.1, "box {i} moved to {p}");
+        }
+    }
+
+    #[test]
+    fn a_door_on_a_hinge_swings_and_stops_at_its_limit() {
+        let mut s = rapier_scene();
+        let door = body(&mut s, Shape::Cube, Vec3::new(0.0, 1.2, 0.0), BodyKind::Dynamic);
+        {
+            let e = s.get_mut(door).unwrap();
+            e.scale = Vec3::new(1.0, 2.0, 0.1);
+            let p = e.physics.as_mut().unwrap();
+            p.can_rotate = true;
+            p.use_gravity = false;
+            let mut j = Joint::new(JointKind::Hinge);
+            j.anchor = [-0.5, 0.0, 0.0]; // the left edge, in the door's space
+            j.limits = [-90.0, 90.0];
+            p.joint = Some(j);
+            p.velocity = Vec3::new(0.0, 0.0, -3.0); // pushed at its middle
+        }
+        let mut w = RapierWorld::default();
+        for _ in 0..120 {
+            w.step(&mut s, 1.0 / 60.0);
+        }
+        let e = s.get(door).unwrap();
+        // the hinge stayed where it was and the door turned about it
+        let hinge = s.world_matrix(door).transform_point3(Vec3::new(-0.5, 0.0, 0.0));
+        assert!(hinge.distance(Vec3::new(-0.5, 1.2, 0.0)) < 0.05, "hinge at {hinge}");
+        let turned = e.rotation_quat().angle_between(Quat::IDENTITY).to_degrees();
+        assert!(turned > 20.0 && turned < 92.0, "turned {turned} degrees");
+    }
+
+    #[test]
+    fn fast_bodies_with_ccd_do_not_pass_through_thin_walls() {
+        let mut s = rapier_scene();
+        let wall = body(&mut s, Shape::Cube, Vec3::new(5.0, 2.0, 0.0), BodyKind::Static);
+        s.get_mut(wall).unwrap().scale = Vec3::new(0.05, 4.0, 4.0);
+        let mut shots = vec![];
+        for ccd in [false, true] {
+            let id = body(&mut s, Shape::Sphere, Vec3::new(0.0, 2.0, if ccd { 1.0 } else { -1.0 }), BodyKind::Dynamic);
+            let e = s.get_mut(id).unwrap();
+            e.scale = Vec3::splat(0.1);
+            let p = e.physics.as_mut().unwrap();
+            p.use_gravity = false;
+            p.ccd = ccd;
+            p.velocity = Vec3::new(400.0, 0.0, 0.0);
+            shots.push(id);
+        }
+        let mut w = RapierWorld::default();
+        for _ in 0..30 {
+            w.step(&mut s, 1.0 / 60.0);
+        }
+        let with = s.get(shots[1]).unwrap().position.x;
+        assert!(with < 5.0, "with CCD it stops at the wall: {with}");
+    }
+
+    #[test]
+    fn the_character_controller_climbs_steps_and_layers_filter_collisions() {
+        let mut s = rapier_scene();
+        // a step 0.3 m high, then a wall that only blocks layer 0
+        let step = body(&mut s, Shape::Cube, Vec3::new(3.0, 0.15, 0.0), BodyKind::Static);
+        s.get_mut(step).unwrap().scale = Vec3::new(2.0, 0.3, 4.0);
+        let ghost_wall = body(&mut s, Shape::Cube, Vec3::new(6.0, 1.0, 0.0), BodyKind::Static);
+        {
+            let e = s.get_mut(ghost_wall).unwrap();
+            e.scale = Vec3::new(0.2, 2.0, 4.0);
+            e.physics.as_mut().unwrap().mask = 1; // collides with layer 0 only
+        }
+        let hero = body(&mut s, Shape::Cube, Vec3::new(0.0, 0.95, 0.0), BodyKind::Dynamic);
+        {
+            let e = s.get_mut(hero).unwrap();
+            e.scale = Vec3::new(0.6, 1.8, 0.6);
+            let p = e.physics.as_mut().unwrap();
+            p.character = true;
+            p.layer = 2;
+        }
+        let mut w = RapierWorld::default();
+        let mut on_step = false;
+        for i in 0..(60 * 4) {
+            if let Some(p) = s.get_mut(hero).and_then(|e| e.physics.as_mut()) {
+                p.velocity.x = 2.5;
+                p.velocity.z = 0.0;
+            }
+            w.step(&mut s, 1.0 / 60.0);
+            let pos = s.get(hero).unwrap().position;
+            if (2.5..3.5).contains(&pos.x) && i > 10 {
+                on_step |= pos.y > 1.15 && s.get(hero).unwrap().physics.as_ref().unwrap().grounded;
+            }
+        }
+        assert!(on_step, "climbed onto the step and stood on it");
+        let pos = s.get(hero).unwrap().position;
+        assert!(pos.x > 7.0, "walked through the wall of another layer: {pos}");
+    }
+}
+

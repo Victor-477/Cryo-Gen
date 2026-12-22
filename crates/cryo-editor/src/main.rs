@@ -22,6 +22,7 @@ mod highlight;
 mod outpost;
 mod panels;
 mod physics;
+mod physics_rapier;
 mod fx;
 mod nav;
 mod navmesh;

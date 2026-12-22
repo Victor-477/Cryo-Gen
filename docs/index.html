@@ -77,7 +77,7 @@ footer { margin-top: 70px; color: var(--muted); font-size: .86rem; border-top: 1
 <div class="layout">
 <nav>
   <a class="brand" href="#top">❄ Cryo Engine</a>
-  <div class="version">Documentation · 0.22.0-beta</div>
+  <div class="version">Documentation · 0.23.0-beta</div>
   <h4>Start</h4>
   <a class="item" href="#top">Overview</a>
   <a class="item" href="#install">Download and install</a>
@@ -730,6 +730,15 @@ talents.rank(<span class="s">"keen_edge"</span>)   talents.open()
 }</code></pre>
 
 <h2 id="physics">Physics</h2>
+<p>Each scene chooses its physics in <b>Scene settings &gt; Physics</b>: <b>Classic</b>, Cryo's own simple physics (scenes made before 0.23 and the example games), or <b>Rapier</b>, the open-source Rapier engine (new scenes use it). Both use the same components and script calls; Rapier adds the features below.</p>
+<ul>
+  <li><b>Stable stacks</b>: towers of boxes stand, things settle without trembling.</li>
+  <li><b>Character controller</b> (Physics &gt; Character controller, dynamic bodies): climbs steps up to 45 cm, walks up slopes up to 46°, sticks to the ground going down and slides along walls. Scripts set <code>self.velocity</code> and read <code>self.grounded</code> as usual.</li>
+  <li><b>Fast moving (CCD)</b>: bullets and thrown objects never pass through thin walls.</li>
+  <li><b>Joints</b> (Physics &gt; + Joint) to another body or to the world: Hinge (doors, wheels, levers, with angle limits), Ball (chains, shoulders), Fixed, Spring (rest length, stiffness, damping) and Rope (a maximum length).</li>
+</ul>
+<p><b>Collision layers</b> work in both: each body is on a layer (0 to 15) and chooses which layers it collides with; two bodies collide only when each one accepts the other's layer (ghosts through walls, enemies that ignore each other, pickups only the player touches).</p>
+
 <ul>
   <li><b>Static</b> bodies never move on their own; move them from a script to make platforms and doors. <b>Dynamic</b> bodies fall and are pushed out of whatever they overlap.</li>
   <li>Colliders are a <b>box</b> (which follows the entity's rotation, so ramps work) or a <b>sphere</b>, sized from the entity's scale or the model's bounds.</li>
@@ -865,7 +874,7 @@ cargo build --profile dist               <span class="c"># the shipped build (th
   <li>Terrains blend two textures by slope (gentle ground and steep rock); there is no painting of texture layers yet.</li>
   <li>Shadows come from the first directional light and from the local lights nearest the camera (16 shadow tiles: a spotlight uses one, a point light six).</li>
   <li>Up to 4 directional lights, and the 16 point/spot lights closest to the camera, are used in each view.</li>
-  <li>Mesh colliders are for static bodies. Bodies that can rotate use a simplified model: stacks of boxes are not stable.</li>
+  <li>Mesh colliders are for static bodies. The classic physics uses a simplified model for rotating bodies (stacks of boxes are not stable): choose Rapier in Scene settings for that; joints, the character controller and CCD need Rapier.</li>
   <li>The macOS app is not signed.</li>
   <li>Script error messages are in English only.</li>
 </ul>

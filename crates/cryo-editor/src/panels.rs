@@ -269,6 +269,8 @@ impl State {
                 .map(|sk| sk.names.iter().filter(|n| !n.is_empty()).cloned().collect())
                 .unwrap_or_default();
             let mut open_graph = false;
+            let rapier = self.scene.physics_engine == crate::scene::PhysicsEngine::Rapier;
+            let bodies: Vec<(u64, String)> = self.scene.entities.iter().filter(|o| o.id != id && o.physics.is_some()).map(|o| (o.id, o.name.clone())).collect();
             let e = self.scene.get_mut(id).unwrap();
             ui.horizontal(|ui| {
                 ui.checkbox(&mut e.visible, "").on_hover_text(tr!("Visible", "Visível"));
@@ -581,6 +583,7 @@ impl State {
                         row(ui, tr!("Bounciness", "Quique"), |ui| ui.add(egui::Slider::new(&mut p.bounciness, 0.0..=1.0)));
                         row(ui, tr!("Friction", "Atrito"), |ui| ui.add(egui::Slider::new(&mut p.friction, 0.0..=1.0)));
                     }
+                    physics_extras(ui, p, rapier, &bodies);
                 });
                 if remove {
                     e.physics = None;
@@ -789,6 +792,16 @@ impl State {
             ))
         });
         row(ui, tr!("Gravity", "Gravidade"), |ui| ui.add(DragValue::new(&mut self.scene.gravity).speed(0.05).suffix(" m/s²")));
+
+        row(ui, tr!("Physics", "Física"), |ui| {
+            use crate::scene::PhysicsEngine;
+            ui.selectable_value(&mut self.scene.physics_engine, PhysicsEngine::Classic, tr!("Classic", "Clássica"))
+                .on_hover_text(tr!("Cryo's own simple physics (scenes made before 0.23)", "A física simples da própria Cryo (cenas feitas antes da 0.23)"));
+            ui.selectable_value(&mut self.scene.physics_engine, PhysicsEngine::Rapier, "Rapier").on_hover_text(tr!(
+                "The Rapier engine: stable stacks, joints, character controller (steps and slopes), fast bodies that never pass through walls",
+                "O motor Rapier: pilhas estáveis, juntas, controlador de personagem (degraus e rampas), corpos rápidos que não atravessam paredes"
+            ));
+        });
 
         ui.add_space(8.0);
         egui::CollapsingHeader::new(tr!("🧭 Navigation", "🧭 Navegação")).id_salt("nav_settings").default_open(self.show_nav).show(ui, |ui| {
@@ -1093,5 +1106,129 @@ fn sprite_label(s: &str) -> String {
         "ring" => tr!("Ring", "Anel"),
         "flame" => tr!("Flame", "Chama"),
         o => o.to_string(),
+    }
+}
+
+/// Collision layers, character controller, fast bodies and joints of a Physics component.
+fn physics_extras(ui: &mut egui::Ui, p: &mut crate::scene::Physics, rapier: bool, bodies: &[(u64, String)]) {
+    use crate::scene::{BodyKind, Joint, JointKind};
+    row(ui, tr!("Layer", "Camada"), |ui| {
+        ui.add(DragValue::new(&mut p.layer).range(0..=15));
+        ui.menu_button(tr!("Collides with…", "Colide com…"), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.set_max_width(260.0);
+                for l in 0..16u32 {
+                    let mut on = p.mask & (1 << l) != 0;
+                    if ui.checkbox(&mut on, format!("{l}")).changed() {
+                        if on {
+                            p.mask |= 1 << l;
+                        } else {
+                            p.mask &= !(1 << l);
+                        }
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                if ui.small_button(tr!("All", "Todas")).clicked() {
+                    p.mask = u32::MAX;
+                }
+                if ui.small_button(tr!("None", "Nenhuma")).clicked() {
+                    p.mask = 0;
+                }
+            });
+        })
+        .response
+        .on_hover_text(tr!("Two bodies collide only when each one collides with the other's layer", "Dois corpos só colidem quando cada um colide com a camada do outro"));
+    });
+    let note = if rapier { String::new() } else { tr!(" (Rapier physics: Scene settings)", " (física Rapier: Configurações da cena)") };
+    if p.kind == BodyKind::Dynamic {
+        ui.add_enabled_ui(rapier, |ui| {
+            ui.checkbox(&mut p.character, tr!("Character controller{}", "Controlador de personagem{}", note)).on_hover_text(tr!(
+                "Climbs steps, walks up slopes, sticks to the ground going down and slides along walls. Scripts set its velocity as usual.",
+                "Sobe degraus e rampas, gruda no chão na descida e desliza nas paredes. Os scripts definem a velocidade como sempre."
+            ));
+            ui.checkbox(&mut p.ccd, tr!("Fast moving (CCD){}", "Rápido (CCD){}", note))
+                .on_hover_text(tr!("Bullets and thrown objects never pass through thin walls", "Balas e objetos arremessados nunca atravessam paredes finas"));
+        });
+    }
+    ui.add_enabled_ui(rapier, |ui| {
+        match &mut p.joint {
+            None => {
+                ui.menu_button(tr!("+ Joint{}", "+ Junta{}", note), |ui| {
+                    for k in JointKind::ALL {
+                        if ui.button(joint_name(k)).clicked() {
+                            p.joint = Some(Joint::new(k));
+                            ui.close();
+                        }
+                    }
+                });
+            }
+            Some(j) => {
+                let mut remove = false;
+                egui::Frame::group(ui.style()).inner_margin(4.0).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(tr!("Joint", "Junta")).strong());
+                        egui::ComboBox::from_id_salt("joint_kind").selected_text(joint_name(j.kind)).show_ui(ui, |ui| {
+                            for k in JointKind::ALL {
+                                ui.selectable_value(&mut j.kind, k, joint_name(k));
+                            }
+                        });
+                        if ui.small_button("🗑").clicked() {
+                            remove = true;
+                        }
+                    });
+                    row(ui, tr!("To", "Com"), |ui| {
+                        let shown = bodies.iter().find(|b| b.0 == j.other).map(|b| b.1.clone()).unwrap_or_else(|| tr!("(the world)", "(o mundo)"));
+                        egui::ComboBox::from_id_salt("joint_other").selected_text(shown).show_ui(ui, |ui| {
+                            ui.selectable_value(&mut j.other, 0, tr!("(the world)", "(o mundo)"));
+                            for (bid, name) in bodies {
+                                ui.selectable_value(&mut j.other, *bid, name);
+                            }
+                        });
+                    });
+                    row(ui, tr!("Anchor", "Ponto"), |ui| {
+                        for v in &mut j.anchor {
+                            ui.add(DragValue::new(v).speed(0.01).max_decimals(2));
+                        }
+                    });
+                    match j.kind {
+                        JointKind::Hinge => {
+                            row(ui, tr!("Axis", "Eixo"), |ui| {
+                                for v in &mut j.axis {
+                                    ui.add(DragValue::new(v).speed(0.01).max_decimals(2));
+                                }
+                            });
+                            row(ui, tr!("Limits", "Limites"), |ui| {
+                                ui.add(DragValue::new(&mut j.limits[0]).speed(1.0).suffix("°"));
+                                ui.add(DragValue::new(&mut j.limits[1]).speed(1.0).suffix("°"));
+                            });
+                        }
+                        JointKind::Spring => {
+                            row(ui, tr!("Rest length", "Comprimento"), |ui| ui.add(DragValue::new(&mut j.length).speed(0.01).range(0.0..=100.0).suffix(" m")));
+                            row(ui, tr!("Stiffness", "Rigidez"), |ui| ui.add(DragValue::new(&mut j.stiffness).speed(0.5).range(0.0..=10000.0)));
+                            row(ui, tr!("Damping", "Amortecimento"), |ui| ui.add(DragValue::new(&mut j.damping).speed(0.05).range(0.0..=1000.0)));
+                        }
+                        JointKind::Rope => {
+                            row(ui, tr!("Length", "Comprimento"), |ui| ui.add(DragValue::new(&mut j.length).speed(0.01).range(0.01..=100.0).suffix(" m")));
+                        }
+                        _ => {}
+                    }
+                });
+                if remove {
+                    p.joint = None;
+                }
+            }
+        }
+    });
+}
+
+fn joint_name(k: crate::scene::JointKind) -> String {
+    use crate::scene::JointKind;
+    match k {
+        JointKind::Hinge => tr!("Hinge (door, wheel)", "Dobradiça (porta, roda)"),
+        JointKind::Ball => tr!("Ball (chain, shoulder)", "Bola (corrente, ombro)"),
+        JointKind::Fixed => tr!("Fixed (glued)", "Fixa (colada)"),
+        JointKind::Spring => tr!("Spring", "Mola"),
+        JointKind::Rope => tr!("Rope", "Corda"),
     }
 }

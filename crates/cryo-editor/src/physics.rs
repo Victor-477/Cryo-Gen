@@ -670,6 +670,13 @@ pub fn step(scene: &mut Scene, dt: f32) -> Vec<Contact> {
                 if far.is_finite() && bodies[i].pos.distance_squared(bodies[j].pos) > far * far {
                     continue;
                 }
+                // collision layers
+                let (ei, ej) = (bodies[i].idx, bodies[j].idx);
+                if let (Some(pi), Some(pj)) = (scene.entities[ei].physics.as_ref(), scene.entities[ej].physics.as_ref()) {
+                    if !pi.meets(pj) {
+                        continue;
+                    }
+                }
                 let Some((n, depth)) = overlap(&bodies[i], &bodies[j]) else { continue };
                 let pair = (bodies[i].id, bodies[j].id);
                 if !contacts.iter().any(|c| (c.a, c.b) == pair) {

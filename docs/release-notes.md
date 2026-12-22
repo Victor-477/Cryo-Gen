@@ -4,15 +4,29 @@ Cryo Engine is a native 3D game engine with a visual editor, scripted in the Cry
 
 | System | File |
 |---|---|
-| Windows 10/11 (64-bit) | `CryoEngine-v0.22.0-beta-windows-x86_64.zip` |
-| macOS 11+ (Apple Silicon and Intel) | `CryoEngine-v0.22.0-beta-macos-universal.zip` |
-| Linux (x86_64) | `CryoEngine-v0.22.0-beta-linux-x86_64.zip` |
+| Windows 10/11 (64-bit) | `CryoEngine-v0.23.0-beta-windows-x86_64.zip` |
+| macOS 11+ (Apple Silicon and Intel) | `CryoEngine-v0.23.0-beta-macos-universal.zip` |
+| Linux (x86_64) | `CryoEngine-v0.23.0-beta-linux-x86_64.zip` |
 
 Unzip and run. On first launch the editor creates the example game in `~/CryoProjects/FrostpeakIsles` and starts a welcome tour.
 
 **macOS:** the app is not signed. Right-click **Cryo Engine.app** and choose **Open** the first time. If macOS still refuses, run `xattr -dr com.apple.quarantine "Cryo Engine.app"` in a terminal.
 
-## New in 0.22.0-beta
+## New in 0.23.0-beta
+
+- **Rapier physics**: Scene settings > Physics chooses Classic (Cryo's own, kept for existing scenes and the example games) or Rapier, the open-source physics engine (new scenes use it). Same components and script calls; stacks of boxes stand still, bodies settle without trembling.
+- **Character controller** (Rapier): climbs steps up to 45 cm, walks slopes up to 46°, sticks to the ground going down, slides along walls; scripts keep setting `velocity` and reading `grounded`.
+- **Fast moving (CCD)** (Rapier): a 400 m/s shot stops at a 5 cm wall.
+- **Joints** (Rapier): Hinge with angle limits, Ball, Fixed, Spring and Rope, to another body or to the world.
+- **Collision layers** (both physics): 16 layers, each body chooses which it collides with.
+- Frostpeak Isles was played on Rapier by the test bot (walking, jumping, standing on the islands).
+- Tests: a stack of 8 boxes, a door on a hinge, CCD against a thin wall, the character climbing a step, layers letting a body through a wall, the platformer on Rapier.
+
+## From 0.22.0-beta
+
+Navigation baked from the level with Nav Agents, root motion and 2D mixes.
+
+## Details of 0.22.0-beta
 
 - **Navigation**: Scene settings > Navigation bakes where characters can walk from every static collider (boxes, spheres, mesh colliders, terrains), following slopes, steps and floors above floors, keeping the agent's radius from walls and leaving out specks too small to stand on; **Bake and show** draws it in the Scene. Ashen Keep bakes in under a second (425 000 spots).
 - **Nav Agent** component: walks to a goal over the baked area, finds a new path when a chased target moves, steers around other agents (two agents cross a narrow gap head-on without touching), slows down at the goal and turns to face its way. Scripts: `move_to(point)`, `chase(entity)`, `stop_moving()`, `moving`, `nav_blocked`, `on arrived()`; `scene.path(a, b)` uses the baked area (Ashen Keep's enemies now path with it).

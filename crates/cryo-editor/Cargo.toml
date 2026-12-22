@@ -1,6 +1,6 @@
 [package]
 name = "cryo-editor"
-version = "0.22.0-beta"
+version = "0.23.0-beta"
 edition = "2021"
 license = "GPL-3.0-only"
 repository = "https://github.com/Victor-477/Cryo-Gen"
@@ -22,3 +22,4 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 rodio = { version = "0.23", default-features = false, features = ["playback", "wav", "vorbis", "mp3"] }
 rfd = "0.18"
 gilrs = "0.11"
+rapier3d = "0.36.1"

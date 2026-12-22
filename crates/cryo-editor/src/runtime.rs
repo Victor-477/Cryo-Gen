@@ -1255,6 +1255,8 @@ pub struct Runtime {
     /// Black over the picture, 0 to 1, and the fade under way: (from, to, start, seconds).
     pub fade: f32,
     fading: Option<(f32, f32, f64, f32)>,
+    /// The Rapier world, for scenes that use it.
+    rapier: Option<crate::physics_rapier::RapierWorld>,
 }
 
 /// A video cutscene being played.
@@ -1325,6 +1327,7 @@ impl Runtime {
             film: None,
             fade: 0.0,
             fading: None,
+            rapier: None,
         };
         let input = InputState::default();
         let with_scripts: Vec<u64> = scene.entities.iter().filter(|e| e.script.as_ref().map(|s| !s.path.is_empty()).unwrap_or(false)).map(|e| e.id).collect();
@@ -1926,7 +1929,12 @@ impl Runtime {
         // `on touch_start(other)` fires once when two entities begin to touch, and
         // `on touch_end(other)` once when they separate.
         let mut touching = HashSet::new();
-        for c in physics::step(scene, dt) {
+        let contacts = if scene.physics_engine == crate::scene::PhysicsEngine::Rapier {
+            self.rapier.get_or_insert_with(Default::default).step(scene, dt)
+        } else {
+            physics::step(scene, dt)
+        };
+        for c in contacts {
             let n = c.normal;
             let pair = (c.a.min(c.b), c.a.max(c.b));
             if touching.insert(pair) && !self.contacts.contains(&pair) {
@@ -2087,10 +2095,14 @@ mod tests {
 
     impl Game {
         fn new(tag: &str) -> Game {
+            Game::new_with(tag, crate::scene::PhysicsEngine::Classic)
+        }
+        fn new_with(tag: &str, engine: crate::scene::PhysicsEngine) -> Game {
             let dir = std::env::temp_dir().join(format!("cryo_platformer_{}_{tag}", std::process::id()));
             std::fs::remove_dir_all(&dir).ok();
             let rel = crate::project::ensure_project(&dir).unwrap();
             let mut scene = Scene::from_json(&std::fs::read_to_string(dir.join(rel)).unwrap()).unwrap();
+            scene.physics_engine = engine;
             let mut logs = vec![];
             let mut rt = Runtime::start(&mut scene, &dir, &mut logs);
             // the level opens with a cutscene; these tests are about the gameplay after it
@@ -2168,6 +2180,27 @@ mod tests {
         assert!(g.grounded("Player"));
         assert!(g.rt.hud.contains("Shards 0/5"), "{}", g.rt.hud);
         assert!(g.rt.hud.contains("HP 3/3"), "{}", g.rt.hud);
+        g.finish();
+    }
+
+    #[test]
+    fn the_platformer_also_plays_on_rapier_physics() {
+        let mut g = Game::new_with("rapier", crate::scene::PhysicsEngine::Rapier);
+        g.frames(120);
+        assert!(g.grounded("Player"), "standing on the island");
+        let start = g.pos("Player");
+        g.press("w");
+        g.frames(60);
+        g.release("w");
+        let walked = g.pos("Player");
+        assert!(Vec3::new(walked.x - start.x, 0.0, walked.z - start.z).length() > 2.0, "walked: {start} -> {walked}");
+        g.frames(30);
+        let ground = g.pos("Player").y;
+        g.press("space");
+        let top = g.until_landed() - ground;
+        g.release("space");
+        assert!(top > 1.2 && top < 3.0, "jumped {top} m");
+        assert!(g.grounded("Player"));
         g.finish();
     }
 

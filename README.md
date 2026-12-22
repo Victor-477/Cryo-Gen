@@ -47,7 +47,7 @@ If you get a graphics configuration error, run with `CRYO_MSAA=0`.
 | **Performance** | Skeletal animation runs on the graphics card, objects out of view are skipped, and physics only tests bodies that are near each other. |
 | **Rendering** | Primitives and imported models (`.obj`, `.gltf`, `.glb`), physically based materials (roughness, metallic, normal maps), textures with anisotropic filtering, directional/point/spot lights, shadows from the sun and the nearest point lights and spotlights, sky gradient, distance fog, relief lighting, sky reflections, glowing and transparent materials, automatic levels of detail (animated models too), screen-space global illumination, terrains from height maps. Games open on a main menu designed in File > Game menus (buttons, actions, title, logo, background, colours), with pause and options screens, screens of your own, game options scripts read with `option()`, loading screens between levels, confirmations, custom fonts and sounds. A HUD editor places bars, texts, pictures, minimap, skill bar and messages over the game. Particle emitters with 13 ready effects (fire, smoke, sparks, snow, rain, magic...) play in the editor and in games. RPG systems (inventory and equipment, levels and experience, skill bar with cooldowns, talent tree) are switched on per game; Ashen Keep uses them. Gamepads work out of the box and every control can be remapped by the player; prefabs and `scene.load` make multi-level games. Cutscenes are made on the Timeline (cameras, subtitles, fades, quick time events) or imported as video. Exported games have a pause menu with graphics quality (High, Medium, Low), frame-rate limit (30, 60, 120, none) and full screen. |
 | **Post-processing** | Bloom, ambient occlusion, screen-space reflections, filmic tone curve, vignette (per scene). |
-| **Physics** | Gravity, box, sphere and triangle-mesh colliders, triggers, contact events with normals, optional rotation (bodies that roll and tip over). |
+| **Physics** | Two engines per scene: Cryo's classic physics or Rapier (stable stacks, joints, character controller for steps and slopes, continuous collision detection). Box, sphere, triangle-mesh and terrain colliders, triggers, collision layers, contact events with normals. |
 | **Scripting** | The Cryo language: typed, with maps, `match`, state machines, global events and live error checking. Script properties are editable in the Inspector. |
 | **Animation** | Timeline with keyframes, real-time clips started from scripts, cutscenes with camera cuts, and events fired at exact instants. Timers in scripts (`after`, `every`). Skeletal animation from rigged glTF models: cross-fades, mixing two clips (walk/run), layers masked to part of the skeleton, an Animator state machine with a graph editor and 2D mixes, root motion, and inverse kinematics (feet on the ground, head looking at a target, hands reaching). Timeline curves with Bézier handles, copy/paste of keys and the motion path in the Scene. |
 | **Quick time events** | `qte.press("e", 1.5)` shows the prompt and answers with `on qte_success` / `on qte_fail`; also mash, hold and sequences, from scripts or from the Timeline. |
@@ -173,7 +173,7 @@ docs/              documentation site (GitHub Pages)
 
 The example games ship free fonts (Cinzel Decorative, Alegreya Sans, Orbitron, Rajdhani: SIL Open Font License 1.1, from Google Fonts) and sounds by Kenney (UI Audio, RPG Audio, Music Jingles: CC0 1.0). They live in `crates/cryo-editor/template/free/` with their licences, and every example project gets them with a `CREDITS.txt`. The item, skill and talent icons are drawn by `tools/make_rpg_icons.py`.
 
-## Known limits (0.22.0-beta)
+## Known limits (0.23.0-beta)
 
 - Skeletal animation: up to 64 joints on the graphics card (more fall back to the CPU); no morph targets. IK is two-bone (legs and arms) plus the head; no full-body solver, and bones are found by name unless chosen in the Inspector.
 - Modelling: `.obj` models. Booleans work on closed solids and may leave thin slivers on faces that touch exactly; UVs are projections (no seam unwrapping or UV editor yet).
@@ -181,7 +181,7 @@ The example games ship free fonts (Cinzel Decorative, Alegreya Sans, Orbitron, R
 - Terrains blend two textures by slope (ground and rock); no texture painting yet.
 - Shadows: the first directional light, plus 16 shadow tiles for the nearest local lights (a spotlight uses one, a point light six).
 - Lights: 4 directional, and the 16 point/spot lights nearest the camera, per view.
-- Physics: mesh colliders are for static bodies; rotating bodies use a simplified model, so stacks of boxes are not stable.
+- Physics: mesh colliders are for static bodies. The classic physics uses a simplified model for rotating bodies (stacks are not stable); choose Rapier in Scene settings for that. Joints, the character controller and CCD need Rapier.
 - The macOS app is not signed. (`scripts/check-mac.command` builds, tests and measures speed on a Mac.)
 - Video cutscenes: MP4/MOV/WebM need ffmpeg on the computer where the game is made (GIFs and folders of pictures do not); videos are kept at up to 1280 x 720, 24 frames a second.
 - Gamepads: the first one connected is used. Tested with a recorded controller (`CRYO_FAKE_PAD`), not yet with every brand.

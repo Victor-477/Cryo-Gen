@@ -247,6 +247,8 @@ impl State {
             i += 1;
         };
         self.scene = Scene::default_scene();
+        // new scenes use the Rapier physics (stable stacks, joints, character controller)
+        self.scene.physics_engine = crate::scene::PhysicsEngine::Rapier;
         self.scene_path = rel;
         self.selected = None;
         self.reset_history();

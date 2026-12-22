@@ -437,6 +437,101 @@ pub struct Physics {
     /// Filled when the model is a terrain: the Mesh collider then uses its height field.
     #[serde(skip)]
     pub terrain: Option<std::sync::Arc<crate::terrain::Heightfield>>,
+    /// Collision layer (0 to 15): bodies collide only when each one's mask has the other's layer.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub layer: u8,
+    /// The layers this body collides with (a bit per layer; all by default).
+    #[serde(default = "all_layers", skip_serializing_if = "is_all_layers")]
+    pub mask: u32,
+    /// Moved by a character controller (Rapier physics): climbs steps, walks slopes, sticks to
+    /// the ground going down, slides along walls. Scripts set its velocity as usual.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub character: bool,
+    /// Continuous collision detection (Rapier physics): fast bodies (bullets, thrown objects)
+    /// never pass through thin walls.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ccd: bool,
+    /// Joined to another body or to the world (Rapier physics).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joint: Option<Joint>,
+}
+
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
+}
+fn all_layers() -> u32 {
+    u32::MAX
+}
+fn is_all_layers(v: &u32) -> bool {
+    *v == u32::MAX
+}
+
+/// Which physics simulates a scene.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PhysicsEngine {
+    /// Cryo's own simple physics (what scenes made before 0.23 use).
+    #[default]
+    Classic,
+    /// The Rapier engine: stable stacks, joints, character controller, fast bodies.
+    Rapier,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum JointKind {
+    /// Holds the two together rigidly.
+    Fixed,
+    /// Turns around an axis (doors, wheels, levers).
+    Hinge,
+    /// Turns freely around a point (chains, ragdoll shoulders).
+    Ball,
+    /// Pulls towards a rest length, like a spring.
+    Spring,
+    /// Keeps them at most a length apart (ropes, chains).
+    Rope,
+}
+
+impl JointKind {
+    pub const ALL: [JointKind; 5] = [JointKind::Hinge, JointKind::Ball, JointKind::Fixed, JointKind::Spring, JointKind::Rope];
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Joint {
+    pub kind: JointKind,
+    /// The other entity (0 = fixed to the world at the anchor).
+    #[serde(default)]
+    pub other: u64,
+    /// Where the joint is, in this entity's space.
+    #[serde(default)]
+    pub anchor: [f32; 3],
+    /// Hinge axis, in this entity's space.
+    #[serde(default = "y_axis")]
+    pub axis: [f32; 3],
+    /// Hinge limits in degrees (none when min >= max).
+    #[serde(default)]
+    pub limits: [f32; 2],
+    /// Spring: rest length (also the rope's length).
+    #[serde(default = "one")]
+    pub length: f32,
+    #[serde(default = "d_stiffness")]
+    pub stiffness: f32,
+    #[serde(default = "d_damping")]
+    pub damping: f32,
+}
+
+fn y_axis() -> [f32; 3] {
+    [0.0, 1.0, 0.0]
+}
+fn d_stiffness() -> f32 {
+    40.0
+}
+fn d_damping() -> f32 {
+    2.0
+}
+
+impl Joint {
+    pub fn new(kind: JointKind) -> Self {
+        Joint { kind, other: 0, anchor: [0.0; 3], axis: y_axis(), limits: [0.0; 2], length: 1.0, stiffness: d_stiffness(), damping: d_damping() }
+    }
 }
 
 impl Physics {
@@ -454,7 +549,17 @@ impl Physics {
             angular: Vec3::ZERO,
             mesh: None,
             terrain: None,
+            layer: 0,
+            mask: u32::MAX,
+            character: false,
+            ccd: false,
+            joint: None,
         }
+    }
+
+    /// Whether two bodies' layers let them collide.
+    pub fn meets(&self, other: &Physics) -> bool {
+        self.mask & (1 << other.layer.min(15)) != 0 && other.mask & (1 << self.layer.min(15)) != 0
     }
 }
 
@@ -579,6 +684,8 @@ pub struct Scene {
     /// How the walkable area for agents is baked.
     #[serde(default)]
     pub navigation: crate::navmesh::NavSettings,
+    #[serde(default)]
+    pub physics_engine: PhysicsEngine,
 }
 
 fn default_gravity() -> f32 {
@@ -602,6 +709,7 @@ impl Scene {
             gravity: default_gravity(),
             animations: vec![],
             navigation: Default::default(),
+            physics_engine: PhysicsEngine::Classic,
         }
     }
 
