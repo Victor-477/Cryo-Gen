@@ -1011,9 +1011,9 @@ impl Host for EngineHost<'_> {
                     if self.scene.entities.len() > 5000 {
                         return Err("reached the limit of 5000 entities in the scene".into());
                     }
-                    let json = std::fs::read_to_string(self.project_dir.join(&**file))
-                        .map_err(|e| format!("could not read prefab `{file}` ({e})"))?;
-                    let ids = self.scene.instantiate(&json, None, pos)?;
+                    // nested prefabs and variants come up to date with their own files
+                    let ents = crate::prefab::load(&self.project_dir, file)?;
+                    let ids = self.scene.instantiate_entities(ents, None, pos, None);
                     self.queues.spawned.extend(ids.iter().copied());
                     Ok(Value::Entity(ids[0]))
                 }

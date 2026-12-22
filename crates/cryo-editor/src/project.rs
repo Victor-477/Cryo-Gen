@@ -607,6 +607,7 @@ fn model_dependencies(src: &Path) -> Vec<String> {
                 }
             }
         }
+        "fbx" => out = crate::fbx::texture_files(src),
         _ => {}
     }
     out
@@ -618,7 +619,7 @@ pub fn import_file(project: &Path, src: &Path) -> Result<String, String> {
     let name = src.file_name().and_then(|n| n.to_str()).ok_or("invalid file name")?.to_string();
     let ext = crate::assets::ext_of(&name);
     let folder = import_folder(&ext).ok_or_else(|| {
-        format!("`{name}`: unsupported type (models .obj/.gltf/.glb, images .png/.jpg, sounds .wav/.ogg/.mp3)")
+        format!("`{name}`: unsupported type (models .obj/.gltf/.glb/.fbx, images .png/.jpg/.dds/.ktx2, sounds .wav/.ogg/.mp3)")
     })?;
     let dest_dir = project.join(folder);
     std::fs::create_dir_all(&dest_dir).map_err(|e| e.to_string())?;

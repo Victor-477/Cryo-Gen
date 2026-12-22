@@ -120,6 +120,16 @@ impl State {
                 if e.script.is_some() {
                     text = text.color(if selected { Color32::WHITE } else { Color32::from_rgb(150, 205, 255) });
                 }
+                // copies of prefabs in blue, their top entity marked
+                let linked = e.prefab.clone();
+                if let Some(l) = &linked {
+                    let icon = if l.root { "🔗 " } else { "" };
+                    let mut t = RichText::new(format!("{icon}{} {}", entity_icon(e), e.name)).color(if selected { Color32::WHITE } else { crate::prefab_ui::PREFAB_BLUE });
+                    if !self.scene.is_visible(id) {
+                        t = t.weak().italics();
+                    }
+                    text = t;
+                }
                 let resp = ui
                     .horizontal(|ui| {
                         ui.add_space(depth as f32 * 14.0 + 2.0);
@@ -135,6 +145,23 @@ impl State {
                     reparent = Some((*dragged, Some(id)));
                 }
                 resp.context_menu(|ui| {
+                    if let Some(l) = &linked {
+                        for (label, act) in [
+                            (tr!("Apply to prefab", "Aplicar no prefab"), "apply"),
+                            (tr!("Revert to prefab", "Reverter ao prefab"), "revert"),
+                            (tr!("Unpack prefab", "Desvincular prefab"), "unpack"),
+                        ] {
+                            if ui.button(label).clicked() {
+                                action = Some((id, act));
+                                ui.close();
+                            }
+                        }
+                        if l.root && ui.button(tr!("Create variant", "Criar variante")).clicked() {
+                            action = Some((id, "prefab"));
+                            ui.close();
+                        }
+                        ui.separator();
+                    }
                     for (label, act) in [
                         (tr!("Duplicate", "Duplicar"), "dup"),
                         (tr!("Save as prefab", "Salvar como prefab"), "prefab"),
@@ -175,6 +202,9 @@ impl State {
                     self.selected = Some(c);
                 }
                 "unparent" => self.set_parent(id, None),
+                "apply" => self.apply_prefab(id),
+                "revert" => self.revert_prefab(id, None),
+                "unpack" => self.unpack_prefab(id),
                 "del" => {
                     self.scene.remove(id);
                     if self.selected.map(|s| self.scene.get(s).is_none()).unwrap_or(false) {
@@ -233,6 +263,10 @@ impl State {
                 self.scene_settings(ui);
                 return;
             };
+            self.prefab_bar(ui, id);
+            if self.scene.get(id).is_none() {
+                return;
+            }
             let scripts = project::list_files(&self.project_dir, SCRIPT_EXT);
             let script_path = self.scene.get(id).and_then(|e| e.script.as_ref().map(|s| s.path.clone()));
             let props = match &script_path {
@@ -847,7 +881,7 @@ impl State {
                     None => String::new(),
                 });
             }
-            if ui.button(tr!("⬇ Import", "⬇ Importar")).on_hover_text(tr!("Models (.obj, .gltf, .glb), textures (.png, .jpg) and sounds (.wav, .ogg, .mp3).\nYou can also drag files onto the window.", "Modelos (.obj, .gltf, .glb), texturas (.png, .jpg) e sons (.wav, .ogg, .mp3).\nTambém dá para arrastar os arquivos para a janela.")).clicked() {
+            if ui.button(tr!("⬇ Import", "⬇ Importar")).on_hover_text(tr!("Models (.obj, .gltf, .glb, .fbx), textures (.png, .jpg, .dds, .ktx2) and sounds (.wav, .ogg, .mp3).\nYou can also drag files onto the window.", "Modelos (.obj, .gltf, .glb, .fbx), texturas (.png, .jpg, .dds, .ktx2) e sons (.wav, .ogg, .mp3).\nTambém dá para arrastar os arquivos para a janela.")).clicked() {
                 self.import_dialog();
             }
             if ui.button("+ Script").clicked() {
@@ -876,6 +910,7 @@ impl State {
 
         let entries = project::list_dir(&self.project_dir, &self.browser_dir);
         let mut open: Option<(String, bool)> = None;
+        let mut compress: Option<(String, crate::texcomp::Kind)> = None;
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             if entries.is_empty() {
                 ui.label(RichText::new(tr!("Empty folder", "Pasta vazia")).weak());
@@ -890,6 +925,8 @@ impl State {
                         ("📜", Color32::from_rgb(120, 200, 255))
                     } else if ext == SCENE_EXT {
                         ("🎬", Color32::from_rgb(160, 220, 140))
+                    } else if ext == crate::scene::PREFAB_EXT {
+                        ("🔗", crate::prefab_ui::PREFAB_BLUE)
                     } else if crate::assets::MODEL_EXTS.contains(&ext) {
                         ("◆", Color32::from_rgb(120, 230, 240))
                     } else if crate::assets::IMAGE_EXTS.contains(&ext) {
@@ -931,8 +968,16 @@ impl State {
                     );
                     let tip = if crate::assets::MODEL_EXTS.contains(&ext) {
                         tr!("{}\nDouble-click: add to the scene", "{}\nDuplo clique: adicionar à cena", entry.rel)
+                    } else if ext == "dds" || ext == "ktx2" {
+                        let fmt = self.assets.texture(&entry.rel).map(|t| match &t.gpu {
+                            Some(g) => format!("{} {}×{}, {} mip levels, {} KB", g.format.name(), t.width, t.height, g.levels.len(), g.bytes() / 1024),
+                            None => format!("{}×{}", t.width, t.height),
+                        });
+                        tr!("{}\n{}\nDouble-click: apply as a texture to the selected object", "{}\n{}\nDuplo clique: aplicar como textura no objeto selecionado", entry.rel, fmt.unwrap_or_default())
                     } else if crate::assets::IMAGE_EXTS.contains(&ext) {
-                        tr!("{}\nDouble-click: apply as a texture to the selected object", "{}\nDuplo clique: aplicar como textura no objeto selecionado", entry.rel)
+                        tr!("{}\nDouble-click: apply as a texture to the selected object\nRight-click: compress to .dds", "{}\nDuplo clique: aplicar como textura no objeto selecionado\nBotão direito: comprimir em .dds", entry.rel)
+                    } else if ext == crate::scene::PREFAB_EXT {
+                        tr!("{}\nDouble-click: place a linked copy in the scene", "{}\nDuplo clique: colocar uma cópia vinculada na cena", entry.rel)
                     } else {
                         entry.rel.clone()
                     };
@@ -940,10 +985,25 @@ impl State {
                     if resp.double_clicked() || (resp.clicked() && entry.is_dir) {
                         open = Some((entry.rel.clone(), entry.is_dir));
                     }
+                    if ["png", "jpg", "jpeg"].contains(&ext) {
+                        resp.context_menu(|ui| {
+                            if ui.button(tr!("Compress to .dds (colour: BC1 / BC3)", "Comprimir em .dds (cor: BC1 / BC3)")).clicked() {
+                                compress = Some((entry.rel.clone(), crate::texcomp::Kind::Color));
+                                ui.close();
+                            }
+                            if ui.button(tr!("Compress to .dds (normal map: BC5)", "Comprimir em .dds (normal map: BC5)")).clicked() {
+                                compress = Some((entry.rel.clone(), crate::texcomp::Kind::Normal));
+                                ui.close();
+                            }
+                        });
+                    }
                 }
             });
         });
 
+        if let Some((rel, kind)) = compress {
+            self.compress_texture_file(&rel, kind);
+        }
         if let Some((rel, is_dir)) = open {
             if is_dir {
                 go = Some(rel);

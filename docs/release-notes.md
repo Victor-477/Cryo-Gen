@@ -4,15 +4,28 @@ Cryo Engine is a native 3D game engine with a visual editor, scripted in the Cry
 
 | System | File |
 |---|---|
-| Windows 10/11 (64-bit) | `CryoEngine-v0.24.0-beta-windows-x86_64.zip` |
-| macOS 11+ (Apple Silicon and Intel) | `CryoEngine-v0.24.0-beta-macos-universal.zip` |
-| Linux (x86_64) | `CryoEngine-v0.24.0-beta-linux-x86_64.zip` |
+| Windows 10/11 (64-bit) | `CryoEngine-v0.25.0-beta-windows-x86_64.zip` |
+| macOS 11+ (Apple Silicon and Intel) | `CryoEngine-v0.25.0-beta-macos-universal.zip` |
+| Linux (x86_64) | `CryoEngine-v0.25.0-beta-linux-x86_64.zip` |
 
 Unzip and run. On first launch the editor creates the example game in `~/CryoProjects/FrostpeakIsles` and starts a welcome tour.
 
 **macOS:** the app is not signed. Right-click **Cryo Engine.app** and choose **Open** the first time. If macOS still refuses, run `xattr -dr com.apple.quarantine "Cryo Engine.app"` in a terminal.
 
-## New in 0.24.0-beta
+## New in 0.25.0-beta
+
+- **Linked prefabs**: Save as prefab makes the entity a linked copy (blue in the Hierarchy). Change a copy and **Apply to prefab**: every copy in every scene changes. What a copy changed by itself is an **override**, listed in the Inspector per value ("Light › colour") and kept when the prefab changes; ↺ reverts one value, **Revert all** the whole copy, **Unpack** cuts the link. Parts deleted from a copy stay deleted, parts added to the prefab appear in every copy, and a copy's position and rotation are its own.
+- **Prefab variants**: Create variant saves a prefab based on another with the copy's changes; changes to the base reach it except what it changed.
+- **Nested prefabs**: a prefab can hold copies of other prefabs, which follow their own prefab. Prefabs edited outside the editor are noticed within a second. `scene.spawn_prefab` places nested prefabs and variants up to date.
+- **FBX import** (via the ufbx library): binary and text FBX from Blender, Maya, 3ds Max and Mixamo, with materials, embedded or external textures, skeletons, skin weights and every animation take; converted to Y up and metres.
+- **Compressed textures**: textures are kept on the graphics card as BC1/BC3 (colour) and BC5 (normal maps), compressed once and cached in `.cryo/textures`: Ashen Keep's textures use 45 MB instead of 240 MB. `.dds` and `.ktx2` files (BC1/3/4/5/7, KTX2 plain or Zstandard) load as they are; right-click a picture in Content to write a `.dds`. The Profiler shows texture memory.
+- Tests: copies following a changed prefab while keeping overrides, new and deleted parts, Apply, a variant following its base, nested prefabs, a prefab that contains itself refused; an FBX skinned model with its material and take bending the right way; compression with mip levels, DDS, KTX2 (plain and Zstandard) and the cache.
+
+## From 0.24.0-beta
+
+Script debugger with breakpoints and recorded steps, and the Profiler.
+
+## Details of 0.24.0-beta
 
 - **Script debugger**: click a line number in the script editor to set a breakpoint. When Play reaches it the game stops and the Debugger opens on that line with every statement from there to the end of the event recorded: step forward and back (F10), see local variables, the script's fields (changes highlighted) and the functions being run, then Continue (F5).
 - **Profiler** (Window > Profiler, F4): stacked bars of the last 300 frames for scripts, physics, animation, navigation, particles and drawing, against the 60 and 30 FPS lines; averages, graphics-card time (measured with timer queries), objects and triangles drawn, and the ten slowest scripts.

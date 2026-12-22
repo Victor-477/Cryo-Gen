@@ -1,6 +1,6 @@
 [package]
 name = "cryo-editor"
-version = "0.24.0-beta"
+version = "0.25.0-beta"
 edition = "2021"
 license = "GPL-3.0-only"
 repository = "https://github.com/Victor-477/Cryo-Gen"
@@ -23,3 +23,9 @@ rodio = { version = "0.23", default-features = false, features = ["playback", "w
 rfd = "0.18"
 gilrs = "0.11"
 rapier3d = "0.36.1"
+ufbx = "0.11"
+texpresso = { version = "2", features = ["rayon"] }
+ddsfile = "0.6"
+ktx2 = "0.5"
+ruzstd = "0.9"
+texture2ddecoder = "0.1"

@@ -205,8 +205,8 @@ pub fn all() -> Vec<Tutorial> {
                 step(
                     tr!("Drop files on the window", "Solte arquivos na janela"),
                     tr!(
-                        "Drag files from your computer onto the editor, or click ⬇ Import in the Content tab. Models (.obj, .gltf, .glb) go to models/, images (.png, .jpg) to textures/ and sounds (.wav, .ogg, .mp3) to sounds/. Materials and textures a model refers to are copied too.",
-                        "Arraste arquivos do computador para o editor, ou clique em ⬇ Importar na aba Conteúdo. Modelos (.obj, .gltf, .glb) vão para models/, imagens (.png, .jpg) para textures/ e sons (.wav, .ogg, .mp3) para sounds/. Materiais e texturas que o modelo usa são copiados junto."
+                        "Drag files from your computer onto the editor, or click ⬇ Import in the Content tab. Models (.obj, .gltf, .glb, .fbx) go to models/, images (.png, .jpg, .dds, .ktx2) to textures/ and sounds (.wav, .ogg, .mp3) to sounds/. Materials and textures a model refers to are copied too.",
+                        "Arraste arquivos do computador para o editor, ou clique em ⬇ Importar na aba Conteúdo. Modelos (.obj, .gltf, .glb, .fbx) vão para models/, imagens (.png, .jpg, .dds, .ktx2) para textures/ e sons (.wav, .ogg, .mp3) para sounds/. Materiais e texturas que o modelo usa são copiados junto."
                     ),
                     Focus::Tab(Tab::Content),
                 ),

@@ -190,6 +190,14 @@ impl State {
                         avg.total, avg.render, avg.gpu, self.draw_stats.0, self.draw_stats.1
                     ));
                 });
+                let (plain, packed, count) = self.tex_mem;
+                ui.label(RichText::new(tr!(
+                    "Textures: {count} on the graphics card, {:.1} MB ({:.1} MB compressed, {:.1} MB plain)",
+                    "Texturas: {count} na placa de vídeo, {:.1} MB ({:.1} MB comprimidos, {:.1} MB sem compressão)",
+                    (plain + packed) as f32 / 1048576.0,
+                    packed as f32 / 1048576.0,
+                    plain as f32 / 1048576.0
+                )).small().weak());
                 // stacked bars of the last frames
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 170.0), Sense::hover());
                 let p = ui.painter_at(rect);

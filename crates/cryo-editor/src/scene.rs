@@ -55,7 +55,7 @@ impl Shape {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MeshRenderer {
     pub shape: Shape,
-    /// Imported model (.obj, .gltf, .glb), relative to the project. When present, replaces `shape`.
+    /// Imported model (.obj, .gltf, .glb, .fbx), relative to the project. When present, replaces `shape`.
     #[serde(default)]
     pub model: Option<String>,
     /// Texture (.png, .jpg) applied over the colour.
@@ -612,6 +612,9 @@ pub struct Entity {
     /// Walks the baked navigation area by itself (scripts: `move_to`, `chase`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<crate::navmesh::NavAgent>,
+    /// Placed from a prefab and still linked to it (see `prefab.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefab: Option<crate::prefab::PrefabLink>,
 }
 
 fn yes() -> bool {
@@ -776,6 +779,7 @@ impl Scene {
             script: None,
             emitter: None,
             agent: None,
+            prefab: None,
         });
         id
     }
@@ -932,35 +936,25 @@ impl Scene {
     }
 
     /// An entity and everything under it, as a prefab (`.cryoprefab`): a reusable piece that
-    /// can be placed many times, in the editor or from a script.
+    /// can be placed many times, in the editor or from a script. Instances inside it stay
+    /// linked to their own prefabs (nested prefabs; a variant when the top is an instance).
     pub fn prefab_json(&self, id: u64) -> Option<String> {
-        let root = self.get(id)?;
-        let mut list = vec![root.clone()];
-        let mut i = 0;
-        while i < list.len() {
-            let parent = list[i].id;
-            list.extend(self.entities.iter().filter(|e| e.parent == Some(parent)).cloned());
-            i += 1;
-        }
-        list[0].parent = None;
-        serde_json::to_string_pretty(&Prefab { cryo_prefab: 1, entities: list }).ok()
+        self.get(id)?;
+        Some(crate::prefab::to_json(crate::prefab::hierarchy(&self.entities, id)))
     }
 
-    /// Places a copy of a prefab: new ids, the root under `parent` and at `position` (if
-    /// given). Returns the new entities, root first.
-    pub fn instantiate(&mut self, json: &str, parent: Option<u64>, position: Option<Vec3>) -> Result<Vec<u64>, String> {
-        let prefab: Prefab = serde_json::from_str(json).map_err(|e| format!("invalid prefab: {e}"))?;
-        if prefab.entities.is_empty() {
-            return Err("the prefab is empty".into());
-        }
+    /// Places copies of entities (a loaded prefab): new ids, the top one under `parent` and at
+    /// `position` (if given). With `link`, the copy stays linked to that prefab file.
+    /// Returns the new entities, top first.
+    pub fn instantiate_entities(&mut self, ents: Vec<Entity>, parent: Option<u64>, position: Option<Vec3>, link: Option<&str>) -> Vec<u64> {
         let mut map = std::collections::HashMap::new();
-        for e in &prefab.entities {
+        for e in &ents {
             map.insert(e.id, self.next_id);
             self.next_id += 1;
         }
         let mut out = vec![];
-        for (i, e) in prefab.entities.into_iter().enumerate() {
-            let mut e = e;
+        for (i, mut e) in ents.into_iter().enumerate() {
+            let key = e.id;
             e.id = map[&e.id];
             e.parent = if i == 0 { parent } else { e.parent.and_then(|p| map.get(&p).copied()) };
             if i == 0 {
@@ -968,22 +962,58 @@ impl Scene {
                     e.position = p;
                 }
             }
+            e.prefab = link.map(|f| crate::prefab::PrefabLink { file: f.to_string(), key, root: i == 0, ..Default::default() });
             out.push(e.id);
             self.entities.push(e);
         }
-        Ok(out)
+        out
+    }
+
+    /// Places a copy of a prefab's JSON, not linked (nested prefabs as they were saved).
+    #[allow(dead_code)]
+    pub fn instantiate(&mut self, json: &str, parent: Option<u64>, position: Option<Vec3>) -> Result<Vec<u64>, String> {
+        let ents = crate::prefab::parse(json)?;
+        Ok(self.instantiate_entities(ents, parent, position, None))
+    }
+
+    /// Places a linked copy of a prefab file (with its nested prefabs up to date).
+    #[allow(dead_code)]
+    pub fn place_prefab(&mut self, project: &std::path::Path, rel: &str, position: Option<Vec3>) -> Result<Vec<u64>, String> {
+        let ents = crate::prefab::load(project, rel)?;
+        Ok(self.instantiate_entities(ents, None, position, Some(rel)))
+    }
+
+    /// Brings every prefab instance up to date with its file (overrides are kept). Returns
+    /// problems met (missing or broken prefabs), one line each.
+    #[allow(dead_code)]
+    pub fn sync_prefabs(&mut self, project: &std::path::Path) -> Vec<String> {
+        let mut cache: std::collections::HashMap<String, Result<Vec<Entity>, String>> = Default::default();
+        self.sync_prefabs_with(&mut |file| cache.entry(file.to_string()).or_insert_with(|| crate::prefab::load(project, file)).clone())
+    }
+
+    /// Same, with prefabs given by `get` (the editor keeps them loaded).
+    pub fn sync_prefabs_with(&mut self, get: &mut dyn FnMut(&str) -> Result<Vec<Entity>, String>) -> Vec<String> {
+        let mut problems = vec![];
+        for (root, file) in crate::prefab::instance_roots(&self.entities) {
+            match get(&file) {
+                Ok(src) => {
+                    let mut next = self.next_id;
+                    crate::prefab::sync(&mut self.entities, root, &src, &mut next);
+                    self.next_id = next;
+                }
+                Err(e) => {
+                    if !problems.contains(&e) {
+                        problems.push(e);
+                    }
+                }
+            }
+        }
+        problems
     }
 
     pub fn from_json(s: &str) -> Result<Scene, String> {
         serde_json::from_str(s).map_err(|e| format!("invalid scene: {e}"))
     }
-}
-
-/// The file format of a prefab.
-#[derive(Serialize, Deserialize)]
-struct Prefab {
-    cryo_prefab: u32,
-    entities: Vec<Entity>,
 }
 
 pub const PREFAB_EXT: &str = "cryoprefab";

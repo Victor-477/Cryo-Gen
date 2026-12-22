@@ -166,9 +166,13 @@ pub struct State {
     /// The debugger step the editor last scrolled to.
     pub debug_scrolled: Option<usize>,
     pub show_profiler: bool,
+    /// Prefabs as the scene's copies were last updated from them.
+    pub prefabs: crate::prefab_ui::PrefabCache,
     /// Objects drawn and their triangles in the last frame, and the time spent preparing them.
     pub draw_stats: (usize, usize),
     pub render_cpu_ms: f32,
+    /// Texture memory on the graphics card: (plain bytes, compressed bytes, textures).
+    pub tex_mem: (usize, usize, usize),
     pub preview_fx: bool,
     /// Pictures of the HUD and the RPG icons, by file.
     icon_tex: HashMap<String, Option<egui::TextureHandle>>,
@@ -220,6 +224,9 @@ impl State {
                 self.scene = scene;
                 self.scene_path = rel.to_string();
                 self.selected = None;
+                if !self.game_only {
+                    self.sync_prefabs_on_open();
+                }
                 self.reset_history();
                 self.info(tr!("Scene opened: {rel}", "Cena aberta: {rel}"));
             }
@@ -232,6 +239,8 @@ impl State {
             self.info(tr!("Stop the game before saving the scene.", "Pare o jogo antes de salvar a cena."));
             return;
         }
+        // remember what each prefab copy changed, for when its prefab changes later
+        self.refresh_prefab_overrides();
         let json = self.scene.to_json();
         let path = self.project_dir.join(&self.scene_path);
         if let Some(parent) = path.parent() {
@@ -425,8 +434,8 @@ impl State {
         let picked = rfd::FileDialog::new()
             .set_title(tr!("Import into the project", "Importar para o projeto"))
             .add_filter(tr!("Everything Cryo can import", "Tudo que a Cryo importa"), &all)
-            .add_filter(tr!("3D models (.obj, .gltf, .glb)", "Modelos 3D (.obj, .gltf, .glb)"), assets::MODEL_EXTS)
-            .add_filter(tr!("Images (.png, .jpg)", "Imagens (.png, .jpg)"), assets::IMAGE_EXTS)
+            .add_filter(tr!("3D models (.obj, .gltf, .glb, .fbx)", "Modelos 3D (.obj, .gltf, .glb, .fbx)"), assets::MODEL_EXTS)
+            .add_filter(tr!("Images (.png, .jpg, .dds, .ktx2)", "Imagens (.png, .jpg, .dds, .ktx2)"), assets::IMAGE_EXTS)
             .add_filter(tr!("Sounds (.wav, .ogg, .mp3)", "Sons (.wav, .ogg, .mp3)"), assets::SOUND_EXTS)
             .pick_files();
         if let Some(paths) = picked {
@@ -1972,44 +1981,67 @@ impl State {
         self.info(tr!("Scene loaded: {rel}", "Cena carregada: {rel}"));
     }
 
-    /// Saves the selected entity (and what is under it) as a prefab in `prefabs/`.
+    /// Saves the selected entity (and what is under it) as a prefab in `prefabs/`, and makes it
+    /// a linked copy of it. On the top of a prefab copy this makes a *variant* of that prefab.
     pub fn save_prefab(&mut self) {
         let Some(id) = self.selected else { return };
+        let variant_of = self.scene.get(id).and_then(|e| e.prefab.as_ref()).filter(|l| l.root).map(|l| l.file.clone());
+        // what inner copies changed goes into the file with them
+        self.refresh_prefab_overrides();
         let Some(json) = self.scene.prefab_json(id) else { return };
-        let name: String = self.scene.get(id).map(|e| e.name.clone()).unwrap_or_default().chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
-        let rel = format!("prefabs/{}.{}", if name.is_empty() { "Prefab" } else { &name }, crate::scene::PREFAB_EXT);
+        let mut name: String = self.scene.get(id).map(|e| e.name.clone()).unwrap_or_default().chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' { c } else { '_' }).collect();
+        name = name.trim().to_string();
+        if name.is_empty() {
+            name = "Prefab".into();
+        }
+        if variant_of.is_some() {
+            name.push_str(" Variant");
+        }
+        // never over an existing prefab (a variant over its own base would contain itself)
+        let mut rel = format!("prefabs/{name}.{}", crate::scene::PREFAB_EXT);
+        let mut n = 2;
+        while self.project_dir.join(&rel).exists() {
+            rel = format!("prefabs/{name} {n}.{}", crate::scene::PREFAB_EXT);
+            n += 1;
+        }
         let path = self.project_dir.join(&rel);
         let result = path.parent().map(std::fs::create_dir_all).unwrap_or(Ok(())).and_then(|_| std::fs::write(&path, json));
         match result {
             Ok(()) => {
                 self.browser_dir = "prefabs".into();
-                self.info(tr!(
-                    "Prefab saved: {rel}. Double-click it in Content to place a copy, or use scene.spawn_prefab(\"{rel}\", position) in a script.",
-                    "Prefab salvo: {rel}. Dê dois cliques nele em Conteúdo para colocar uma cópia, ou use scene.spawn_prefab(\"{rel}\", posição) num script."
-                ));
+                crate::prefab::link_as_instance(&mut self.scene.entities, id, &rel);
+                self.prefabs.loaded.remove(&rel);
+                self.prefabs.checked = None;
+                match variant_of {
+                    Some(base) => self.info(tr!(
+                        "Variant saved: {rel} (based on {base}). Changes to {base} reach it, except what this copy changed.",
+                        "Variante salva: {rel} (baseada em {base}). Mudanças em {base} chegam nela, menos o que esta cópia mudou."
+                    )),
+                    None => self.info(tr!(
+                        "Prefab saved: {rel}. This entity is now a linked copy (blue in the Hierarchy). Double-click the prefab in Content to place more, or use scene.spawn_prefab(\"{rel}\", position) in a script.",
+                        "Prefab salvo: {rel}. Esta entidade agora é uma cópia vinculada (azul na Hierarquia). Dê dois cliques no prefab em Conteúdo para colocar mais, ou use scene.spawn_prefab(\"{rel}\", posição) num script."
+                    )),
+                }
             }
             Err(e) => self.error(tr!("Could not save the prefab: {e}", "Não foi possível salvar o prefab: {e}")),
         }
     }
 
-    /// Places a copy of a prefab where new things go.
+    /// Places a linked copy of a prefab where new things go.
     pub fn add_prefab_to_scene(&mut self, rel: &str) {
-        let json = match std::fs::read_to_string(self.project_dir.join(rel)) {
-            Ok(j) => j,
+        let source = match self.prefab_source(rel) {
+            Ok(s) => s,
             Err(e) => {
+                self.prefabs.loaded.remove(rel);
                 self.error(format!("{rel}: {e}"));
                 return;
             }
         };
-        match self.scene.instantiate(&json, None, None) {
-            Ok(ids) => {
-                let keep = self.scene.get(ids[0]).map(|e| e.position.y).unwrap_or(0.0);
-                self.place_new(ids[0]);
-                if let Some(e) = self.scene.get_mut(ids[0]) {
-                    e.position.y = keep;
-                }
-            }
-            Err(e) => self.error(format!("{rel}: {e}")),
+        let ids = self.scene.instantiate_entities(source, None, None, Some(rel));
+        let keep = self.scene.get(ids[0]).map(|e| e.position.y).unwrap_or(0.0);
+        self.place_new(ids[0]);
+        if let Some(e) = self.scene.get_mut(ids[0]) {
+            e.position.y = keep;
         }
     }
 
@@ -2050,6 +2082,10 @@ impl State {
                 self.fix_selection();
             }
         }
+    }
+
+    pub fn fix_selection_pub(&mut self) {
+        self.fix_selection();
     }
 
     fn fix_selection(&mut self) {
@@ -2761,8 +2797,10 @@ impl App {
             scroll_to_line: None,
             debug_scrolled: None,
             show_profiler: false,
+            prefabs: Default::default(),
             draw_stats: (0, 0),
             render_cpu_ms: 0.0,
+            tex_mem: (0, 0, 0),
             preview_fx: true,
             logs: vec![],
             undo: vec![],
@@ -3389,7 +3427,8 @@ impl eframe::App for App {
             self.st.show_profiler = !self.st.show_profiler;
         }
         // what drawing this frame cost, for the profiler
-        let gpu = self.st.renderer.as_ref().and_then(|r| r.lock().ok().map(|r| r.gpu_ms)).unwrap_or(0.0);
+        let (gpu, tex) = self.st.renderer.as_ref().and_then(|r| r.lock().ok().map(|r| (r.gpu_ms, r.tex_bytes))).unwrap_or((0.0, (0, 0, 0)));
+        self.st.tex_mem = tex;
         let cpu = std::mem::take(&mut self.st.render_cpu_ms);
         if let Some(p) = &mut self.st.play {
             p.rt.prof.add_render(cpu, gpu);
@@ -3409,11 +3448,12 @@ impl eframe::App for App {
                     ui.label(tr!("Version {}", "Versão {}", env!("CARGO_PKG_VERSION")));
                     ui.add_space(6.0);
                     ui.label(tr!("3D engine with a visual editor and scripting in the Cryo language.", "Engine 3D com editor visual e scripts na linguagem Cryo."));
-                    ui.label(tr!("Import models (.obj, .gltf, .glb), textures and sounds by dragging", "Importe modelos (.obj, .gltf, .glb), texturas e sons arrastando"));
+                    ui.label(tr!("Import models (.obj, .gltf, .glb, .fbx), textures and sounds by dragging", "Importe modelos (.obj, .gltf, .glb, .fbx), texturas e sons arrastando"));
                     ui.label(tr!("the files onto the window. Camera controls: 🎥 Camera menu in the Scene tab.", "os arquivos para a janela. Controles da câmera: menu 🎥 Câmera na aba Cena."));
                 });
         }
 
+        self.st.watch_prefabs();
         self.st.track_history(&ctx);
     }
 }

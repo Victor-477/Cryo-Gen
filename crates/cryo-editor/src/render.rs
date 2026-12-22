@@ -409,6 +409,10 @@ pub struct Renderer {
     post: Option<crate::post::Post>,
     /// Strongest anisotropic filtering the card offers (sharper textures seen at an angle).
     anisotropy: f32,
+    /// Block formats the card draws directly (compressed textures).
+    pub tex_support: crate::texcomp::Support,
+    /// Bytes of texture memory in use: (plain, compressed) and the number of textures.
+    pub tex_bytes: (usize, usize, usize),
     /// 1×1 white texture bound when a mesh has no texture (some drivers, notably on macOS,
     /// complain about a sampler with nothing bound even if it is never sampled).
     white_tex: Option<glow::Texture>,
@@ -555,7 +559,9 @@ vec3 shade(vec3 n, vec3 v, vec3 l, vec3 lc, vec3 base) {
 
 // normal mapping without stored tangents: the frame comes from screen-space derivatives
 vec3 perturb(sampler2D map, vec3 N, vec3 p, vec2 uv) {
-    vec3 m = texture(map, uv).xyz * 2.0 - 1.0;
+    // only red and green are read (blue is rebuilt), so two-channel BC5 normal maps work too
+    vec2 xy = texture(map, uv).xy * 2.0 - 1.0;
+    vec3 m = vec3(xy, sqrt(max(0.0, 1.0 - dot(xy, xy))));
     vec3 dp1 = dFdx(p);
     vec3 dp2 = dFdy(p);
     vec2 duv1 = dFdx(uv);
@@ -990,8 +996,17 @@ impl Renderer {
             } else {
                 0.0
             };
+            let version = gl.version();
+            let tex_support = crate::texcomp::Support {
+                s3tc: exts.contains("GL_EXT_texture_compression_s3tc") || exts.contains("GL_S3_s3tc") || exts.contains("GL_EXT_texture_compression_dxt1"),
+                // core since OpenGL 3.0
+                rgtc: !version.is_embedded || exts.contains("GL_EXT_texture_compression_rgtc"),
+                bptc: (!version.is_embedded && (version.major, version.minor) >= (4, 2)) || exts.contains("GL_ARB_texture_compression_bptc") || exts.contains("GL_EXT_texture_compression_bptc"),
+            };
 
             Ok(Renderer {
+                tex_support,
+                tex_bytes: (0, 0, 0),
                 gpu_ms: 0.0,
                 gpu_query: None,
                 gpu_pending: false,
@@ -1061,7 +1076,7 @@ impl Renderer {
         }
     }
 
-    unsafe fn ensure_texture(&mut self, gl: &glow::Context, t: &Arc<TextureData>) -> Option<glow::Texture> {
+    unsafe fn ensure_texture(&mut self, gl: &glow::Context, t: &Arc<TextureData>, kind: crate::texcomp::Kind) -> Option<glow::Texture> {
         if let Some(tex) = self.textures.get(&t.id) {
             return Some(*tex);
         }
@@ -1071,18 +1086,55 @@ impl Renderer {
         let tex = gl.create_texture().ok()?;
         gl.bind_texture(glow::TEXTURE_2D, Some(tex));
         gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
-        gl.tex_image_2d(
-            glow::TEXTURE_2D,
-            0,
-            glow::RGBA8 as i32,
-            t.width as i32,
-            t.height as i32,
-            0,
-            glow::RGBA,
-            glow::UNSIGNED_BYTE,
-            glow::PixelUnpackData::Slice(Some(&t.rgba)),
-        );
-        gl.generate_mipmap(glow::TEXTURE_2D);
+        // compressed when the card can draw it: files already compressed as they are, plain
+        // pictures compressed once (and cached) unless turned off or too small to matter
+        let sup = self.tex_support;
+        let pre = t.gpu.clone().filter(|g| sup.has(g.format));
+        let made = if pre.is_none() && t.gpu.is_none() && crate::texcomp::enabled() && t.width.min(t.height) >= 64 {
+            let f = crate::texcomp::format_for(&t.rgba, kind);
+            sup.has(f).then(|| Arc::new(crate::texcomp::compressed_for(&t.rgba, t.width, t.height, kind)))
+        } else {
+            None
+        };
+        let mut uploaded = false;
+        if let Some(g) = pre.or(made) {
+            while gl.get_error() != glow::NO_ERROR {}
+            for (level, (w, h, data)) in g.levels.iter().enumerate() {
+                gl.compressed_tex_image_2d(
+                    glow::TEXTURE_2D,
+                    level as i32,
+                    g.format.gl_format() as i32,
+                    *w as i32,
+                    *h as i32,
+                    0,
+                    data.len() as i32,
+                    data,
+                );
+            }
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, g.levels.len() as i32 - 1);
+            uploaded = gl.get_error() == glow::NO_ERROR;
+            if uploaded {
+                self.tex_bytes.1 += g.bytes();
+            } else {
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, 1000);
+            }
+        }
+        if !uploaded {
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGBA8 as i32,
+                t.width as i32,
+                t.height as i32,
+                0,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(Some(&t.rgba)),
+            );
+            gl.generate_mipmap(glow::TEXTURE_2D);
+            self.tex_bytes.0 += t.rgba.len() * 4 / 3;
+        }
+        self.tex_bytes.2 += 1;
         gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR as i32);
         if self.anisotropy > 1.0 {
             gl.tex_parameter_f32(glow::TEXTURE_2D, 0x84FE, self.anisotropy);
@@ -1186,21 +1238,25 @@ impl Renderer {
                     self.model_used.insert(m.id, self.frame_no);
                     self.ensure_model(gl, m);
                     for s in &m.subs {
+                        use crate::texcomp::Kind;
                         if let Some(t) = &s.texture {
-                            self.ensure_texture(gl, t);
+                            self.ensure_texture(gl, t, Kind::Color);
                         }
                         if let Some(t) = &s.normal {
-                            self.ensure_texture(gl, t);
+                            self.ensure_texture(gl, t, Kind::Normal);
                         }
                         if let Some(b) = &s.blend {
-                            for t in [&b.texture, &b.normal].into_iter().flatten() {
-                                self.ensure_texture(gl, t);
+                            if let Some(t) = &b.texture {
+                                self.ensure_texture(gl, t, Kind::Color);
+                            }
+                            if let Some(t) = &b.normal {
+                                self.ensure_texture(gl, t, Kind::Normal);
                             }
                         }
                     }
                 }
                 if let Some(t) = &item.texture {
-                    self.ensure_texture(gl, t);
+                    self.ensure_texture(gl, t, crate::texcomp::Kind::Color);
                 }
             }
 

@@ -77,7 +77,7 @@ footer { margin-top: 70px; color: var(--muted); font-size: .86rem; border-top: 1
 <div class="layout">
 <nav>
   <a class="brand" href="#top">❄ Cryo Engine</a>
-  <div class="version">Documentation · 0.24.0-beta</div>
+  <div class="version">Documentation · 0.25.0-beta</div>
   <h4>Start</h4>
   <a class="item" href="#top">Overview</a>
   <a class="item" href="#install">Download and install</a>
@@ -131,7 +131,7 @@ footer { margin-top: 70px; color: var(--muted); font-size: .86rem; border-top: 1
 <div class="cards">
   <div class="card"><b>Visual editor</b><span>Dockable panels, gizmos, undo/redo, Play/Pause/Stop.</span></div>
   <div class="card"><b>Cryo scripting</b><span>Typed, readable, with live error checking.</span></div>
-  <div class="card"><b>Model import</b><span>.obj, .gltf and .glb, plus textures and sounds.</span></div>
+  <div class="card"><b>Model import</b><span>.obj, .gltf, .glb and .fbx, compressed textures and sounds.</span></div>
   <div class="card"><b>Lights and shadows</b><span>Directional, point and spot lights.</span></div>
   <div class="card"><b>Physics</b><span>Boxes, spheres, triggers and contact events.</span></div>
   <div class="card"><b>One-click export</b><span>A standalone game without the editor.</span></div>
@@ -216,11 +216,15 @@ footer { margin-top: 70px; color: var(--muted); font-size: .86rem; border-top: 1
 <p>Drag files onto the editor window, or use <b>⬇ Import</b> in the Content tab.</p>
 <div class="table-wrap"><table>
 <tr><th>Kind</th><th>Formats</th><th>Folder</th></tr>
-<tr><td>3D models</td><td><code>.obj</code> (+ <code>.mtl</code>), <code>.gltf</code>, <code>.glb</code></td><td><code>models/</code></td></tr>
-<tr><td>Textures</td><td><code>.png</code>, <code>.jpg</code></td><td><code>textures/</code></td></tr>
+<tr><td>3D models</td><td><code>.obj</code> (+ <code>.mtl</code>), <code>.gltf</code>, <code>.glb</code>, <code>.fbx</code></td><td><code>models/</code></td></tr>
+<tr><td>Textures</td><td><code>.png</code>, <code>.jpg</code>, <code>.dds</code>, <code>.ktx2</code></td><td><code>textures/</code></td></tr>
 <tr><td>Sounds</td><td><code>.wav</code>, <code>.ogg</code>, <code>.mp3</code></td><td><code>sounds/</code></td></tr>
 </table></div>
 <p>Files a model refers to (materials, <code>.bin</code> buffers, textures) are copied with it. An imported model is placed in front of the camera; if it was authored in other units, its scale is set to about 2 m. A model's box collider uses its bounding box and is drawn in green when selected.</p>
+<h3 id="fbx">FBX models</h3>
+<p>FBX files from Blender, Maya, 3ds Max, Mixamo and most tools load directly (binary or text, FBX 6 and 7): meshes with one material per part, base colour, roughness, metallic, emission, transparency, colour and normal textures (embedded in the file, or next to it or in a <code>textures</code> folder), skeletons with skin weights, and every animation take as a clip (a single take named "mixamo.com" or "Take 001" is named after the file). Models come in standing up and in metres whatever axes and units they were saved with.</p>
+<h3 id="compressed">Compressed textures</h3>
+<p>Textures are kept on the graphics card in block formats (BC1/BC3 for colour, BC5 for normal maps), 4 to 8 times smaller than plain pixels: Ashen Keep's textures take 45 MB instead of 240 MB. Plain <code>.png</code>/<code>.jpg</code> pictures are compressed by the engine the first time they are drawn (about a tenth of a second for a 2048×2048 picture) and kept in <code>.cryo/textures</code> in the project, so it happens once. <code>.dds</code> and <code>.ktx2</code> files already compressed by a texture tool (BC1, BC3, BC4, BC5 or BC7; KTX2 plain or Zstandard) load as they are. Right-click a picture in Content for <b>Compress to .dds</b>. The Profiler shows the texture memory in use. <code>CRYO_TEX_COMPRESS=0</code> turns compression off.</p>
 
 <h2 id="animation">Animation and cutscenes</h2>
 <p>The <b>Timeline</b> tab edits animation clips. A clip moves objects over time with keyframes and fires events at exact instants, which keeps sounds, script calls and camera cuts in sync with the motion. The same clips serve real-time animation (doors, lifts, effects) and cutscenes.</p>
@@ -600,7 +604,7 @@ fade(<span class="n">1</span>, <span class="n">0.5</span>)   <span class="c">// 
 }</code></pre>
 
 <h2 id="skeletal">Animated models</h2>
-<p>A <code>.gltf</code> or <code>.glb</code> model with a skeleton keeps its joints, skin weights and animation clips when imported. In the Inspector, <b>Mesh &gt; Animation</b> lists the clips, with speed and loop; the selected model previews its clip in the Scene.</p>
+<p>A <code>.gltf</code>, <code>.glb</code> or <code>.fbx</code> model with a skeleton keeps its joints, skin weights and animation clips when imported. In the Inspector, <b>Mesh &gt; Animation</b> lists the clips, with speed and loop; the selected model previews its clip in the Scene.</p>
 <figure><img src="img/skeletal.png" alt="The example rigged model bending in the Scene, with the Animation field in the Inspector">
 <figcaption>+ Create &gt; Animated model (example) adds a small rigged model with three clips to try.</figcaption></figure>
 <pre><code><span class="k">on</span> update(dt) {
@@ -653,7 +657,15 @@ model.foot_ik(<span class="k">false</span>)                 <span class="c">// e
 
 <h2 id="prefabs">Prefabs and levels</h2>
 <ul>
-  <li>Right-click an entity in the Hierarchy and choose <b>Save as prefab</b>: it and everything under it are written to <code>prefabs/</code>. Double-click the prefab in Content to place a copy.</li>
+  <li>Right-click an entity in the Hierarchy and choose <b>Save as prefab</b>: it and everything under it are written to <code>prefabs/</code>, and it becomes a <b>linked copy</b> (blue in the Hierarchy, 🔗 on its top entity). Double-click the prefab in Content to place more copies.</li>
+  <li><b>Linked copies follow their prefab.</b> Change one copy and choose <b>Apply to prefab</b> (in the Inspector or the Hierarchy's right-click menu): the prefab file is rewritten and every copy, in every scene, changes. What a copy changed by itself is an <b>override</b>, listed in the Inspector (for example "Light › colour") and kept when the prefab changes; ↺ puts back one value, <b>Revert all</b> the whole copy. Parts deleted from a copy stay deleted; parts added to the prefab appear in every copy. A copy's position and rotation are always its own. <b>Unpack</b> turns a copy into plain entities.</li>
+  <li><b>Variants</b>: on the top of a copy, <b>Create variant</b> saves a new prefab based on that one with the copy's changes, like an Archer that is a Goblin with a bow. Changes to the Goblin reach the Archer, except what the Archer changed.</li>
+  <li><b>Nested prefabs</b>: a prefab can contain copies of other prefabs (a street with lamps). Changing the lamp prefab changes the lamps in every street.</li>
+  <li>Prefab files edited outside the editor (or by another window) are noticed within a second and the copies are updated.</li>
+</ul>
+<figure><img src="img/prefabs.png" alt="Three linked lamps; one has a blue bulb as an override">
+<figcaption>Three copies of a Lamp prefab (blue in the Hierarchy). The selected bulb is blue and brighter on this copy only: the Inspector lists those overrides.</figcaption></figure>
+<ul>
   <li><code>scene.spawn_prefab("prefabs/Enemy.cryoprefab", vec3(0, 0, 10))</code> places a copy while the game runs and returns its root entity; its scripts start on the next frame.</li>
   <li><code>scene.load("scenes/Level2.cryoscene")</code> switches to another scene at the end of the frame. In the editor, Stop still brings back the scene the game started from.</li>
 </ul>
@@ -889,6 +901,8 @@ cargo build --profile dist               <span class="c"># the shipped build (th
   <li>Shadows come from the first directional light and from the local lights nearest the camera (16 shadow tiles: a spotlight uses one, a point light six).</li>
   <li>Up to 4 directional lights, and the 16 point/spot lights closest to the camera, are used in each view.</li>
   <li>Mesh colliders are for static bodies. The classic physics uses a simplified model for rotating bodies (stacks of boxes are not stable): choose Rapier in Scene settings for that; joints, the character controller and CCD need Rapier.</li>
+  <li>FBX files with animations only (no mesh, as Mixamo's "without skin" downloads) cannot be added to another model yet; morph targets in FBX are not read. Basis Universal <code>.ktx2</code> textures are not supported (BC formats are).</li>
+  <li>Prefabs are edited through a copy in a scene (there is no separate prefab editing mode); overrides are kept per component value, and changing a prefab part's parent is not an override.</li>
   <li>The macOS app is not signed.</li>
   <li>Script error messages are in English only.</li>
 </ul>

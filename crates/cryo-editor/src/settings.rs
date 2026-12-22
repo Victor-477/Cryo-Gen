@@ -59,7 +59,7 @@ pub fn save_file(project: &std::path::Path) -> Option<PathBuf> {
     settings_dir().map(|d| d.join("saves").join(format!("{name}.json")))
 }
 
-fn settings_dir() -> Option<PathBuf> {
+pub fn settings_dir() -> Option<PathBuf> {
     match std::env::var_os("CRYO_HOME") {
         Some(dir) => Some(PathBuf::from(dir)),
         None => home().map(|h| h.join(".cryo-engine")),

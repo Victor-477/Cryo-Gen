@@ -1,4 +1,4 @@
-//! Imported assets: 3D models (.obj, .gltf, .glb) and textures (.png, .jpg).
+//! Imported assets: 3D models (.obj, .gltf, .glb, .fbx) and textures (.png, .jpg, .dds, .ktx2).
 
 use glam::{Mat3, Mat4, Vec2, Vec3};
 use std::collections::HashMap;
@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::skel::{Channel, SkClip, Skeleton, Skin, SkinData, Target};
 use std::sync::Arc;
 
-pub const MODEL_EXTS: &[&str] = &["obj", "gltf", "glb", "terrain"];
-pub const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg"];
+pub const MODEL_EXTS: &[&str] = &["obj", "gltf", "glb", "fbx", "terrain"];
+pub const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "dds", "ktx2"];
 pub const SOUND_EXTS: &[&str] = &["wav", "ogg", "mp3"];
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -26,6 +26,14 @@ pub struct TextureData {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+    /// Already block-compressed for the graphics card (`.dds` / `.ktx2` files).
+    pub gpu: Option<Arc<crate::texcomp::GpuTexture>>,
+}
+
+impl TextureData {
+    pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Self {
+        TextureData { id: next_id(), width, height, rgba, gpu: None }
+    }
 }
 
 /// Part of a model with a single material.
@@ -162,6 +170,17 @@ pub fn root_motion_delta(model: &str, clip: &str, t0: f32, t1: f32, looping: boo
 
 impl Assets {
     pub fn new(project_dir: PathBuf) -> Self {
+        // compressed textures are cached in the project; an exported game keeps them in the
+        // player's settings folder (its own folder may be read-only)
+        let cache = if project_dir.join(crate::project::GAME_CONFIG).is_file() {
+            let name = project_dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "game".into());
+            crate::settings::settings_dir().map(|d| d.join("texture-cache").join(name))
+        } else {
+            Some(project_dir.join(".cryo").join("textures"))
+        };
+        if let Some(c) = cache {
+            crate::texcomp::set_cache_dir(c);
+        }
         Assets { project_dir, models: HashMap::new(), textures: HashMap::new(), overrides: HashMap::new(), errors: vec![], posed: HashMap::new(), joint_mats: HashMap::new() }
     }
 
@@ -303,6 +322,16 @@ impl Assets {
 }
 
 pub fn load_texture(path: &Path) -> Result<TextureData, String> {
+    let ext = ext_of(&path.to_string_lossy());
+    if ext == "dds" || ext == "ktx2" {
+        let bytes = std::fs::read(path).map_err(|e| format!("could not read ({e})"))?;
+        let gpu = if ext == "dds" { crate::texcomp::load_dds(&bytes)? } else { crate::texcomp::load_ktx2(&bytes)? };
+        let (w, h, data) = &gpu.levels[0];
+        let rgba = crate::texcomp::decode(gpu.format, data, *w, *h)?;
+        let mut t = TextureData::new(*w, *h, rgba);
+        t.gpu = Some(Arc::new(gpu));
+        return Ok(t);
+    }
     let img = image::open(path).map_err(|e| format!("invalid image ({e})"))?;
     let img = if img.width().max(img.height()) > 4096 {
         img.resize(4096, 4096, image::imageops::FilterType::Triangle)
@@ -310,7 +339,7 @@ pub fn load_texture(path: &Path) -> Result<TextureData, String> {
         img
     };
     let rgba = enlarge_small(img.to_rgba8());
-    Ok(TextureData { id: next_id(), width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() })
+    Ok(TextureData::new(rgba.width(), rgba.height(), rgba.into_raw()))
 }
 
 /// Pictures smaller than 512 pixels are enlarged once, when loaded: stretched over a wall by
@@ -351,12 +380,13 @@ pub fn load_model(path: &Path) -> Result<ModelData, String> {
     let (subs, skeleton) = match ext.as_str() {
         "obj" => (load_obj(path)?, None),
         "gltf" | "glb" => load_gltf(path)?,
+        "fbx" => crate::fbx::load(path)?,
         "terrain" => {
             let (field, subs) = crate::terrain::load(path)?;
             terrain = Some(Arc::new(field));
             (subs, None)
         }
-        other => return Err(format!("format `.{other}` is not supported (use .obj, .gltf, .glb or .terrain)")),
+        other => return Err(format!("format `.{other}` is not supported (use .obj, .gltf, .glb, .fbx or .terrain)")),
     };
     let mut model = finish(subs)?;
     if terrain.is_some() {
@@ -888,7 +918,7 @@ fn load_gltf(path: &Path) -> Result<(Vec<SubMesh>, Option<Skeleton>), String> {
                     Format::R8G8 => img.pixels.chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
                     _ => return None,
                 };
-                Some(Arc::new(TextureData { id: next_id(), width: img.width, height: img.height, rgba }))
+                Some(Arc::new(TextureData::new(img.width, img.height, rgba)))
             })
             .clone()
     };
