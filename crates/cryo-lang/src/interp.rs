@@ -165,10 +165,51 @@ pub const BUILTINS: &[&str] = &[
 const BUDGET: u64 = 2_000_000;
 const MAX_DEPTH: usize = 120;
 
+/// One moment of a script recorded at a breakpoint: what the debugger shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Snapshot {
+    pub line: usize,
+    /// The functions and handlers being run, outermost first.
+    pub stack: Vec<String>,
+    /// Local variables (innermost last), as text.
+    pub locals: Vec<(String, String)>,
+    /// The script's `prop` and `var` fields, as text.
+    pub fields: Vec<(String, String)>,
+    pub state: String,
+}
+
+/// Breakpoints of one script instance and what was recorded when one was reached: every
+/// statement from the breakpoint to the end of that event, so the debugger can step through
+/// it while the game waits.
+#[derive(Clone, Debug, Default)]
+pub struct DebugHook {
+    pub breakpoints: std::collections::BTreeSet<usize>,
+    pub trace: Vec<Snapshot>,
+    /// A trace is complete and waiting for the debugger.
+    pub hit: bool,
+    tracing: bool,
+}
+
+/// Most statements recorded after a breakpoint.
+const TRACE_MAX: usize = 400;
+
+fn describe(v: &Value) -> String {
+    let mut t = match v {
+        Value::Text(s) => format!("\"{s}\""),
+        v => v.to_string(),
+    };
+    if t.chars().count() > 120 {
+        t = t.chars().take(117).collect::<String>() + "...";
+    }
+    t
+}
+
 /// A script instance attached to an entity.
 pub struct Instance {
     pub script: Rc<Script>,
     pub fields: HashMap<String, Value>,
+    /// Breakpoints and the recording of the last one reached (the editor's debugger).
+    pub debug: Option<Box<DebugHook>>,
     rng: u64,
     /// Index of the current `state`, once the script has started.
     state: Option<usize>,
@@ -178,7 +219,7 @@ pub struct Instance {
 impl Instance {
     /// Creates the instance by evaluating the initial values of `prop` and `var`.
     pub fn new(script: Rc<Script>, host: &mut dyn Host) -> Result<Self, CryoError> {
-        let mut inst = Instance { script: script.clone(), fields: HashMap::new(),
+        let mut inst = Instance { script: script.clone(), fields: HashMap::new(), debug: None,
             rng: 0x9E3779B97F4A7C15,
             state: None,
             state_time: 0.0,
@@ -251,6 +292,12 @@ impl Instance {
                 result = ex.call_func(func, &args[..n], func.line, true)?;
             }
         }
+        if let Some(d) = &mut self.debug {
+            if d.tracing {
+                d.tracing = false;
+                d.hit = true;
+            }
+        }
         Ok(result)
     }
 
@@ -273,7 +320,7 @@ impl Instance {
 /// Evaluates the default values of `prop` fields without needing the engine.
 pub fn default_props(script: &Rc<Script>) -> Vec<(String, Option<Type>, Value)> {
     let mut host = NullHost::new();
-    let mut inst = Instance { script: script.clone(), fields: HashMap::new(), rng: 1, state: None, state_time: 0.0 };
+    let mut inst = Instance { script: script.clone(), fields: HashMap::new(), debug: None, rng: 1, state: None, state_time: 0.0 };
     let mut out = vec![];
     for f in &script.fields {
         let v = {
@@ -317,13 +364,15 @@ struct Exec<'a> {
     scopes: Vec<HashMap<String, Local>>,
     budget: u64,
     depth: usize,
+    /// Names of the functions being run (for the debugger).
+    stack: Vec<String>,
 }
 
 type R<T> = Result<T, CryoError>;
 
 impl<'a> Exec<'a> {
     fn new(inst: &'a mut Instance, host: &'a mut dyn Host) -> Self {
-        Exec { inst, host, scopes: vec![HashMap::new()], budget: BUDGET, depth: 0 }
+        Exec { inst, host, scopes: vec![HashMap::new()], budget: BUDGET, depth: 0, stack: vec![] }
     }
 
     fn call_func(&mut self, f: &Func, args: &[Value], line: usize, lenient: bool) -> R<Value> {
@@ -348,7 +397,9 @@ impl<'a> Exec<'a> {
         }
         let saved = std::mem::replace(&mut self.scopes, vec![scope]);
         self.depth += 1;
+        self.stack.push(f.name.clone());
         let result = self.block_inner(&f.body);
+        self.stack.pop();
         self.depth -= 1;
         self.scopes = saved;
         let v = match result? {
@@ -399,8 +450,40 @@ impl<'a> Exec<'a> {
         }
     }
 
+    /// Records this moment when a breakpoint was reached (or is being traced after one).
+    fn debug_point(&mut self, line: usize) {
+        let record = match &self.inst.debug {
+            Some(d) => !d.hit && (d.tracing || d.breakpoints.contains(&line)) && d.trace.len() < TRACE_MAX,
+            None => false,
+        };
+        if !record {
+            return;
+        }
+        let mut locals = vec![];
+        for scope in &self.scopes {
+            let mut names: Vec<&String> = scope.keys().collect();
+            names.sort();
+            for n in names {
+                locals.push((n.clone(), describe(&scope[n].value)));
+            }
+        }
+        let mut fields: Vec<(String, String)> = self.inst.fields.iter().map(|(k, v)| (k.clone(), describe(v))).collect();
+        fields.sort();
+        let snap = Snapshot { line, stack: self.stack.clone(), locals, fields, state: self.inst.state_name().to_string() };
+        if let Some(d) = &mut self.inst.debug {
+            if d.trace.is_empty() || !d.tracing {
+                d.trace.clear();
+            }
+            d.tracing = true;
+            d.trace.push(snap);
+        }
+    }
+
     fn stmt(&mut self, s: &Stmt) -> R<Flow> {
         self.tick(s.line)?;
+        if self.inst.debug.is_some() {
+            self.debug_point(s.line);
+        }
         match &s.kind {
             StmtKind::Decl { name, ty, value, mutable } => {
                 let v = self.eval(value)?;

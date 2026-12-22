@@ -156,6 +156,19 @@ pub struct State {
     /// The walkable area baked in the editor (Scene settings > Navigation), and whether it is drawn.
     pub nav_preview: Option<std::sync::Arc<crate::navmesh::NavMesh>>,
     pub show_nav: bool,
+    /// Breakpoints of the scripts (lines from 1), by file.
+    pub breakpoints: HashMap<String, std::collections::BTreeSet<usize>>,
+    /// The debugger window is showing a breakpoint, and which recorded step.
+    pub debug_open: bool,
+    pub debug_step: usize,
+    /// The script editor scrolls to show this line (the debugger's).
+    pub scroll_to_line: Option<usize>,
+    /// The debugger step the editor last scrolled to.
+    pub debug_scrolled: Option<usize>,
+    pub show_profiler: bool,
+    /// Objects drawn and their triangles in the last frame, and the time spent preparing them.
+    pub draw_stats: (usize, usize),
+    pub render_cpu_ms: f32,
     pub preview_fx: bool,
     /// Pictures of the HUD and the RPG icons, by file.
     icon_tex: HashMap<String, Option<egui::TextureHandle>>,
@@ -2742,6 +2755,14 @@ impl App {
             anim_graph: None,
             nav_preview: None,
             show_nav: false,
+            breakpoints: HashMap::new(),
+            debug_open: false,
+            debug_step: 0,
+            scroll_to_line: None,
+            debug_scrolled: None,
+            show_profiler: false,
+            draw_stats: (0, 0),
+            render_cpu_ms: 0.0,
             preview_fx: true,
             logs: vec![],
             undo: vec![],
@@ -2827,8 +2848,17 @@ impl App {
             st.settings.save();
         }
         // CRYO_DEMO=menus opens the Game menus window (for screenshots)
+        // CRYO_BREAK="scripts/Player.cryo:113": a breakpoint set at startup (tests and screenshots)
+        if let Ok(b) = std::env::var("CRYO_BREAK") {
+            if let Some((file, line)) = b.rsplit_once(':') {
+                if let Ok(n) = line.parse::<usize>() {
+                    st.toggle_breakpoint(file, n);
+                }
+            }
+        }
         match std::env::var("CRYO_DEMO").as_deref() {
             Ok("menus") => st.show_menus_editor = true,
+            Ok("profiler") => st.show_profiler = true,
             // CRYO_DEMO=nav: the scene's walkable area baked and drawn (screenshots)
             Ok("nav") => {
                 let mut copy = st.scene.clone();
@@ -3059,6 +3089,10 @@ impl App {
             });
             ui.menu_button(tr!("Object", "Objeto"), |ui| st.create_menu(ui));
             ui.menu_button(tr!("Window", "Janela"), |ui| {
+                if ui.button(tr!("📊 Profiler (F4)", "📊 Desempenho (F4)")).clicked() {
+                    st.show_profiler = !st.show_profiler;
+                    ui.close();
+                }
                 st.graphics_choice(ui);
                 st.fps_choice(ui);
                 st.volume_choice(ui);
@@ -3235,9 +3269,11 @@ impl eframe::App for App {
         let mut next_scene = None;
         let mut menu_request = None;
         let menu_open = self.st.menu_screen.is_some();
+        self.st.debug_sync();
         if let Some(play) = &mut self.st.play {
             play.rt.set_menu_open(menu_open);
-            if !play.paused {
+            // stopped at a breakpoint: the game waits for the debugger
+            if !play.paused && play.rt.debug_hit.is_none() {
                 let dt = ctx.input(|i| i.stable_dt).min(0.1);
                 // CRYO_DEMO=fight skips the opening and walks the hero forward (for screenshots)
                 if std::env::var("CRYO_DEMO").as_deref() == Ok("fight") {
@@ -3347,6 +3383,17 @@ impl eframe::App for App {
         self.st.hud_editor_ui(&ctx);
         self.st.rpg_editor_ui(&ctx);
         self.st.animator_ui(&ctx);
+        self.st.debugger_ui(&ctx);
+        self.st.profiler_ui(&ctx);
+        if ctx.input(|i| i.key_pressed(Key::F4)) {
+            self.st.show_profiler = !self.st.show_profiler;
+        }
+        // what drawing this frame cost, for the profiler
+        let gpu = self.st.renderer.as_ref().and_then(|r| r.lock().ok().map(|r| r.gpu_ms)).unwrap_or(0.0);
+        let cpu = std::mem::take(&mut self.st.render_cpu_ms);
+        if let Some(p) = &mut self.st.play {
+            p.rt.prof.add_render(cpu, gpu);
+        }
         if !self.st.game_only {
             self.st.controls_ui(&ctx);
         }

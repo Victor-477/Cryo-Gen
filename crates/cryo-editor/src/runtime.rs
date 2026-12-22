@@ -1223,6 +1223,89 @@ impl Host for EngineHost<'_> {
 struct Running {
     inst: Instance,
     name: String,
+    /// The script file, as the editor's breakpoints name it.
+    path: String,
+}
+
+/// Where the game stopped at a breakpoint, and every statement recorded from there to the
+/// end of that event (the debugger steps through them while the game waits).
+#[derive(Clone, Debug)]
+pub struct DebugHit {
+    pub entity: u64,
+    pub entity_name: String,
+    pub script: String,
+    pub event: String,
+    pub trace: Vec<cryo_lang::Snapshot>,
+}
+
+/// Time spent by each part of the game in one frame, in milliseconds.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FrameProfile {
+    pub scripts: f32,
+    pub physics: f32,
+    pub animation: f32,
+    pub navigation: f32,
+    pub particles: f32,
+    /// Preparing the picture on the processor and drawing it on the graphics card
+    /// (filled by the editor after the frame is drawn).
+    pub render: f32,
+    pub gpu: f32,
+    pub total: f32,
+}
+
+/// The last frames' timings and the slowest scripts (Window > Profiler).
+#[derive(Default)]
+pub struct Profiler {
+    pub frames: std::collections::VecDeque<FrameProfile>,
+    cur: FrameProfile,
+    /// Average milliseconds per frame of each script file (smoothed).
+    pub scripts: HashMap<String, f32>,
+    script_frame: HashMap<String, f32>,
+}
+
+impl Profiler {
+    pub const KEEP: usize = 600;
+
+    fn end_frame(&mut self, total: f32) {
+        self.cur.total = total;
+        self.frames.push_back(self.cur);
+        while self.frames.len() > Self::KEEP {
+            self.frames.pop_front();
+        }
+        self.cur = FrameProfile::default();
+        for v in self.scripts.values_mut() {
+            *v *= 0.95;
+        }
+        for (k, ms) in self.script_frame.drain() {
+            *self.scripts.entry(k).or_insert(0.0) += ms * 0.05;
+        }
+        self.scripts.retain(|_, v| *v > 1e-4);
+    }
+
+    /// The editor adds how long drawing the last frame took.
+    pub fn add_render(&mut self, cpu_ms: f32, gpu_ms: f32) {
+        if let Some(f) = self.frames.back_mut() {
+            f.render = cpu_ms;
+            f.gpu = gpu_ms;
+        }
+    }
+
+    /// Averages over the last `n` frames.
+    pub fn average(&self, n: usize) -> FrameProfile {
+        let k = self.frames.len().min(n).max(1);
+        let mut a = FrameProfile::default();
+        for f in self.frames.iter().rev().take(k) {
+            a.scripts += f.scripts / k as f32;
+            a.physics += f.physics / k as f32;
+            a.animation += f.animation / k as f32;
+            a.navigation += f.navigation / k as f32;
+            a.particles += f.particles / k as f32;
+            a.render += f.render / k as f32;
+            a.gpu += f.gpu / k as f32;
+            a.total += f.total / k as f32;
+        }
+        a
+    }
 }
 
 /// A running game session.
@@ -1257,6 +1340,11 @@ pub struct Runtime {
     fading: Option<(f32, f32, f64, f32)>,
     /// The Rapier world, for scenes that use it.
     rapier: Option<crate::physics_rapier::RapierWorld>,
+    /// Breakpoints set in the editor, by script file (line numbers from 1).
+    pub breakpoints: HashMap<String, std::collections::BTreeSet<usize>>,
+    /// The breakpoint the game is stopped at (the editor pauses while it is set).
+    pub debug_hit: Option<DebugHit>,
+    pub prof: Profiler,
 }
 
 /// A video cutscene being played.
@@ -1328,6 +1416,9 @@ impl Runtime {
             fade: 0.0,
             fading: None,
             rapier: None,
+            breakpoints: HashMap::new(),
+            debug_hit: None,
+            prof: Profiler::default(),
         };
         let input = InputState::default();
         let with_scripts: Vec<u64> = scene.entities.iter().filter(|e| e.script.as_ref().map(|s| !s.path.is_empty()).unwrap_or(false)).map(|e| e.id).collect();
@@ -1489,7 +1580,7 @@ impl Runtime {
                             log(logs, LogLevel::Warn, format!("{}: {e}", sref.path));
                         }
                     }
-                    rt.instances.insert(id, Running { inst, name });
+                    rt.instances.insert(id, Running { inst, name, path: sref.path.clone() });
                 }
                 Err(e) => log(logs, LogLevel::Error, format!("{}: {e}", sref.path)),
             }
@@ -1522,6 +1613,17 @@ impl Runtime {
             self.instances.insert(id, running);
             return;
         }
+        // breakpoints of this script (none: no recording at all)
+        match self.breakpoints.get(&running.path).filter(|b| !b.is_empty()) {
+            Some(bps) => {
+                let hook = running.inst.debug.get_or_insert_with(Default::default);
+                if hook.breakpoints != *bps {
+                    hook.breakpoints = bps.clone();
+                }
+            }
+            None => running.inst.debug = None,
+        }
+        let started = std::time::Instant::now();
         let result = {
             let mut host = EngineHost {
                 fx: &mut self.fx,
@@ -1542,6 +1644,22 @@ impl Runtime {
             };
             running.inst.call_event(event, args, &mut host)
         };
+        let ms = started.elapsed().as_secs_f32() * 1000.0;
+        self.prof.cur.scripts += ms;
+        *self.prof.script_frame.entry(running.path.clone()).or_insert(0.0) += ms;
+        if let Some(hook) = running.inst.debug.as_mut().filter(|h| h.hit) {
+            if self.debug_hit.is_none() {
+                self.debug_hit = Some(DebugHit {
+                    entity: id,
+                    entity_name: scene.get(id).map(|e| e.name.clone()).unwrap_or_default(),
+                    script: running.path.clone(),
+                    event: event.to_string(),
+                    trace: std::mem::take(&mut hook.trace),
+                });
+            }
+            hook.hit = false;
+            hook.trace.clear();
+        }
         match result {
             Ok(_) => {
                 self.instances.insert(id, running);
@@ -1824,6 +1942,7 @@ impl Runtime {
     }
 
     pub fn update(&mut self, scene: &mut Scene, input: &InputState, dt: f32, logs: &mut Vec<LogLine>) {
+        let frame_start = std::time::Instant::now();
         let real_dt = dt.clamp(0.0, 0.1);
         self.real_time += real_dt as f64;
         self.queues.real_time = self.real_time;
@@ -1902,17 +2021,22 @@ impl Runtime {
         self.flush(scene, input, dt as f64, logs);
 
         // particles: the scene's emitters, the effects scripts played, every particle moving
+        let t = std::time::Instant::now();
         self.fx.run(scene, dt);
+        self.prof.cur.particles += t.elapsed().as_secs_f32() * 1000.0;
 
         // agents walking the baked area
+        let t = std::time::Instant::now();
         if scene.entities.iter().any(|e| e.agent.as_ref().map(|a| a.moving()).unwrap_or(false)) {
             let nav = self.queues.navmesh(scene);
             for id in crate::navmesh::step_agents(scene, &nav, dt) {
                 self.queues.messages.push((id, "arrived".into(), vec![]));
             }
         }
+        self.prof.cur.navigation += t.elapsed().as_secs_f32() * 1000.0;
 
         // skeletal animation of rigged models
+        let t = std::time::Instant::now();
         let mut moved = vec![];
         for e in &mut scene.entities {
             if let Some(m) = &mut e.mesh {
@@ -1923,17 +2047,20 @@ impl Runtime {
             }
         }
         apply_root_motion(scene, &moved, dt);
+        self.prof.cur.animation += t.elapsed().as_secs_f32() * 1000.0;
 
         // `on collide(other, normal)`: the normal points from `other` towards the entity
         // receiving the event (straight up when it is standing on `other`).
         // `on touch_start(other)` fires once when two entities begin to touch, and
         // `on touch_end(other)` once when they separate.
         let mut touching = HashSet::new();
+        let t = std::time::Instant::now();
         let contacts = if scene.physics_engine == crate::scene::PhysicsEngine::Rapier {
             self.rapier.get_or_insert_with(Default::default).step(scene, dt)
         } else {
             physics::step(scene, dt)
         };
+        self.prof.cur.physics += t.elapsed().as_secs_f32() * 1000.0;
         for c in contacts {
             let n = c.normal;
             let pair = (c.a.min(c.b), c.a.max(c.b));
@@ -1951,6 +2078,18 @@ impl Runtime {
         }
         self.contacts = touching;
         self.flush(scene, input, dt as f64, logs);
+        self.prof.end_frame(frame_start.elapsed().as_secs_f32() * 1000.0);
+    }
+
+    /// Lets the game go on after a breakpoint (whatever was recorded meanwhile is dropped).
+    pub fn debug_continue(&mut self) {
+        self.debug_hit = None;
+        for r in self.instances.values_mut() {
+            if let Some(h) = &mut r.inst.debug {
+                h.hit = false;
+                h.trace.clear();
+            }
+        }
     }
 }
 
@@ -2201,6 +2340,34 @@ mod tests {
         g.release("space");
         assert!(top > 1.2 && top < 3.0, "jumped {top} m");
         assert!(g.grounded("Player"));
+        g.finish();
+    }
+
+    #[test]
+    fn a_breakpoint_stops_the_game_with_a_recording_and_the_profiler_measures() {
+        let mut g = Game::new("debug");
+        g.frames(10);
+        assert!(g.rt.prof.frames.len() >= 10);
+        assert!(g.rt.prof.scripts.contains_key("scripts/Player.cryo"), "{:?}", g.rt.prof.scripts.keys().collect::<Vec<_>>());
+        // line 113 of Player.cryo: the first statement of `on update`
+        g.rt.breakpoints.insert("scripts/Player.cryo".into(), [113].into_iter().collect());
+        g.frame();
+        let hit = g.rt.debug_hit.clone().expect("stopped at the breakpoint");
+        assert_eq!(hit.script, "scripts/Player.cryo");
+        assert_eq!(hit.event, "update");
+        assert_eq!(hit.trace[0].line, 113);
+        assert!(hit.trace.len() > 5, "the rest of the event was recorded: {}", hit.trace.len());
+        assert!(hit.trace[0].locals.iter().any(|(k, _)| k == "dt"), "{:?}", hit.trace[0].locals);
+        assert!(hit.trace[0].fields.iter().any(|(k, _)| k == "hurt_timer"));
+        // the editor waits while it is set; going on clears it, and the breakpoint stops it again
+        g.rt.debug_continue();
+        assert!(g.rt.debug_hit.is_none());
+        g.frame();
+        assert!(g.rt.debug_hit.is_some());
+        g.rt.breakpoints.clear();
+        g.rt.debug_continue();
+        g.frames(3);
+        assert!(g.rt.debug_hit.is_none());
         g.finish();
     }
 

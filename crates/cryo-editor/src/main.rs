@@ -17,6 +17,7 @@ mod mesh_ops;
 mod pose;
 mod animator;
 mod anim_ui;
+mod debug_ui;
 mod meshmode;
 mod highlight;
 mod outpost;

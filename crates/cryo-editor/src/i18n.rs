@@ -50,6 +50,11 @@ pub fn set_lang(lang: Lang) {
     LANG.store(matches!(lang, Lang::Pt) as u8, Ordering::Relaxed);
 }
 
+/// The English or the Portuguese of a plain text.
+pub fn pick(en: &str, pt: &str) -> String {
+    if lang() == Lang::Pt { pt.to_string() } else { en.to_string() }
+}
+
 /// Picks the English or the Portuguese text (both are `format!`-style templates).
 #[macro_export]
 macro_rules! tr {

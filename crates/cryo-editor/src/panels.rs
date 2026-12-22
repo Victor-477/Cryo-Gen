@@ -1040,28 +1040,58 @@ impl State {
 
         let font = egui::FontId::monospace(13.5);
         let error_line = self.editor.error.as_ref().map(|e| e.line);
-        ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
+        let mut area = ScrollArea::both().auto_shrink([false, false]);
+        if let Some(line) = self.scroll_to_line.take() {
+            // keep the debugger's line a third of the way down
+            let row = ui.fonts_mut(|f| f.row_height(&font));
+            area = area.vertical_scroll_offset((line as f32 * row - ui.available_height() / 3.0).max(0.0));
+        }
+        area.show(ui, |ui| {
             ui.horizontal_top(|ui| {
-                // line numbers
+                // line numbers, breakpoints (click a number) and the debugger's line
                 let lines = self.editor.text.matches('\n').count() + 1;
+                let marks = self.breakpoints.get(&path).cloned().unwrap_or_default();
+                let here = self.debug_line(&path);
+                let mut toggle = None;
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.add_space(2.0);
                     let mut job = egui::text::LayoutJob::default();
                     for n in 1..=lines {
-                        let color = if Some(n) == error_line {
+                        let color = if Some(n) == here {
+                            Color32::from_rgb(250, 210, 100)
+                        } else if Some(n) == error_line {
                             Color32::from_rgb(240, 110, 110)
                         } else {
                             Color32::from_gray(110)
                         };
-                        job.append(
-                            &format!("{n:>4}\n"),
-                            0.0,
-                            egui::TextFormat::simple(font.clone(), color),
-                        );
+                        let mark = if Some(n) == here {
+                            ("▶", Color32::from_rgb(250, 210, 100))
+                        } else if marks.contains(&n) {
+                            ("●", Color32::from_rgb(235, 70, 70))
+                        } else {
+                            (" ", color)
+                        };
+                        job.append(mark.0, 0.0, egui::TextFormat::simple(font.clone(), mark.1));
+                        job.append(&format!("{n:>4}\n"), 0.0, egui::TextFormat::simple(font.clone(), color));
                     }
-                    ui.label(job);
+                    let resp = ui.add(egui::Label::new(job).sense(Sense::click())).on_hover_text(tr!(
+                        "Click a line number to stop the game there (breakpoint); the debugger opens when Play reaches it",
+                        "Clique no número de uma linha para o jogo parar ali (ponto de parada); o depurador abre quando o Play chega nela"
+                    ));
+                    if resp.clicked() {
+                        if let Some(pos) = resp.interact_pointer_pos() {
+                            let row = ui.fonts_mut(|f| f.row_height(&font)).max(1.0);
+                            let n = ((pos.y - resp.rect.top()) / row).floor() as usize + 1;
+                            if (1..=lines).contains(&n) {
+                                toggle = Some(n);
+                            }
+                        }
+                    }
                 });
+                if let Some(n) = toggle {
+                    self.toggle_breakpoint(&path, n);
+                }
 
                 let f = font.clone();
                 let mut layouter = move |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap: f32| {

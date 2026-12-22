@@ -77,7 +77,7 @@ footer { margin-top: 70px; color: var(--muted); font-size: .86rem; border-top: 1
 <div class="layout">
 <nav>
   <a class="brand" href="#top">❄ Cryo Engine</a>
-  <div class="version">Documentation · 0.23.0-beta</div>
+  <div class="version">Documentation · 0.24.0-beta</div>
   <h4>Start</h4>
   <a class="item" href="#top">Overview</a>
   <a class="item" href="#install">Download and install</a>
@@ -426,6 +426,20 @@ fade(<span class="n">1</span>, <span class="n">0.5</span>)   <span class="c">// 
   <li>A runaway loop or deep recursion is stopped automatically instead of freezing the editor.</li>
   <li>A script that fails is disabled on that entity; everything else keeps running.</li>
 </ul>
+
+<h2 id="debugger">Debugging scripts</h2>
+<p>Click a line number in the script editor to set a <b>breakpoint</b> (a red dot; click again to remove it). When Play reaches that line, the game stops and the <b>Debugger</b> window opens with the editor on that line.</p>
+<ul>
+  <li>Every statement from the breakpoint to the end of that event was recorded: <b>Step ▶</b> (<kbd>F10</kbd>) and <b>◀ Back</b> walk through them, with the <b>local variables</b> and the <b>script's fields</b> at each step; values that just changed are highlighted, and the yellow arrow follows in the editor.</li>
+  <li>The functions being run are listed (<code>update › aim › ...</code>) and the current state of the script.</li>
+  <li><b>▶ Continue</b> (<kbd>F5</kbd>) lets the game go on until a breakpoint is reached again; <b>Remove every breakpoint and continue</b> clears them.</li>
+</ul>
+<figure><img src="img/debugger.png" alt="The Debugger stopped at line 113 of the platformer's Player script">
+<figcaption>Stopped at line 113 of Player.cryo: the arrow in the editor, the step counter, the local variables and the script's fields.</figcaption></figure>
+<h2 id="profiler">Profiler</h2>
+<p><b>Window &gt; Profiler</b> (<kbd>F4</kbd>) shows, while the game runs, where each frame's time goes: scripts, physics, animation, navigation, particles and preparing the picture, as stacked bars of the last 300 frames against the 60 and 30 FPS lines (hover a bar for its numbers), the averages, the time the graphics card took, how many objects and triangles were drawn, and the ten slowest scripts in milliseconds per frame.</p>
+<figure><img src="img/profiler.png" alt="The Profiler over Ashen Keep">
+<figcaption>The Profiler while Ashen Keep runs (on a computer without a graphics card, hence the long drawing time).</figcaption></figure>
 
 <h2 id="events">Events</h2>
 <div class="table-wrap"><table>

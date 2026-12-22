@@ -20,7 +20,7 @@ pub mod lexer;
 pub mod parser;
 
 pub use ast::{Script, Type};
-pub use interp::{default_props, Host, Instance, NullHost, Value, BUILTINS};
+pub use interp::{default_props, DebugHook, Host, Instance, NullHost, Snapshot, Value, BUILTINS};
 pub use parser::parse;
 
 use std::fmt;
@@ -222,5 +222,30 @@ mod tests {
         assert_eq!(p.len(), 2);
         assert_eq!(p[0].2, Value::Num(6.0));
         assert_eq!(p[1].2, Value::Vec3([1.0; 3]));
+    }
+
+    #[test]
+    fn a_breakpoint_records_every_step_to_the_end_of_the_event() {
+        let src = "script T {\n var total = 0\n on update(dt) {\n let a = 2\n var b = a * 3\n b += 1\n total = b\n }\n}";
+        let script = std::rc::Rc::new(parse(src).unwrap());
+        let mut host = NullHost::new();
+        let mut inst = Instance::new(script, &mut host).unwrap();
+        let mut hook = DebugHook::default();
+        hook.breakpoints.insert(5); // `var b = a * 3`
+        inst.debug = Some(Box::new(hook));
+        inst.call_event("update", &[Value::Num(0.016)], &mut host).unwrap();
+        let d = inst.debug.as_ref().unwrap();
+        assert!(d.hit);
+        let lines: Vec<usize> = d.trace.iter().map(|s| s.line).collect();
+        assert_eq!(lines, vec![5, 6, 7], "from the breakpoint to the end of the event");
+        // at line 6, `b` already holds 6 and `a` is 2; the stack is the handler
+        let at6 = &d.trace[1];
+        assert!(at6.locals.contains(&("b".into(), "6".into())), "{:?}", at6.locals);
+        assert!(at6.locals.contains(&("a".into(), "2".into())));
+        assert_eq!(at6.stack, vec!["update".to_string()]);
+        assert!(d.trace[2].fields.contains(&("total".into(), "0".into())), "the field changes only after line 7");
+        // while a recording waits for the debugger, nothing more is recorded
+        inst.call_event("update", &[Value::Num(0.016)], &mut host).unwrap();
+        assert_eq!(inst.debug.as_ref().unwrap().trace.len(), 3);
     }
 }

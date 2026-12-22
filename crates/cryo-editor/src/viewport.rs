@@ -813,7 +813,9 @@ impl State {
         }
 
         // ---------- 3D drawing ----------
+        let t = std::time::Instant::now();
         let mut frame = RenderFrame::from_scene(&self.scene, &mut self.assets, view, proj, self.selected);
+        self.render_cpu_ms += t.elapsed().as_secs_f32() * 1000.0;
         self.apply_quality(&mut frame, rect.height() * ui.ctx().pixels_per_point());
         if let Some(play) = &self.play {
             frame.particles = play.rt.fx.sprites();
@@ -1083,7 +1085,13 @@ impl State {
             cam.near.max(0.01),
             cam.far.max(cam.near + 1.0),
         );
+        let t = std::time::Instant::now();
         let mut frame = RenderFrame::from_scene(&self.scene, &mut self.assets, view, proj, None);
+        self.render_cpu_ms += t.elapsed().as_secs_f32() * 1000.0;
+        self.draw_stats = (
+            frame.items.len(),
+            frame.items.iter().map(|i| match &i.mesh { crate::render::MeshRef::Model(m) => m.triangles, _ => 12 }).sum(),
+        );
         self.apply_quality(&mut frame, rect.height() * ui.ctx().pixels_per_point());
         if let Some(play) = &self.play {
             frame.particles = play.rt.fx.sprites();

@@ -4,15 +4,25 @@ Cryo Engine is a native 3D game engine with a visual editor, scripted in the Cry
 
 | System | File |
 |---|---|
-| Windows 10/11 (64-bit) | `CryoEngine-v0.23.0-beta-windows-x86_64.zip` |
-| macOS 11+ (Apple Silicon and Intel) | `CryoEngine-v0.23.0-beta-macos-universal.zip` |
-| Linux (x86_64) | `CryoEngine-v0.23.0-beta-linux-x86_64.zip` |
+| Windows 10/11 (64-bit) | `CryoEngine-v0.24.0-beta-windows-x86_64.zip` |
+| macOS 11+ (Apple Silicon and Intel) | `CryoEngine-v0.24.0-beta-macos-universal.zip` |
+| Linux (x86_64) | `CryoEngine-v0.24.0-beta-linux-x86_64.zip` |
 
 Unzip and run. On first launch the editor creates the example game in `~/CryoProjects/FrostpeakIsles` and starts a welcome tour.
 
 **macOS:** the app is not signed. Right-click **Cryo Engine.app** and choose **Open** the first time. If macOS still refuses, run `xattr -dr com.apple.quarantine "Cryo Engine.app"` in a terminal.
 
-## New in 0.23.0-beta
+## New in 0.24.0-beta
+
+- **Script debugger**: click a line number in the script editor to set a breakpoint. When Play reaches it the game stops and the Debugger opens on that line with every statement from there to the end of the event recorded: step forward and back (F10), see local variables, the script's fields (changes highlighted) and the functions being run, then Continue (F5).
+- **Profiler** (Window > Profiler, F4): stacked bars of the last 300 frames for scripts, physics, animation, navigation, particles and drawing, against the 60 and 30 FPS lines; averages, graphics-card time (measured with timer queries), objects and triangles drawn, and the ten slowest scripts.
+- Tests: a breakpoint recording each step with its variables, the game stopping at a breakpoint in the platformer and going on, the profiler's frames and per-script times.
+
+## From 0.23.0-beta
+
+Rapier physics (stable stacks, character controller, joints, CCD) and collision layers.
+
+## Details of 0.23.0-beta
 
 - **Rapier physics**: Scene settings > Physics chooses Classic (Cryo's own, kept for existing scenes and the example games) or Rapier, the open-source physics engine (new scenes use it). Same components and script calls; stacks of boxes stand still, bodies settle without trembling.
 - **Character controller** (Rapier): climbs steps up to 45 cm, walks slopes up to 46°, sticks to the ground going down, slides along walls; scripts keep setting `velocity` and reading `grounded`.

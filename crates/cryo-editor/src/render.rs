@@ -377,6 +377,11 @@ unsafe fn bind_skin(
 }
 
 pub struct Renderer {
+    /// Time the graphics card took for the last frame timed, in milliseconds.
+    pub gpu_ms: f32,
+    gpu_query: Option<glow::Query>,
+    gpu_pending: bool,
+    gpu_failed: bool,
     mesh_prog: glow::Program,
     depth_prog: glow::Program,
     line_prog: glow::Program,
@@ -987,6 +992,10 @@ impl Renderer {
             };
 
             Ok(Renderer {
+                gpu_ms: 0.0,
+                gpu_query: None,
+                gpu_pending: false,
+                gpu_failed: false,
                 mesh_prog,
                 depth_prog,
                 line_prog,
@@ -1139,7 +1148,35 @@ impl Renderer {
     }
 
     /// Draws the frame. `viewport` = [x, y, width, height] in pixels (already set up by egui).
+    /// Draws a frame, timing it on the graphics card (the result arrives a frame later).
     pub fn paint(&mut self, gl: &glow::Context, f: &RenderFrame, viewport: [i32; 4]) {
+        unsafe {
+            if let (Some(q), true) = (self.gpu_query, self.gpu_pending) {
+                if gl.get_query_parameter_u32(q, glow::QUERY_RESULT_AVAILABLE) != 0 {
+                    let ns = gl.get_query_parameter_u64(q, glow::QUERY_RESULT);
+                    self.gpu_ms = ns as f32 / 1.0e6;
+                    self.gpu_pending = false;
+                }
+            }
+            if self.gpu_query.is_none() && !self.gpu_failed {
+                match gl.create_query() {
+                    Ok(q) => self.gpu_query = Some(q),
+                    Err(_) => self.gpu_failed = true,
+                }
+            }
+            let timing = self.gpu_query.filter(|_| !self.gpu_pending);
+            if let Some(q) = timing {
+                gl.begin_query(glow::TIME_ELAPSED, q);
+            }
+            self.paint_frame(gl, f, viewport);
+            if timing.is_some() {
+                gl.end_query(glow::TIME_ELAPSED);
+                self.gpu_pending = true;
+            }
+        }
+    }
+
+    fn paint_frame(&mut self, gl: &glow::Context, f: &RenderFrame, viewport: [i32; 4]) {
         let view_proj = f.proj * f.view;
         unsafe {
             // uploads to the GPU whatever has not been uploaded yet
