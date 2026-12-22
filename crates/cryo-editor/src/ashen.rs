@@ -843,6 +843,20 @@ mod tests {
     }
 
     #[test]
+    fn navigation_bakes_over_the_keep_and_reaches_the_hall() {
+        let g = Game::start("nav");
+        let t = std::time::Instant::now();
+        let nav = crate::navmesh::NavMesh::bake(&g.scene, &g.scene.navigation);
+        let ms = t.elapsed().as_secs_f32() * 1000.0;
+        eprintln!("Ashen Keep navigation: {} spots, {}x{} columns, {ms:.0} ms", nav.count(), nav.w, nav.h);
+        assert!(nav.count() > 20_000, "{}", nav.count());
+        // from the knight's start to the bailey: a path exists over the ground
+        let hero = g.pos("Hero");
+        let path = nav.find_path(hero, Vec3::new(0.0, 0.0, 30.0)).expect("the bailey is reachable");
+        assert!(path.len() >= 2);
+    }
+
+    #[test]
     fn level_boots_and_the_knight_moves_and_rolls() {
         let mut g = Game::start("boot");
         assert_eq!(g.bar("Health"), Some(1.0));

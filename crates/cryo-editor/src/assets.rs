@@ -93,23 +93,71 @@ pub struct Assets {
 
 type PoseKey = u64;
 
-/// Clip lengths of every rigged model loaded (by project path), for state machines that wait
-/// for a part of a clip to play.
-static DURATIONS: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Vec<(String, f32)>>>> = std::sync::OnceLock::new();
+/// What is known about each clip of every rigged model loaded (by project path): its length,
+/// for state machines that wait for part of a clip, and where its root bone goes, for root motion.
+static CLIPS: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Vec<ClipInfo>>>> = std::sync::OnceLock::new();
 
-fn remember_durations(rel: &str, model: &ModelData) {
-    if let Some(sk) = &model.skeleton {
-        let list = sk.clips.iter().map(|c| (c.name.clone(), c.duration)).collect();
-        if let Ok(mut map) = DURATIONS.get_or_init(Default::default).lock() {
-            map.insert(rel.to_string(), list);
-        }
+/// Root positions are sampled this many times a second.
+const ROOT_RATE: f32 = 60.0;
+
+struct ClipInfo {
+    name: String,
+    duration: f32,
+    /// Model-space position of the root bone, sampled at `ROOT_RATE` (empty without a root).
+    root: Vec<Vec3>,
+}
+
+/// Remembers the clips of a model loaded from `rel` (done by `Assets::model`).
+pub fn register_clips(rel: &str, model: &ModelData) {
+    let Some(sk) = &model.skeleton else { return };
+    let root = sk.root_joint();
+    let list = sk
+        .clips
+        .iter()
+        .enumerate()
+        .map(|(ci, c)| {
+            let samples = match root {
+                Some(r) => {
+                    let n = (c.duration * ROOT_RATE).ceil().max(1.0) as usize;
+                    (0..=n).map(|i| sk.globals(&sk.locals(Some(ci), (i as f32 / ROOT_RATE).min(c.duration)))[r].w_axis.truncate()).collect()
+                }
+                None => vec![],
+            };
+            ClipInfo { name: c.name.clone(), duration: c.duration, root: samples }
+        })
+        .collect();
+    if let Ok(mut map) = CLIPS.get_or_init(Default::default).lock() {
+        map.insert(rel.to_string(), list);
     }
 }
 
 /// Length of a clip of a model loaded before (`None` if unknown).
 pub fn clip_duration(model: &str, clip: &str) -> Option<f32> {
-    let map = DURATIONS.get()?.lock().ok()?;
-    map.get(model)?.iter().find(|(n, _)| n == clip).map(|(_, d)| *d)
+    let map = CLIPS.get()?.lock().ok()?;
+    map.get(model)?.iter().find(|c| c.name == clip).map(|c| c.duration)
+}
+
+/// How far the root bone of a clip travels between two clock times (model space), counting
+/// every loop in between when it repeats. `None` if the clip or its root is unknown.
+pub fn root_motion_delta(model: &str, clip: &str, t0: f32, t1: f32, looping: bool) -> Option<Vec3> {
+    let map = CLIPS.get()?.lock().ok()?;
+    let c = map.get(model)?.iter().find(|c| c.name == clip)?;
+    if c.root.len() < 2 || c.duration <= 0.0 {
+        return None;
+    }
+    let at = |t: f32| -> Vec3 {
+        let f = (t.clamp(0.0, c.duration) * ROOT_RATE).min((c.root.len() - 1) as f32);
+        let i = f.floor() as usize;
+        let j = (i + 1).min(c.root.len() - 1);
+        c.root[i].lerp(c.root[j], f - i as f32)
+    };
+    if !looping {
+        return Some(at(t1) - at(t0));
+    }
+    let d = c.duration;
+    let (n0, n1) = ((t0 / d).floor(), (t1 / d).floor());
+    let lap = at(d) - at(0.0);
+    Some(lap * (n1 - n0) + at(t1 - n1 * d) - at(t0 - n0 * d))
 }
 
 impl Assets {
@@ -131,7 +179,7 @@ impl Assets {
         }
         let loaded = match load_model(&self.project_dir.join(rel)) {
             Ok(m) => {
-                remember_durations(rel, &m);
+                register_clips(rel, &m);
                 Some(Arc::new(m))
             }
             Err(e) => {

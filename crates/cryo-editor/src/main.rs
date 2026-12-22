@@ -24,6 +24,7 @@ mod panels;
 mod physics;
 mod fx;
 mod nav;
+mod navmesh;
 mod post;
 mod project;
 mod qte;

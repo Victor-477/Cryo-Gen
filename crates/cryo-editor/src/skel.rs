@@ -80,6 +80,13 @@ impl Skeleton {
         self.clips.iter().position(|c| c.name == name)
     }
 
+    /// The topmost joint of the first skin (the hips of a character): the bone root motion
+    /// is taken from.
+    pub fn root_joint(&self) -> Option<usize> {
+        let joints = &self.skins.first()?.joints;
+        joints.iter().copied().find(|j| self.parents.get(*j).copied().flatten().map(|p| !joints.contains(&p)).unwrap_or(true))
+    }
+
     /// Length of a clip in seconds (0 when there is no such clip).
     pub fn duration(&self, clip: Option<usize>) -> f32 {
         clip.and_then(|c| self.clips.get(c)).map(|c| c.duration).unwrap_or(0.0)

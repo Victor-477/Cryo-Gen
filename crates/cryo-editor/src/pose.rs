@@ -32,6 +32,11 @@ pub fn key(model_id: u64, m: &MeshRenderer, world: Option<&World>) -> u64 {
         m.anim.prev_blend.0.hash(&mut h);
         f(&mut h, m.anim.prev_blend.1);
     }
+    m.root_motion.hash(&mut h);
+    for (c, w) in &m.mix {
+        c.hash(&mut h);
+        f(&mut h, *w);
+    }
     for l in &m.layers {
         l.clip.hash(&mut h);
         l.mask.hash(&mut h);
@@ -69,13 +74,43 @@ fn sample(sk: &Skeleton, clip: &str, t: f32, looping: bool, blend: (&str, f32)) 
 }
 
 /// Local transform of every node for the entity's animation state.
+/// Several clips mixed by weight, all in step with the first (its clock is `t`).
+fn sample_mix(sk: &Skeleton, mix: &[(String, f32)], t: f32, looping: bool) -> Vec<Trs> {
+    let clips: Vec<(usize, f32)> = mix.iter().filter_map(|(c, w)| sk.clip_index(c).map(|i| (i, w.max(0.0)))).filter(|c| c.1 > 0.0).collect();
+    let Some(&(first, _)) = clips.first() else { return sk.rest.clone() };
+    let d0 = sk.duration(Some(first));
+    let phase = if d0 > 0.0 { sk.clip_time(Some(first), t, looping) / d0 } else { 0.0 };
+    // a running weighted average: each new clip pulls the pose by its share so far
+    let mut pose = sk.rest.clone();
+    let mut total = 0.0;
+    for (c, w) in clips {
+        let local = sk.locals(Some(c), phase * sk.duration(Some(c)));
+        total += w;
+        pose = Skeleton::blend(&pose, &local, w / total);
+    }
+    pose
+}
+
 pub fn locals(sk: &Skeleton, m: &MeshRenderer, world: Option<&World>) -> Vec<Trs> {
-    let mut pose = sample(sk, &m.animation, m.anim.time, m.anim_loop, (&m.blend_clip, m.blend));
+    let mut pose = if m.mix.is_empty() {
+        sample(sk, &m.animation, m.anim.time, m.anim_loop, (&m.blend_clip, m.blend))
+    } else {
+        sample_mix(sk, &m.mix, m.anim.time, m.anim_loop)
+    };
     let fade = m.anim.fade.clamp(0.0, 1.0);
     if fade > 0.0 {
         // cross-fade from the pose the model was in when the clip changed
         let prev = sample(sk, &m.anim.prev, m.anim.prev_time, true, (&m.anim.prev_blend.0, m.anim.prev_blend.1));
         pose = Skeleton::blend(&pose, &prev, fade);
+    }
+    if m.root_motion {
+        // the entity carries the travel on the ground: keep the root over the origin
+        if let Some(r) = sk.root_joint() {
+            let parent = sk.parents[r].map(|p| sk.globals(&pose)[p]).unwrap_or(Mat4::IDENTITY);
+            let rest = sk.globals(&sk.rest)[r].w_axis.truncate();
+            let now = parent.transform_point3(pose[r].0);
+            pose[r].0 = parent.inverse().transform_point3(Vec3::new(rest.x, now.y, rest.z));
+        }
     }
     for l in &m.layers {
         let w = l.weight.clamp(0.0, 1.0);
@@ -326,6 +361,61 @@ mod tests {
         let mut m = MeshRenderer::primitive(Shape::Cube);
         m.animation = clip.into();
         m
+    }
+
+    #[test]
+    fn root_motion_moves_the_entity_and_keeps_the_root_over_it() {
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("template/ashen/knight.gltf");
+        let model = crate::assets::load_model(&p).unwrap();
+        crate::assets::register_clips("test/knight_rm.gltf", &model);
+        let sk = model.skeleton.clone().unwrap();
+        let len = sk.duration(sk.clip_index("Die"));
+        let mut m = mesh("Die");
+        m.model = Some("test/knight_rm.gltf".into());
+        m.anim_loop = false;
+        m.root_motion = true;
+        let mut travel = Vec3::ZERO;
+        let mut t = 0.0;
+        while t < len + 0.5 {
+            travel += m.advance_animation(0.02);
+            t += 0.02;
+        }
+        // Die carries the hips 0.5 m forward (+Z in the clip); only ground travel is taken
+        assert!((travel.z - 0.5).abs() < 0.02 && travel.y == 0.0, "travel {travel}");
+        // and the pose keeps the hips over the origin while they still drop
+        let r = sk.root_joint().unwrap();
+        let g = sk.globals(&locals(&sk, &m, None));
+        let hips = g[r].w_axis.truncate();
+        assert!(hips.z.abs() < 1e-3 && hips.y < 0.5, "hips {hips}");
+
+        // a looping clip adds a full lap each time it wraps (Walk is in place: no travel)
+        let mut w = mesh("Walk");
+        w.model = Some("test/knight_rm.gltf".into());
+        w.root_motion = true;
+        let mut walk = Vec3::ZERO;
+        for _ in 0..200 {
+            walk += w.advance_animation(0.02);
+        }
+        assert!(walk.length() < 1e-3);
+    }
+
+    #[test]
+    fn a_2d_mix_weights_clips_by_distance() {
+        use crate::animator::{weights_2d, BlendPoint};
+        let pts: Vec<BlendPoint> = [("Idle", 0.0, 0.0), ("Walk", 0.0, 1.0), ("Run", 0.0, 2.0)].iter().map(|(c, x, y)| BlendPoint { clip: c.to_string(), x: *x, y: *y }).collect();
+        assert_eq!(weights_2d(&pts, [0.0, 1.0]), vec![0.0, 1.0, 0.0]);
+        let w = weights_2d(&pts, [0.0, 1.5]);
+        assert!((w.iter().sum::<f32>() - 1.0).abs() < 1e-5 && w[1] > w[0] && (w[1] - w[2]).abs() < 1e-5);
+        // one clip in a mix is that clip
+        let sk = knight();
+        let mut a = mesh("Walk");
+        a.anim.time = 0.4;
+        let mut b = mesh("Walk");
+        b.mix = vec![("Walk".into(), 1.0)];
+        b.anim.time = 0.4;
+        for (x, y) in locals(&sk, &a, None).iter().zip(locals(&sk, &b, None)) {
+            assert!(x.1.angle_between(y.1) < 1e-4);
+        }
     }
 
     #[test]

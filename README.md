@@ -49,13 +49,13 @@ If you get a graphics configuration error, run with `CRYO_MSAA=0`.
 | **Post-processing** | Bloom, ambient occlusion, screen-space reflections, filmic tone curve, vignette (per scene). |
 | **Physics** | Gravity, box, sphere and triangle-mesh colliders, triggers, contact events with normals, optional rotation (bodies that roll and tip over). |
 | **Scripting** | The Cryo language: typed, with maps, `match`, state machines, global events and live error checking. Script properties are editable in the Inspector. |
-| **Animation** | Timeline with keyframes, real-time clips started from scripts, cutscenes with camera cuts, and events fired at exact instants. Timers in scripts (`after`, `every`). Skeletal animation from rigged glTF models: cross-fades, mixing two clips (walk/run), layers masked to part of the skeleton, an Animator state machine with a graph editor, and inverse kinematics (feet on the ground, head looking at a target, hands reaching). Timeline curves with Bézier handles, copy/paste of keys and the motion path in the Scene. |
+| **Animation** | Timeline with keyframes, real-time clips started from scripts, cutscenes with camera cuts, and events fired at exact instants. Timers in scripts (`after`, `every`). Skeletal animation from rigged glTF models: cross-fades, mixing two clips (walk/run), layers masked to part of the skeleton, an Animator state machine with a graph editor and 2D mixes, root motion, and inverse kinematics (feet on the ground, head looking at a target, hands reaching). Timeline curves with Bézier handles, copy/paste of keys and the motion path in the Scene. |
 | **Quick time events** | `qte.press("e", 1.5)` shows the prompt and answers with `on qte_success` / `on qte_fail`; also mash, hold and sequences, from scripts or from the Timeline. |
 | **First person** | One menu item creates a first-person player: mouse look, walk, run, jump. |
 | **Modelling** | Edit Mesh mode: select vertices, edges or faces, move, extrude, inset, subdivide, merge, fill, loop cut, bevel, edge loops and rings, live mirror, booleans (union, subtract, intersect), several materials per mesh and texture projection (box, planar, cylinder, sphere); saved as `.obj` + `.mtl`. |
 | **Audio** | Sound effects, positional sounds and looping music (`.wav`, `.ogg`, `.mp3`). |
 | **Effects** | Particles: sparks, smoke, dust, fire, embers, magic, explosions. |
-| **Gameplay** | Path finding around obstacles, saving values between sessions. |
+| **Gameplay** | Navigation baked from the level (slopes, steps, several floors) with Nav Agents that walk, chase and steer around each other; saving values between sessions. |
 | **Camera tools** | Fly, orbit, pan, zoom, trackpad gestures, orthographic axis views, framing, bookmarks. |
 | **Export** | One menu item produces a standalone game, for your system or for another one. |
 | **Tutorials** | Twelve guided tours inside the editor (Help > Tutorials, or F1). |
@@ -173,7 +173,7 @@ docs/              documentation site (GitHub Pages)
 
 The example games ship free fonts (Cinzel Decorative, Alegreya Sans, Orbitron, Rajdhani: SIL Open Font License 1.1, from Google Fonts) and sounds by Kenney (UI Audio, RPG Audio, Music Jingles: CC0 1.0). They live in `crates/cryo-editor/template/free/` with their licences, and every example project gets them with a `CREDITS.txt`. The item, skill and talent icons are drawn by `tools/make_rpg_icons.py`.
 
-## Known limits (0.21.0-beta)
+## Known limits (0.22.0-beta)
 
 - Skeletal animation: up to 64 joints on the graphics card (more fall back to the CPU); no morph targets. IK is two-bone (legs and arms) plus the head; no full-body solver, and bones are found by name unless chosen in the Inspector.
 - Modelling: `.obj` models. Booleans work on closed solids and may leave thin slivers on faces that touch exactly; UVs are projections (no seam unwrapping or UV editor yet).

@@ -4,15 +4,27 @@ Cryo Engine is a native 3D game engine with a visual editor, scripted in the Cry
 
 | System | File |
 |---|---|
-| Windows 10/11 (64-bit) | `CryoEngine-v0.21.0-beta-windows-x86_64.zip` |
-| macOS 11+ (Apple Silicon and Intel) | `CryoEngine-v0.21.0-beta-macos-universal.zip` |
-| Linux (x86_64) | `CryoEngine-v0.21.0-beta-linux-x86_64.zip` |
+| Windows 10/11 (64-bit) | `CryoEngine-v0.22.0-beta-windows-x86_64.zip` |
+| macOS 11+ (Apple Silicon and Intel) | `CryoEngine-v0.22.0-beta-macos-universal.zip` |
+| Linux (x86_64) | `CryoEngine-v0.22.0-beta-linux-x86_64.zip` |
 
 Unzip and run. On first launch the editor creates the example game in `~/CryoProjects/FrostpeakIsles` and starts a welcome tour.
 
 **macOS:** the app is not signed. Right-click **Cryo Engine.app** and choose **Open** the first time. If macOS still refuses, run `xattr -dr com.apple.quarantine "Cryo Engine.app"` in a terminal.
 
-## New in 0.21.0-beta
+## New in 0.22.0-beta
+
+- **Navigation**: Scene settings > Navigation bakes where characters can walk from every static collider (boxes, spheres, mesh colliders, terrains), following slopes, steps and floors above floors, keeping the agent's radius from walls and leaving out specks too small to stand on; **Bake and show** draws it in the Scene. Ashen Keep bakes in under a second (425 000 spots).
+- **Nav Agent** component: walks to a goal over the baked area, finds a new path when a chased target moves, steers around other agents (two agents cross a narrow gap head-on without touching), slows down at the goal and turns to face its way. Scripts: `move_to(point)`, `chase(entity)`, `stop_moving()`, `moving`, `nav_blocked`, `on arrived()`; `scene.path(a, b)` uses the baked area (Ashen Keep's enemies now path with it).
+- **Root motion**: a clip that carries the character (lunge, roll, death fall) moves the entity, or its first parent with Physics (as velocity, so it still collides), and the model stays over it.
+- **2D mixes** in the Animator: clips placed on a plane of two parameters (walking in 8 directions, aiming), weighted by distance and playing in step, with a small map of the points in the state's panel.
+- Tests: baking (floor, walls, crates, raised platforms), paths through a gap, unreachable steps, two agents crossing, root motion of the knight's Die clip, looping clips without travel, 2D weights, a 2D state driven by parameters, Ashen Keep's bake.
+
+## From 0.21.0-beta
+
+Modelling (edge mode, loop cut, bevel, mirror, booleans, materials, UV) and animation (mixing, layers, Animator, IK, Timeline curves).
+
+## Details of 0.21.0-beta
 
 **Modelling (Edit Mesh)**
 - **Edge mode** (key 2, beside Vertex 1 and Face 3): pick edges, select a whole **edge loop** or **ring**.

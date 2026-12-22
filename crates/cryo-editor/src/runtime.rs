@@ -106,6 +106,8 @@ enum AnimCmd {
 /// What scripts ask the engine to do, applied between events, plus the state they share.
 #[derive(Default)]
 struct Queues {
+    /// The walkable area for agents and `scene.path`, baked the first time it is needed.
+    nav: Option<std::sync::Arc<crate::navmesh::NavMesh>>,
     destroy: Vec<u64>,
     /// Entities placed from prefabs this frame: their scripts start at the end of the frame.
     spawned: Vec<u64>,
@@ -330,6 +332,13 @@ impl EngineHost<'_> {
     }
 }
 
+impl Queues {
+    /// The baked walkable area of the scene (baked now if it was not yet).
+    fn navmesh(&mut self, scene: &Scene) -> std::sync::Arc<crate::navmesh::NavMesh> {
+        self.nav.get_or_insert_with(|| std::sync::Arc::new(crate::navmesh::NavMesh::bake(scene, &scene.navigation))).clone()
+    }
+}
+
 impl Host for EngineHost<'_> {
     fn global(&mut self, name: &str) -> Option<Value> {
         match name {
@@ -349,6 +358,8 @@ impl Host for EngineHost<'_> {
                     "animation" => Value::text(e.mesh.as_ref().map(|m| m.animation.as_str()).unwrap_or("")),
                     "animation_time" => Value::Num(e.mesh.as_ref().map(|m| m.anim.time as f64).unwrap_or(0.0)),
                     "anim_state" => Value::text(&e.mesh.as_ref().map(crate::animator::state_name).unwrap_or_default()),
+                    "moving" => Value::Bool(e.agent.as_ref().map(|a| a.moving()).unwrap_or(false)),
+                    "nav_blocked" => Value::Bool(e.agent.as_ref().map(|a| a.state.blocked).unwrap_or(false)),
                     "parent" => e.parent.map(Value::Entity).unwrap_or(Value::Nil),
                     "position" => to_v(e.position),
                     "rotation" => to_v(e.rotation),
@@ -737,6 +748,28 @@ impl Host for EngineHost<'_> {
                         let Some(m) = &mut self.entity(id)?.mesh else { return Err("`ik_reach` needs a rigged model".into()) };
                         m.anim.hands[i] = point;
                     }
+                    // navigation: walk to a point or keep following an entity over the baked
+                    // walkable area; `on arrived()` when it gets there
+                    ("move_to" | "chase", [target]) => {
+                        let (point, follow) = match target {
+                            Value::Entity(o) => (self.scene.world_matrix(*o).w_axis.truncate(), Some(*o)),
+                            v => (from_v(v, name)?, None),
+                        };
+                        if name == "chase" && follow.is_none() {
+                            return Err("`chase` expects an entity".into());
+                        }
+                        self.queues.navmesh(self.scene);
+                        let e = self.entity(id)?;
+                        let a = e.agent.get_or_insert_with(Default::default);
+                        a.state.goal = Some(point);
+                        a.state.chase = if name == "chase" { follow } else { None };
+                        a.state.path.clear();
+                    }
+                    ("stop_moving", []) => {
+                        if let Some(a) = &mut self.entity(id)?.agent {
+                            a.state = Default::default();
+                        }
+                    }
                     ("foot_ik", [Value::Bool(on)]) => {
                         let Some(m) = &mut self.entity(id)?.mesh else { return Err("`foot_ik` needs a rigged model".into()) };
                         m.ik.feet = *on;
@@ -928,7 +961,16 @@ impl Host for EngineHost<'_> {
                         _ => return Err("`scene.path` expects (from, to) or (from, to, radius)".into()),
                     };
                     let me = self.me;
-                    Ok(match crate::nav::find_path(self.scene, from_v(a, "path")?, from_v(b, "path")?, radius, &[me]) {
+                    let (from, to) = (from_v(a, "path")?, from_v(b, "path")?);
+                    // the baked walkable area when the scene has one, else a grid around the two points
+                    let nav = self.queues.navmesh(self.scene);
+                    if nav.count() > 0 && rest.is_empty() {
+                        return Ok(match nav.find_path(from, to) {
+                            Some(points) => Value::list(points.into_iter().map(to_v).collect()),
+                            None => Value::Nil,
+                        });
+                    }
+                    Ok(match crate::nav::find_path(self.scene, from, to, radius, &[me]) {
                         Some(points) => Value::list(points.into_iter().map(to_v).collect()),
                         None => Value::Nil,
                     })
@@ -1249,6 +1291,14 @@ impl Runtime {
         logs: &mut Vec<LogLine>,
     ) -> Runtime {
         crate::physics::fill_missing_colliders(scene, project_dir);
+        // bake the walkable area now when the level uses it, not in the middle of the game
+        let wants_nav = scene.entities.iter().any(|e| e.agent.is_some())
+            || scene.entities.iter().filter_map(|e| e.script.as_ref()).any(|s| {
+                std::fs::read_to_string(project_dir.join(&s.path))
+                    .map(|t| t.contains("scene.path(") || t.contains(".move_to(") || t.contains(".chase("))
+                    .unwrap_or(false)
+            });
+        let nav = wants_nav.then(|| std::sync::Arc::new(crate::navmesh::NavMesh::bake(scene, &scene.navigation)));
         let rpg_def = crate::rpg::Rpg::load(project_dir);
         let (rpg_def, rpg) = if rpg_def.enabled {
             let st = carried.unwrap_or_else(|| crate::rpg::RpgState::new(&rpg_def));
@@ -1261,7 +1311,7 @@ impl Runtime {
             time: 0.0,
             hud: String::new(),
             audio: Audio::new(project_dir.to_path_buf()),
-            queues: Queues { time_scale: 1.0, options, rpg_def, rpg, ..Default::default() },
+            queues: Queues { time_scale: 1.0, options, rpg_def, rpg, nav, ..Default::default() },
             playing: vec![],
             active_camera: None,
             qte: None,
@@ -1851,12 +1901,25 @@ impl Runtime {
         // particles: the scene's emitters, the effects scripts played, every particle moving
         self.fx.run(scene, dt);
 
-        // skeletal animation of rigged models
-        for e in &mut scene.entities {
-            if let Some(m) = &mut e.mesh {
-                m.advance_animation(dt);
+        // agents walking the baked area
+        if scene.entities.iter().any(|e| e.agent.as_ref().map(|a| a.moving()).unwrap_or(false)) {
+            let nav = self.queues.navmesh(scene);
+            for id in crate::navmesh::step_agents(scene, &nav, dt) {
+                self.queues.messages.push((id, "arrived".into(), vec![]));
             }
         }
+
+        // skeletal animation of rigged models
+        let mut moved = vec![];
+        for e in &mut scene.entities {
+            if let Some(m) = &mut e.mesh {
+                let d = m.advance_animation(dt);
+                if d != Vec3::ZERO {
+                    moved.push((e.id, d));
+                }
+            }
+        }
+        apply_root_motion(scene, &moved, dt);
 
         // `on collide(other, normal)`: the normal points from `other` towards the entity
         // receiving the event (straight up when it is standing on `other`).
@@ -1880,6 +1943,33 @@ impl Runtime {
         }
         self.contacts = touching;
         self.flush(scene, input, dt as f64, logs);
+    }
+}
+
+/// Moves characters by the root motion of their clips: the model's travel (model space) turned
+/// into world space and given to the first entity up the tree with a physics body (as
+/// velocity when it is dynamic, so it still collides), or to the model itself.
+pub fn apply_root_motion(scene: &mut Scene, moved: &[(u64, Vec3)], dt: f32) {
+    for &(id, d) in moved {
+        let world = scene.world_matrix(id).transform_vector3(d);
+        let mut target = id;
+        let mut cur = Some(id);
+        while let Some(c) = cur {
+            if scene.get(c).map(|e| e.physics.is_some()).unwrap_or(false) {
+                target = c;
+                break;
+            }
+            cur = scene.get(c).and_then(|e| e.parent);
+        }
+        let parent = scene.parent_matrix(target);
+        let Some(e) = scene.get_mut(target) else { continue };
+        match &mut e.physics {
+            Some(p) if p.kind == crate::scene::BodyKind::Dynamic && dt > 0.0 => {
+                p.velocity.x = world.x / dt;
+                p.velocity.z = world.z / dt;
+            }
+            _ => e.position += parent.inverse().transform_vector3(world),
+        }
     }
 }
 
@@ -1917,6 +2007,26 @@ mod tests {
         assert!((scene.get(cube).unwrap().position.x - 10.0).abs() < 1e-3);
         assert!(scene.find_by_name("Ground").is_none());
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn root_motion_moves_the_body_that_carries_the_model() {
+        let mut scene = Scene::default_scene();
+        let cube = scene.find_by_name("Cube").unwrap();
+        let child = scene.add_empty("Model");
+        scene.get_mut(child).unwrap().parent = Some(cube);
+        scene.get_mut(cube).unwrap().rotation = Vec3::new(0.0, 90.0, 0.0);
+        // no physics anywhere: the model itself moves, turned by its parent's rotation
+        scene.get_mut(cube).unwrap().physics = None;
+        let before = scene.world_matrix(child).w_axis.truncate();
+        apply_root_motion(&mut scene, &[(child, Vec3::new(0.0, 0.0, 1.0))], 0.1);
+        let d = scene.world_matrix(child).w_axis.truncate() - before;
+        assert!((d - Vec3::new(1.0, 0.0, 0.0)).length() < 1e-4, "{d}");
+        // a dynamic body gets the travel as velocity instead
+        scene.get_mut(cube).unwrap().physics = Some(crate::scene::Physics::new(crate::scene::BodyKind::Dynamic, crate::scene::ColliderShape::Box));
+        apply_root_motion(&mut scene, &[(child, Vec3::new(0.0, 0.0, 1.0))], 0.1);
+        let v = scene.get(cube).unwrap().physics.as_ref().unwrap().velocity;
+        assert!((v.x - 10.0).abs() < 1e-3 && v.z.abs() < 1e-3, "{v}");
     }
 
     #[test]

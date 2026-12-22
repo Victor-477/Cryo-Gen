@@ -449,6 +449,31 @@ fn sphere_box(sp: Vec3, r: f32, bx: &Body, half: Vec3) -> Option<(Vec3, f32)> {
 
 /// The first solid collider a ray meets: (entity, distance, surface normal).
 /// Triggers and the `ignore` entity are skipped; so is a box the ray starts inside.
+/// A solid, unmoving collider in world space (what navigation is baked from).
+pub enum StaticShape {
+    Box { center: Vec3, rot: Quat, half: Vec3 },
+    Sphere { center: Vec3, r: f32 },
+    Tris(Vec<[Vec3; 3]>),
+    Height { field: Arc<Heightfield>, world: Mat4, inv: Mat4 },
+}
+
+/// Every static, solid (not trigger) collider of the scene, with its entity.
+pub fn static_shapes(scene: &Scene) -> Vec<(u64, StaticShape)> {
+    gather(scene)
+        .into_iter()
+        .filter(|b| !b.dynamic && !b.trigger)
+        .map(|b| {
+            let shape = match b.col {
+                Col::Box { half } => StaticShape::Box { center: b.pos, rot: b.rot, half },
+                Col::Sphere { r } => StaticShape::Sphere { center: b.pos, r },
+                Col::Mesh { tris } => StaticShape::Tris(tris),
+                Col::Height { field, world, inv } => StaticShape::Height { field, world, inv },
+            };
+            (b.id, shape)
+        })
+        .collect()
+}
+
 pub fn raycast(scene: &Scene, origin: Vec3, dir: Vec3, max: f32, ignore: Option<u64>) -> Option<(u64, f32, Vec3)> {
     RayWorld::new(scene).cast(origin, dir, max, ignore.as_slice())
 }

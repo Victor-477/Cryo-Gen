@@ -96,6 +96,14 @@ pub struct MeshRenderer {
     /// Inverse kinematics: feet on the ground, head looking at a target, hands reaching.
     #[serde(default, skip_serializing_if = "IkSettings::is_off")]
     pub ik: IkSettings,
+    /// The clip moves the character: the root bone's travel on the ground is taken out of the
+    /// pose and applied to the entity (or to the first parent with a physics body).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub root_motion: bool,
+    /// Several clips mixed by weight, playing in step (a 2D blend of the Animator); when not
+    /// empty it replaces `animation` + `blend_clip` in the pose.
+    #[serde(skip)]
+    pub mix: Vec<(String, f32)>,
     #[serde(skip)]
     pub anim: AnimState,
 }
@@ -263,7 +271,8 @@ impl MeshRenderer {
     }
 
     /// Advances the animation clock (and the state machine, the layers and their fades).
-    pub fn advance_animation(&mut self, dt: f32) {
+    /// Returns how far root motion moved the model this step, in model space (zero without it).
+    pub fn advance_animation(&mut self, dt: f32) -> Vec3 {
         if self.animator.is_some() {
             crate::animator::step(self, dt);
         }
@@ -275,18 +284,42 @@ impl MeshRenderer {
             }
         }
         self.layers.retain(|l| !(l.target == Some(0.0) && l.weight <= 0.0));
-        if self.animation.is_empty() && self.anim.fade <= 0.0 {
-            return;
+        if self.animation.is_empty() && self.anim.fade <= 0.0 && self.mix.is_empty() {
+            return Vec3::ZERO;
         }
+        let t0 = self.anim.time;
         self.anim.time += dt * self.anim_speed;
         self.anim.prev_time += dt * self.anim_speed;
         let len = if self.anim.fade_len > 0.0 { self.anim.fade_len } else { 0.25 };
         self.anim.fade = (self.anim.fade - dt / len).max(0.0);
+        if !self.root_motion {
+            return Vec3::ZERO;
+        }
+        let Some(model) = self.model.as_deref() else { return Vec3::ZERO };
+        // the clips playing now move the model by their weights, each in step with the first
+        // (the clip being faded out does not move it)
+        let t1 = self.anim.time;
+        let mut clips: Vec<(&str, f32)> = if self.mix.is_empty() {
+            let b = if self.blend_clip.is_empty() { 0.0 } else { self.blend.clamp(0.0, 1.0) };
+            vec![(self.animation.as_str(), 1.0 - b), (self.blend_clip.as_str(), b)]
+        } else {
+            self.mix.iter().map(|(c, w)| (c.as_str(), *w)).collect()
+        };
+        clips.retain(|c| c.1 > 0.0 && !c.0.is_empty());
+        let total: f32 = clips.iter().map(|c| c.1).sum();
+        let first = clips.first().and_then(|c| crate::assets::clip_duration(model, c.0)).unwrap_or(0.0);
+        let mut d = Vec3::ZERO;
+        for (clip, w) in clips {
+            let len = crate::assets::clip_duration(model, clip).unwrap_or(0.0);
+            let k = if first > 0.0 && len > 0.0 { len / first } else { 1.0 };
+            d += crate::assets::root_motion_delta(model, clip, t0 * k, t1 * k, self.anim_loop).unwrap_or(Vec3::ZERO) * (w / total.max(1e-6));
+        }
+        Vec3::new(d.x, 0.0, d.z)
     }
 
     /// Whether the pose changes over time or depends on more than one clip.
     pub fn is_animated(&self) -> bool {
-        !self.animation.is_empty() || !self.layers.is_empty() || self.animator.is_some() || self.anim.fade > 0.0
+        !self.animation.is_empty() || !self.mix.is_empty() || !self.layers.is_empty() || self.animator.is_some() || self.anim.fade > 0.0
     }
 
     pub fn primitive(shape: Shape) -> Self {
@@ -307,6 +340,8 @@ impl MeshRenderer {
             layers: vec![],
             animator: None,
             ik: IkSettings::default(),
+            root_motion: false,
+            mix: vec![],
             anim: AnimState::default(),
         }
     }
@@ -469,6 +504,9 @@ pub struct Entity {
     /// Particles it keeps emitting (Inspector > Particles).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emitter: Option<crate::fx::Emitter>,
+    /// Walks the baked navigation area by itself (scripts: `move_to`, `chase`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<crate::navmesh::NavAgent>,
 }
 
 fn yes() -> bool {
@@ -538,6 +576,9 @@ pub struct Scene {
     /// Animation clips and cutscenes (see `anim.rs`).
     #[serde(default)]
     pub animations: Vec<crate::anim::Clip>,
+    /// How the walkable area for agents is baked.
+    #[serde(default)]
+    pub navigation: crate::navmesh::NavSettings,
 }
 
 fn default_gravity() -> f32 {
@@ -560,6 +601,7 @@ impl Scene {
             indirect: 0.0,
             gravity: default_gravity(),
             animations: vec![],
+            navigation: Default::default(),
         }
     }
 
@@ -625,6 +667,7 @@ impl Scene {
             physics: None,
             script: None,
             emitter: None,
+            agent: None,
         });
         id
     }

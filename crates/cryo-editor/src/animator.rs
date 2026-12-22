@@ -49,6 +49,35 @@ pub struct State {
     /// Where the box is drawn in the graph.
     #[serde(default)]
     pub pos: [f32; 2],
+    /// A 2D mix: clips placed on a plane (X = `blend_param`, Y = `param_y`), weighted by how
+    /// close the two parameters are to each (walking in 8 directions, aiming up and down).
+    /// When not empty it replaces `clip` and `blend_clip`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blend2d: Vec<BlendPoint>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub param_y: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BlendPoint {
+    pub clip: String,
+    pub x: f32,
+    pub y: f32,
+}
+
+/// Weights of the points of a 2D mix for the position `p`: inverse squared distance, so a
+/// point reached exactly gets all of it; the weights add up to 1.
+pub fn weights_2d(points: &[BlendPoint], p: [f32; 2]) -> Vec<f32> {
+    if points.is_empty() {
+        return vec![];
+    }
+    let d2: Vec<f32> = points.iter().map(|q| (q.x - p[0]).powi(2) + (q.y - p[1]).powi(2)).collect();
+    if let Some(i) = d2.iter().position(|d| *d < 1e-8) {
+        return (0..points.len()).map(|j| if j == i { 1.0 } else { 0.0 }).collect();
+    }
+    let inv: Vec<f32> = d2.iter().map(|d| 1.0 / d).collect();
+    let total: f32 = inv.iter().sum();
+    inv.iter().map(|w| w / total).collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +160,8 @@ impl State {
             blend_param: String::new(),
             blend_min: 0.0,
             blend_max: 1.0,
+            blend2d: vec![],
+            param_y: String::new(),
             pos,
         }
     }
@@ -246,7 +277,9 @@ fn passes(a: &Animator, st: &MachineState, c: &Cond) -> bool {
 
 fn enter(m: &mut MeshRenderer, a: &Animator, i: usize, fade: f32) {
     let Some(s) = a.states.get(i) else { return };
-    m.play_animation_over(&s.clip, fade);
+    // a 2D mix keeps time with its first clip
+    let clip = s.blend2d.first().map(|p| p.clip.as_str()).unwrap_or(&s.clip);
+    m.play_animation_over(clip, fade);
     m.anim_speed = s.speed;
     m.anim_loop = s.looping;
     m.anim.machine.state = i;
@@ -271,7 +304,7 @@ pub fn step(m: &mut MeshRenderer, dt: f32) {
     }
     let cur = m.anim.machine.state.min(a.states.len() - 1);
     // how much of the current clip has played (seconds when its length is not known)
-    let length = m.model.as_deref().and_then(|model| crate::assets::clip_duration(model, &a.states[cur].clip)).unwrap_or(1.0);
+    let length = m.model.as_deref().and_then(|model| crate::assets::clip_duration(model, a.states[cur].blend2d.first().map(|p| p.clip.as_str()).unwrap_or(&a.states[cur].clip))).unwrap_or(1.0);
     let played = if length > 0.0 { m.anim.time / length } else { 1.0 };
     let candidates = a.transitions.iter().filter(|t| t.from.is_none() && t.to != cur).chain(a.transitions.iter().filter(|t| t.from == Some(cur)));
     let mut taken = None;
@@ -294,10 +327,17 @@ pub fn step(m: &mut MeshRenderer, dt: f32) {
         enter(m, &a, t.to, t.duration);
     }
     let s = &a.states[m.anim.machine.state.min(a.states.len() - 1)];
-    if s.blend_clip.is_empty() {
+    if !s.blend2d.is_empty() {
+        let p = [m.anim.machine.value(&a, &s.blend_param), m.anim.machine.value(&a, &s.param_y)];
+        m.mix = s.blend2d.iter().zip(weights_2d(&s.blend2d, p)).map(|(q, w)| (q.clip.clone(), w)).collect();
+        m.blend_clip.clear();
+        m.blend = 0.0;
+    } else if s.blend_clip.is_empty() {
+        m.mix.clear();
         m.blend_clip.clear();
         m.blend = 0.0;
     } else {
+        m.mix.clear();
         m.blend_clip.clone_from(&s.blend_clip);
         let v = m.anim.machine.value(&a, &s.blend_param);
         let span = (s.blend_max - s.blend_min).abs().max(1e-4);
@@ -387,6 +427,31 @@ mod tests {
         m.advance_animation(0.016);
         assert_eq!(state_name(&m), "Die", "a hit does not wake the dead");
         assert!(set_param(&mut m, "nope", 1.0).is_err());
+    }
+
+    #[test]
+    fn a_2d_state_mixes_its_clips_by_two_parameters() {
+        let mut a = Animator::from_clips(&knight_clips());
+        a.params.push(Param { name: "move_x".into(), kind: ParamKind::Float, value: 0.0 });
+        a.params.push(Param { name: "move_y".into(), kind: ParamKind::Float, value: 0.0 });
+        let mut s = State::new("Strafe", "", [0.0, 0.0]);
+        s.blend_param = "move_x".into();
+        s.param_y = "move_y".into();
+        for (c, x, y) in [("Idle", 0.0, 0.0), ("Walk", 0.0, 1.0), ("Run", 0.0, 2.0)] {
+            s.blend2d.push(BlendPoint { clip: c.into(), x, y });
+        }
+        a.states.push(s);
+        a.entry = a.states.len() - 1;
+        let mut m = MeshRenderer::primitive(Shape::Cube);
+        m.animator = Some(a);
+        m.advance_animation(0.016);
+        assert_eq!(m.animation, "Idle", "keeps time with its first clip");
+        assert_eq!(m.mix[0], ("Idle".to_string(), 1.0));
+        set_param(&mut m, "move_y", 2.0).unwrap();
+        m.advance_animation(0.016);
+        assert_eq!(m.mix.iter().find(|c| c.0 == "Run").unwrap().1, 1.0);
+        let text = serde_json::to_string(m.animator.as_ref().unwrap()).unwrap();
+        assert!(text.contains("blend2d"));
     }
 
     #[test]

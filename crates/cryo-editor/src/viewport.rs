@@ -868,6 +868,28 @@ impl State {
         if !self.playing() {
             self.motion_path(&painter, vp, rect);
         }
+        // the baked walkable area (Scene settings > Navigation)
+        if let (true, Some(nav)) = (self.show_nav, &self.nav_preview) {
+            // the spots near the camera, every one of them (far ones would only be noise)
+            let eye = self.cam.pos;
+            let dot = (nav.cell * 0.35).max(0.05);
+            for p in nav.points().filter(|p| p.distance_squared(eye) < 45.0 * 45.0).take(60_000) {
+                if let Some(c) = project(vp, rect, p + Vec3::Y * 0.03) {
+                    // nearer spots are drawn bigger
+                    let far = project(vp, rect, p + Vec3::Y * 0.03 + Vec3::X * dot).map(|q| (q - c).length()).unwrap_or(1.0);
+                    painter.circle_filled(c, far.clamp(0.8, 4.0), Color32::from_rgba_unmultiplied(60, 220, 120, 150));
+                }
+            }
+            // and where agents are heading
+            for e in &self.scene.entities {
+                if let Some(a) = &e.agent {
+                    let pts: Vec<Pos2> = a.state.path.iter().filter_map(|p| project(vp, rect, *p + Vec3::Y * 0.1)).collect();
+                    if pts.len() > 1 {
+                        painter.add(egui::Shape::line(pts, Stroke::new(2.0, Color32::from_rgb(250, 200, 80))));
+                    }
+                }
+            }
+        }
         for e in &self.scene.entities {
             let icon = if e.light.is_some() {
                 "☀"

@@ -77,7 +77,7 @@ footer { margin-top: 70px; color: var(--muted); font-size: .86rem; border-top: 1
 <div class="layout">
 <nav>
   <a class="brand" href="#top">❄ Cryo Engine</a>
-  <div class="version">Documentation · 0.21.0-beta</div>
+  <div class="version">Documentation · 0.22.0-beta</div>
   <h4>Start</h4>
   <a class="item" href="#top">Overview</a>
   <a class="item" href="#install">Download and install</a>
@@ -466,6 +466,7 @@ fade(<span class="n">1</span>, <span class="n">0.5</span>)   <span class="c">// 
 <tr><td><code>parent</code></td><td>entity</td><td>Read-only; <code>nil</code> at the top level.</td></tr>
 <tr><td><code>animation</code>, <code>animation_time</code></td><td>text, num</td><td>Read-only: the skeletal clip playing on a rigged model.</td></tr>
 <tr><td><code>anim_state</code></td><td>text</td><td>Read-only: the state of the model's Animator.</td></tr>
+<tr><td><code>moving</code>, <code>nav_blocked</code></td><td>bool</td><td>Read-only: a Nav Agent is walking to a goal / could not find a way there.</td></tr>
 <tr><td><code>position</code>, <code>rotation</code>, <code>scale</code></td><td>vec3</td><td>Local values; rotation in degrees.</td></tr>
 <tr><td><code>forward</code>, <code>right</code>, <code>up</code></td><td>vec3</td><td>Read-only directions. Forward is local -Z.</td></tr>
 <tr><td><code>visible</code></td><td>bool</td><td>Hidden entities (and their children) are not drawn and do not collide.</td></tr>
@@ -487,6 +488,7 @@ fade(<span class="n">1</span>, <span class="n">0.5</span>)   <span class="c">// 
 <tr><td><code>layer("Clip", weight)</code>, <code>layer("Clip", weight, "Bone")</code></td><td>Play a clip over the main one, optionally only on a bone and below; weight 0 fades it out.</td></tr>
 <tr><td><code>set_param("name", value)</code>, <code>trigger("name")</code>, <code>param("name")</code></td><td>Parameters of the model's Animator (numbers or true/false; a trigger lasts until a transition uses it).</td></tr>
 <tr><td><code>ik_look(target)</code>, <code>ik_reach("left"|"right", target)</code>, <code>foot_ik(on)</code></td><td>Inverse kinematics: head towards an entity or point, a hand to a point (<code>nil</code> stops), feet on the ground.</td></tr>
+<tr><td><code>move_to(point)</code>, <code>chase(entity)</code>, <code>stop_moving()</code></td><td>Walk over the baked walkable area (adds a Nav Agent if it has none); <code>on arrived()</code> when it gets there. <code>chase</code> keeps following.</td></tr>
 <tr><td><code>destroy()</code>, <code>exists()</code></td><td>Remove at the end of the frame / check it is still there.</td></tr>
 <tr><td><code>add_physics("dynamic"|"static", "box"|"sphere")</code></td><td>Give a spawned entity a body.</td></tr>
 </table></div>
@@ -600,6 +602,9 @@ fade(<span class="n">1</span>, <span class="n">0.5</span>)   <span class="c">// 
 <pre><code>self.blend_with(<span class="s">"Run"</span>, clamp(speed / <span class="n">6</span>, <span class="n">0</span>, <span class="n">1</span>))
 self.layer(<span class="s">"Attack1"</span>, <span class="n">1</span>, <span class="s">"Chest"</span>)   <span class="c">// fades in over 0.2 s</span>
 self.layer(<span class="s">"Attack1"</span>, <span class="n">0</span>)            <span class="c">// fades out and is removed</span></code></pre>
+<h3 id="rootmotion">Root motion and 2D mixes</h3>
+<p><b>Root motion</b> (Mesh component): when a clip carries the character forward (a lunge, a roll, a death fall), the travel of its hips on the ground moves the entity, or its first parent with Physics, instead of the model drifting away from its collider. A dynamic body gets it as velocity, so walls still stop it.</p>
+<p>An Animator state can hold a <b>2D mix</b>: clips placed on a plane of two parameters (for example <code>move_x</code> and <code>move_y</code> for walking in 8 directions). The closer the parameters are to a clip's point, the more that clip shows; all of them play in step. The state's panel draws the points and where the parameters are now.</p>
 <h3 id="animator">Animator (state machine)</h3>
 <p>Instead of choosing clips in code, an <b>Animator</b> chooses them from <b>parameters</b> (numbers, yes/no and triggers) that scripts set. In the Mesh component, <b>+ Create from the clips</b> builds a ready graph (Idle, Move mixing Walk and Run by <code>speed</code>, Attack and Hit by triggers, Die by <code>dead</code>) and opens it.</p>
 <figure><img src="img/animator.png" alt="The Animator window of the Ashen Keep knight, with the Move state playing">
@@ -710,6 +715,19 @@ talents.rank(<span class="s">"keen_edge"</span>)   talents.open()
 <span class="k">on</span> skill(id) { <span class="k">if</span> id == <span class="s">"whirlwind"</span> { goto whirl } }
 <span class="k">on</span> item_used(id) { <span class="k">if</span> id == <span class="s">"potion"</span> { health += <span class="n">45</span> } }</code></pre>
 <p>Other events: <code>item_added(id, count)</code>, <code>equipped(slot, id)</code>, <code>unequipped(slot, id)</code>, <code>talent_learned(id, rank)</code>, <code>skill_learned(id)</code>. Ashen Keep uses all of it: experience and loot from each enemy, gear from the armoury, the Bone Brute and the Warden, and 11 talents in three columns (Blade, Bulwark, Ember) that teach Whirlwind, Shield Bash, War Cry, Ember Burst and Second Wind.</p>
+
+<h2 id="navigation">Navigation and agents</h2>
+<p>Characters can find their way around a level by themselves. With nothing selected, <b>Scene settings &gt; Navigation</b> sets the size of the characters (radius, height), the steepest slope and the highest step, then <b>Bake and show</b> draws in green where they can walk. It is baked from every static collider (boxes, spheres, mesh colliders, terrains), follows slopes, steps and floors above floors, keeps away from walls by the radius and leaves out specks too small to stand on. Games bake it when the level starts if any script walks.</p>
+<ul>
+  <li><b>+ Add component &gt; Nav Agent</b>: speed, radius, how close it stops, whether it steers around other agents and turns to face its way. A dynamic body is moved by its velocity (it still collides); an entity without a body glides over the floor.</li>
+  <li><code>self.move_to(point)</code> walks there; <code>self.chase(player)</code> keeps following, finding a new path when the player moves; <code>on arrived()</code> fires at the goal.</li>
+  <li><code>scene.path(from, to)</code> returns the corner points of the way, using the baked area.</li>
+</ul>
+<pre><code><span class="k">state</span> hunt {
+    <span class="k">on</span> enter() { self.chase(scene.find(<span class="s">"Hero"</span>)) }
+    <span class="k">on</span> update(dt) { <span class="k">if</span> self.distance_to(hero) &lt; <span class="n">2</span> { <span class="k">goto</span> strike } }
+    <span class="k">on</span> exit() { self.stop_moving() }
+}</code></pre>
 
 <h2 id="physics">Physics</h2>
 <ul>

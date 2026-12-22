@@ -153,6 +153,9 @@ pub struct State {
     pub show_mesh_panel: bool,
     /// The Animator graph window, when open.
     pub anim_graph: Option<crate::anim_ui::GraphUi>,
+    /// The walkable area baked in the editor (Scene settings > Navigation), and whether it is drawn.
+    pub nav_preview: Option<std::sync::Arc<crate::navmesh::NavMesh>>,
+    pub show_nav: bool,
     pub preview_fx: bool,
     /// Pictures of the HUD and the RPG icons, by file.
     icon_tex: HashMap<String, Option<egui::TextureHandle>>,
@@ -2735,6 +2738,8 @@ impl App {
             editor_fx: crate::fx::Particles::default(),
             show_mesh_panel: true,
             anim_graph: None,
+            nav_preview: None,
+            show_nav: false,
             preview_fx: true,
             logs: vec![],
             undo: vec![],
@@ -2822,6 +2827,19 @@ impl App {
         // CRYO_DEMO=menus opens the Game menus window (for screenshots)
         match std::env::var("CRYO_DEMO").as_deref() {
             Ok("menus") => st.show_menus_editor = true,
+            // CRYO_DEMO=nav: the scene's walkable area baked and drawn (screenshots)
+            Ok("nav") => {
+                let mut copy = st.scene.clone();
+                crate::physics::fill_missing_colliders(&mut copy, &st.project_dir);
+                let nav = crate::navmesh::NavMesh::bake(&copy, &copy.navigation);
+                eprintln!("nav demo: {} spots", nav.count());
+                st.nav_preview = Some(std::sync::Arc::new(nav));
+                st.show_nav = true;
+                st.selected = None;
+                st.cam.pos = glam::Vec3::new(14.0, 26.0, 70.0);
+                st.cam.yaw = 0.25;
+                st.cam.pitch = -0.6;
+            }
             // CRYO_DEMO=curves: a clip moving the selection along a curved path, in the Curves view
             Ok("curves") => {
                 if let Some(id) = st.selected {

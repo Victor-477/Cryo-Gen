@@ -1,7 +1,7 @@
 //! Editor UI for skeletal animation: the Inspector rows (mix, layers, Animator, IK) and the
 //! Animator graph window.
 
-use crate::animator::{Animator, Cond, Op, Param, ParamKind, State as AState, Transition};
+use crate::animator::{Animator, BlendPoint, Cond, Op, Param, ParamKind, State as AState, Transition};
 use crate::app::{State, ACCENT};
 use crate::scene::{AnimLayer, MeshRenderer};
 use eframe::egui::{self, Align2, Color32, DragValue, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
@@ -69,6 +69,11 @@ pub fn rig_rows(ui: &mut egui::Ui, m: &mut MeshRenderer, clips: &[String], bones
             }
         });
     }
+
+    ui.checkbox(&mut m.root_motion, tr!("Root motion", "Root motion (o clipe move o personagem)")).on_hover_text(tr!(
+        "The clip moves the character: how far the hips travel on the ground moves the entity (or its first parent with Physics) instead of the model drifting away from it",
+        "O clipe move o personagem: o quanto o quadril anda no chão move a entidade (ou o primeiro pai com Física), em vez de o modelo se afastar dela"
+    ));
 
     // ---- layers
     ui.horizontal(|ui| {
@@ -475,6 +480,7 @@ fn side_panel(ui: &mut egui::Ui, a: &mut Animator, g: &mut GraphUi, clips: &[Str
     }
     let names: Vec<String> = a.params.iter().map(|p| p.name.clone()).collect();
     let floats: Vec<String> = a.params.iter().filter(|p| p.kind == ParamKind::Float).map(|p| p.name.clone()).collect();
+    let defaults: Vec<(String, f32)> = a.params.iter().map(|p| (p.name.clone(), p.value)).collect();
     ui.separator();
 
     match g.selected {
@@ -501,6 +507,7 @@ fn side_panel(ui: &mut egui::Ui, a: &mut Animator, g: &mut GraphUi, clips: &[Str
                         ui.add(DragValue::new(&mut s.blend_max).speed(0.05));
                     })
                 }
+                blend_2d_ui(ui, s, clips, &floats, live, &defaults);
             }
             ui.horizontal_wrapped(|ui| {
                 if si != a.entry && ui.button(tr!("Make entry", "Tornar entrada")).clicked() {
@@ -593,4 +600,64 @@ fn side_panel(ui: &mut egui::Ui, a: &mut Animator, g: &mut GraphUi, clips: &[Str
             )).weak());
         }
     }
+}
+
+/// The 2D mix of a state: its points, the two parameters and a small map of where the
+/// parameters are now.
+fn blend_2d_ui(ui: &mut egui::Ui, s: &mut AState, clips: &[String], floats: &[String], live: &crate::animator::MachineState, defaults: &[(String, f32)]) {
+    ui.separator();
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(tr!("2D mix", "Mistura 2D")).strong()).on_hover_text(tr!(
+            "Clips placed on a plane of two parameters (e.g. move_x and move_y for walking in 8 directions). The closer the parameters are to a clip, the more it shows.",
+            "Clipes colocados num plano de dois parâmetros (ex.: move_x e move_y para andar em 8 direções). Quanto mais perto os parâmetros estão de um clipe, mais ele aparece."
+        ));
+        if ui.small_button(tr!("+ Point", "+ Ponto")).clicked() {
+            let n = s.blend2d.len() as f32;
+            let clip = if s.blend2d.is_empty() { s.clip.clone() } else { clips.first().cloned().unwrap_or_default() };
+            s.blend2d.push(BlendPoint { clip, x: (n * 1.3).sin().round(), y: (n * 1.3).cos().round() });
+        }
+    });
+    if s.blend2d.is_empty() {
+        return;
+    }
+    row(ui, "X", |ui| combo_text(ui, "b2_x", &mut s.blend_param, floats, &tr!("(choose)", "(escolha)")));
+    row(ui, "Y", |ui| combo_text(ui, "b2_y", &mut s.param_y, floats, &tr!("(choose)", "(escolha)")));
+    let mut remove = None;
+    for (i, p) in s.blend2d.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            combo_text(ui, ("b2_clip", i), &mut p.clip, clips, &tr!("(choose)", "(escolha)"));
+            ui.add(DragValue::new(&mut p.x).speed(0.05).prefix("x "));
+            ui.add(DragValue::new(&mut p.y).speed(0.05).prefix("y "));
+            if ui.small_button("🗑").clicked() {
+                remove = Some(i);
+            }
+        });
+    }
+    if let Some(i) = remove {
+        s.blend2d.remove(i);
+    }
+    // the map
+    let value = |name: &str| live.params.get(name).copied().or_else(|| defaults.iter().find(|d| d.0 == name).map(|d| d.1)).unwrap_or(0.0);
+    let now = [value(&s.blend_param), value(&s.param_y)];
+    let (mut lo, mut hi) = (egui::vec2(now[0], now[1]), egui::vec2(now[0], now[1]));
+    for p in &s.blend2d {
+        lo = lo.min(egui::vec2(p.x, p.y));
+        hi = hi.max(egui::vec2(p.x, p.y));
+    }
+    let span = (hi - lo).max(egui::vec2(1.0, 1.0));
+    let (lo, span) = (lo - span * 0.15, span * 1.3);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().min(240.0), 150.0), Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 4.0, Color32::from_rgb(28, 29, 35));
+    let at = |x: f32, y: f32| Pos2::new(rect.left() + (x - lo.x) / span.x * rect.width(), rect.bottom() - (y - lo.y) / span.y * rect.height());
+    let o = at(0.0, 0.0);
+    painter.line_segment([Pos2::new(rect.left(), o.y), Pos2::new(rect.right(), o.y)], Stroke::new(1.0, Color32::from_gray(50)));
+    painter.line_segment([Pos2::new(o.x, rect.top()), Pos2::new(o.x, rect.bottom())], Stroke::new(1.0, Color32::from_gray(50)));
+    let weights = crate::animator::weights_2d(&s.blend2d, now);
+    for (p, w) in s.blend2d.iter().zip(&weights) {
+        let c = at(p.x, p.y);
+        painter.circle_filled(c, 3.0 + 6.0 * w, Color32::from_rgb(110, 170, 250));
+        painter.text(c + Vec2::new(0.0, -9.0), Align2::CENTER_BOTTOM, &p.clip, FontId::proportional(10.0), Color32::from_gray(200));
+    }
+    painter.circle_stroke(at(now[0], now[1]), 5.0, Stroke::new(2.0, ACCENT));
 }

@@ -434,6 +434,20 @@ impl State {
                 }
             }
 
+            if let Some(a) = &mut e.agent {
+                let remove = component(ui, "agent", tr!("🧭 Nav Agent", "🧭 Agente de navegação"), |ui| {
+                    row(ui, tr!("Speed", "Velocidade"), |ui| ui.add(DragValue::new(&mut a.speed).speed(0.05).range(0.0..=50.0).suffix(" m/s")));
+                    row(ui, tr!("Radius", "Raio"), |ui| ui.add(DragValue::new(&mut a.radius).speed(0.01).range(0.05..=5.0).suffix(" m")));
+                    row(ui, tr!("Stops at", "Para a"), |ui| ui.add(DragValue::new(&mut a.stop_distance).speed(0.01).range(0.05..=10.0).suffix(" m")));
+                    ui.checkbox(&mut a.avoid, tr!("Steer around other agents", "Desviar de outros agentes"));
+                    ui.checkbox(&mut a.turn, tr!("Face where it walks", "Virar para onde anda"));
+                    ui.label(RichText::new(tr!("Scripts: self.move_to(point), self.chase(entity), self.stop_moving(), self.moving, on arrived()", "Scripts: self.move_to(ponto), self.chase(entidade), self.stop_moving(), self.moving, on arrived()")).weak().small());
+                });
+                if remove {
+                    e.agent = None;
+                }
+            }
+
             if let Some(em) = &mut e.emitter {
                 let mut save_as = false;
                 let remove = component(ui, "particles", tr!("✨ Particles", "✨ Partículas"), |ui| {
@@ -687,6 +701,10 @@ impl State {
                         e.emitter = crate::fx::effect("campfire");
                         ui.close();
                     }
+                    if e.agent.is_none() && ui.button(tr!("🧭 Nav Agent", "🧭 Agente de navegação")).clicked() {
+                        e.agent = Some(Default::default());
+                        ui.close();
+                    }
                 });
             });
 
@@ -771,6 +789,37 @@ impl State {
             ))
         });
         row(ui, tr!("Gravity", "Gravidade"), |ui| ui.add(DragValue::new(&mut self.scene.gravity).speed(0.05).suffix(" m/s²")));
+
+        ui.add_space(8.0);
+        egui::CollapsingHeader::new(tr!("🧭 Navigation", "🧭 Navegação")).id_salt("nav_settings").default_open(self.show_nav).show(ui, |ui| {
+            ui.label(RichText::new(tr!(
+                "Where Nav Agents can walk, baked from the static colliders. Scripts: self.move_to(point), self.chase(entity), scene.path(a, b).",
+                "Onde os Nav Agents podem andar, calculado dos colisores estáticos. Scripts: self.move_to(ponto), self.chase(entidade), scene.path(a, b)."
+            )).weak().small());
+            let n = &mut self.scene.navigation;
+            let before = n.clone();
+            row(ui, tr!("Agent radius", "Raio do agente"), |ui| ui.add(DragValue::new(&mut n.agent_radius).speed(0.01).range(0.0..=3.0).suffix(" m")));
+            row(ui, tr!("Agent height", "Altura do agente"), |ui| ui.add(DragValue::new(&mut n.agent_height).speed(0.02).range(0.2..=10.0).suffix(" m")));
+            row(ui, tr!("Steepest slope", "Rampa máxima"), |ui| ui.add(DragValue::new(&mut n.max_slope).speed(0.5).range(0.0..=89.0).suffix("°")));
+            row(ui, tr!("Highest step", "Degrau máximo"), |ui| ui.add(DragValue::new(&mut n.step).speed(0.01).range(0.0..=3.0).suffix(" m")));
+            row(ui, tr!("Detail", "Detalhe"), |ui| ui.add(DragValue::new(&mut n.cell).speed(0.01).range(0.1..=2.0).suffix(" m")))
+                .on_hover_text(tr!("Size of a column of the grid: smaller follows walls more closely but bakes slower.", "Tamanho de uma coluna da grade: menor segue as paredes de perto, mas calcula mais devagar."));
+            let changed = *n != before;
+            ui.horizontal(|ui| {
+                if ui.button(tr!("Bake and show", "Calcular e mostrar")).clicked() || (changed && self.show_nav) {
+                    let t = std::time::Instant::now();
+                    let mut copy = self.scene.clone();
+                    crate::physics::fill_missing_colliders(&mut copy, &self.project_dir);
+                    let nav = crate::navmesh::NavMesh::bake(&copy, &copy.navigation);
+                    self.info(tr!("Navigation baked: {} walkable spots in {:.0} ms", "Navegação calculada: {} pontos de chão em {:.0} ms", nav.count(), t.elapsed().as_secs_f32() * 1000.0));
+                    self.nav_preview = Some(std::sync::Arc::new(nav));
+                    self.show_nav = true;
+                }
+                if self.nav_preview.is_some() {
+                    ui.checkbox(&mut self.show_nav, tr!("Show", "Mostrar"));
+                }
+            });
+        });
     }
 
     // ------------------------------------------------------------------
