@@ -62,11 +62,13 @@ pub struct RapierWorld {
     joints: HashMap<u64, JointLink>,
     /// Trimeshes of terrains and mesh colliders, by the address of their data.
     meshes: HashMap<usize, rp::SharedShape>,
+    /// Whether the broad-phase BVH reflects all currently synced colliders.
+    bvh_ready: bool,
 }
 
 impl Default for RapierWorld {
     fn default() -> Self {
-        RapierWorld { w: rp::PhysicsWorld::default(), links: HashMap::new(), joints: HashMap::new(), meshes: HashMap::new() }
+        RapierWorld { w: rp::PhysicsWorld::default(), links: HashMap::new(), joints: HashMap::new(), meshes: HashMap::new(), bvh_ready: false }
     }
 }
 
@@ -80,9 +82,10 @@ fn groups(p: &crate::scene::Physics) -> rp::InteractionGroups {
 
 impl RapierWorld {
     /// Brings the Rapier world in line with the scene: new, changed and removed bodies, poses
-    /// and velocities set by scripts.
-    fn sync_in(&mut self, scene: &Scene) {
+    /// and velocities set by scripts. Returns `true` if any collider was created, removed or moved.
+    fn sync_in(&mut self, scene: &Scene) -> bool {
         self.w.gravity = RVec::new(0.0, scene.gravity, 0.0);
+        let mut dirty = false;
         let mut alive = std::collections::HashSet::new();
         for e in &scene.entities {
             let Some(p) = &e.physics else { continue };
@@ -104,7 +107,18 @@ impl RapierWorld {
             let dynamic = p.kind == BodyKind::Dynamic;
             let mesh_ptr = p.mesh.as_ref().map(|m| std::sync::Arc::as_ptr(m) as usize).or(p.terrain.as_ref().map(|t| std::sync::Arc::as_ptr(t) as usize));
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            (format!("{:?}{:?}", p.kind, p.collider), p.is_trigger, p.character, p.can_rotate, p.ccd, p.layer, p.mask, mesh_ptr).hash(&mut h);
+            (
+                std::mem::discriminant(&p.kind),
+                std::mem::discriminant(&p.collider),
+                p.is_trigger,
+                p.character,
+                p.can_rotate,
+                p.ccd,
+                p.layer,
+                p.mask,
+                mesh_ptr,
+            )
+                .hash(&mut h);
             // rounded: the scale read back from a turning body wobbles in the last digits
             for x in [half.x, half.y, half.z, scale.x, scale.y, scale.z, p.friction, p.bounciness] {
                 ((x * 1000.0).round() as i64).hash(&mut h);
@@ -112,14 +126,21 @@ impl RapierWorld {
             let sig = h.finish();
             if self.links.get(&e.id).map(|l| l.sig != sig).unwrap_or(false) {
                 self.remove(e.id);
+                dirty = true;
             }
             if !self.links.contains_key(&e.id) {
                 let link = self.create(e.id, p, pos, rot, scale, half, offset, sig, mesh_ptr);
                 self.links.insert(e.id, link);
+                dirty = true;
             }
             let l = self.links.get_mut(&e.id).unwrap();
+            // Update offset before applying any teleport/kinematic pose so rotated off-center colliders stay exact.
+            l.offset = offset;
             // (what the scene stores goes through degrees and back: ignore that rounding)
             let moved = l.pos.distance_squared(pos) > 1e-6 || l.rot.angle_between(rot) > 2e-3;
+            if moved {
+                dirty = true;
+            }
             let Some(b) = self.w.bodies.get_mut(l.body) else { continue };
             if l.character {
                 // moved by the controller in `step`; a script teleport still applies
@@ -152,13 +173,23 @@ impl RapierWorld {
             }
             l.pos = pos;
             l.rot = rot;
-            l.offset = offset;
         }
         let gone: Vec<u64> = self.links.keys().copied().filter(|id| !alive.contains(id)).collect();
         for id in gone {
             self.remove(id);
+            dirty = true;
         }
         self.sync_joints(scene);
+        dirty
+    }
+
+    /// Ensures the broad-phase BVH is up-to-date before running spatial queries (including on frame 0).
+    fn sync_for_query(&mut self, scene: &Scene) {
+        let dirty = self.sync_in(scene);
+        if dirty || !self.bvh_ready {
+            self.w.detect_collisions(&(), &());
+            self.bvh_ready = true;
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -182,7 +213,15 @@ impl RapierWorld {
         let shape = match p.collider {
             ColliderShape::Sphere => rp::SharedShape::ball(half.max_element()),
             ColliderShape::Mesh if !dynamic && (p.mesh.is_some() || p.terrain.is_some()) => {
-                let key = mesh_ptr.unwrap_or(0) ^ (scale.x.to_bits() as usize) << 1 ^ (scale.z.to_bits() as usize) << 7;
+                let mut kh = std::collections::hash_map::DefaultHasher::new();
+                (
+                    mesh_ptr.unwrap_or(0),
+                    scale.x.to_bits(),
+                    scale.y.to_bits(),
+                    scale.z.to_bits(),
+                )
+                    .hash(&mut kh);
+                let key = kh.finish() as usize;
                 if let Some(s) = self.meshes.get(&key) {
                     s.clone()
                 } else {
@@ -239,7 +278,17 @@ impl RapierWorld {
             }
             alive.insert(e.id);
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            format!("{j:?}").hash(&mut h);
+            (
+                std::mem::discriminant(&j.kind),
+                j.other,
+                j.anchor.map(f32::to_bits),
+                j.axis.map(f32::to_bits),
+                j.limits.map(f32::to_bits),
+                j.length.to_bits(),
+                j.stiffness.to_bits(),
+                j.damping.to_bits(),
+            )
+                .hash(&mut h);
             let sig = h.finish();
             let same = self.joints.get(&e.id).map(|jl| jl.sig == sig && jl.bodies.0 == a && (b.is_none() || Some(jl.bodies.1) == b)).unwrap_or(false);
             if same {
@@ -368,6 +417,7 @@ impl RapierWorld {
         }
 
         self.w.step();
+        self.bvh_ready = true;
 
         // write the simulation back into the scene
         let updates: Vec<(u64, Vec3, Quat, Vec3, Vec3, bool, bool)> = self
@@ -398,6 +448,7 @@ impl RapierWorld {
         }
 
         // contacts: touching pairs (normal from b towards a) and triggers
+        let solid_end = contacts.len();
         let entity = |c: rp::ColliderHandle| self.w.colliders.get(c).map(|c| c.user_data as u64);
         for pair in self.w.narrow_phase.contact_pairs() {
             if !pair.has_any_active_contact() {
@@ -408,6 +459,22 @@ impl RapierWorld {
             let n = gv(m.data.normal);
             contacts.push(Contact { a: e2, b: e1, normal: n });
         }
+        let non_sensor_end = contacts.len();
+        // standing on something solid (never on trigger sensors)
+        for c in &contacts[solid_end..non_sensor_end] {
+            for (me, other, n) in [(c.a, c.b, c.normal), (c.b, c.a, -c.normal)] {
+                if n.y > 0.6 {
+                    let other_trigger = scene.get(other).and_then(|e| e.physics.as_ref()).map(|p| p.is_trigger).unwrap_or(false);
+                    if !other_trigger {
+                        if let Some(p) = scene.get_mut(me).and_then(|e| e.physics.as_mut()) {
+                            if p.kind == BodyKind::Dynamic && !p.is_trigger {
+                                p.grounded = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         for (c1, col1, c2, col2, touching) in self.w.intersection_pairs() {
             if !touching {
                 continue;
@@ -417,20 +484,154 @@ impl RapierWorld {
             let n = (gv(col1.position().translation) - gv(col2.position().translation)).normalize_or(Vec3::Y);
             contacts.push(Contact { a: e1, b: e2, normal: n });
         }
-        // standing on something
-        for c in &contacts {
-            for (me, n) in [(c.a, c.normal), (c.b, -c.normal)] {
-                if n.y > 0.6 {
-                    if let Some(p) = scene.get_mut(me).and_then(|e| e.physics.as_mut()) {
-                        if p.kind == BodyKind::Dynamic && !p.is_trigger {
-                            p.grounded = true;
-                        }
-                    }
+        let mut seen = std::collections::HashSet::with_capacity(contacts.len());
+        contacts.retain(|c| seen.insert((c.a.min(c.b), c.a.max(c.b))));
+        contacts
+    }
+
+    /// BVH-accelerated raycast against all non-sensor Rapier colliders matching `mask`.
+    pub fn raycast(
+        &mut self,
+        scene: &Scene,
+        origin: Vec3,
+        dir: Vec3,
+        max: f32,
+        ignore: Option<u64>,
+        mask: u32,
+    ) -> Option<(u64, f32, Vec3)> {
+        let d = dir.normalize_or_zero();
+        if d == Vec3::ZERO {
+            return None;
+        }
+        self.sync_for_query(scene);
+        let ray = rp::Ray::new(rv(origin), rv(d));
+        let mut filter = rp::QueryFilter::default()
+            .exclude_sensors()
+            .groups(rp::InteractionGroups::new(
+                rp::Group::ALL,
+                rp::Group::from_bits_retain(mask),
+                rp::InteractionTestMode::And,
+            ));
+        if let Some(id) = ignore {
+            if let Some(l) = self.links.get(&id) {
+                filter = filter.exclude_rigid_body(l.body);
+            }
+        }
+        let qp = self.w.query_pipeline_with_filter(filter);
+        let (handle, hit) = qp.cast_ray_and_get_normal(&ray, max, true)?;
+        let id = self.w.colliders.get(handle)?.user_data as u64;
+        Some((id, hit.time_of_impact, gv(hit.normal)))
+    }
+
+    /// BVH-accelerated multi-hit raycast (sorted nearest first) against Rapier colliders matching `mask`.
+    pub fn raycast_all(
+        &mut self,
+        scene: &Scene,
+        origin: Vec3,
+        dir: Vec3,
+        max: f32,
+        ignore: Option<u64>,
+        mask: u32,
+    ) -> Vec<(u64, f32, Vec3)> {
+        let d = dir.normalize_or_zero();
+        if d == Vec3::ZERO {
+            return vec![];
+        }
+        self.sync_for_query(scene);
+        let ray = rp::Ray::new(rv(origin), rv(d));
+        let mut filter = rp::QueryFilter::default()
+            .exclude_sensors()
+            .groups(rp::InteractionGroups::new(
+                rp::Group::ALL,
+                rp::Group::from_bits_retain(mask),
+                rp::InteractionTestMode::And,
+            ));
+        if let Some(id) = ignore {
+            if let Some(l) = self.links.get(&id) {
+                filter = filter.exclude_rigid_body(l.body);
+            }
+        }
+        let qp = self.w.query_pipeline_with_filter(filter);
+        let mut hits = vec![];
+        for (handle, _, hit) in qp.intersect_ray(ray, max, true) {
+            if let Some(c) = self.w.colliders.get(handle) {
+                hits.push((c.user_data as u64, hit.time_of_impact, gv(hit.normal)));
+            }
+        }
+        hits.sort_by(|a, b| a.1.total_cmp(&b.1));
+        hits
+    }
+
+    /// BVH-accelerated sphere overlap query against solid Rapier colliders matching `mask`.
+    pub fn overlap_sphere(
+        &mut self,
+        scene: &Scene,
+        center: Vec3,
+        radius: f32,
+        ignore: Option<u64>,
+        mask: u32,
+    ) -> Vec<u64> {
+        self.sync_for_query(scene);
+        let ball = rp::Ball::new(radius.max(0.001));
+        let pos = pose(center, Quat::IDENTITY);
+        let mut filter = rp::QueryFilter::default()
+            .exclude_sensors()
+            .groups(rp::InteractionGroups::new(
+                rp::Group::ALL,
+                rp::Group::from_bits_retain(mask),
+                rp::InteractionTestMode::And,
+            ));
+        if let Some(id) = ignore {
+            if let Some(l) = self.links.get(&id) {
+                filter = filter.exclude_rigid_body(l.body);
+            }
+        }
+        let qp = self.w.query_pipeline_with_filter(filter);
+        let mut out = vec![];
+        for (handle, _) in qp.intersect_shape(pos, &ball) {
+            if let Some(c) = self.w.colliders.get(handle) {
+                let id = c.user_data as u64;
+                if !out.contains(&id) {
+                    out.push(id);
                 }
             }
         }
-        contacts.dedup_by(|a, b| a.a == b.a && a.b == b.b);
-        contacts
+        out
+    }
+
+    /// Applies an instant linear impulse to a dynamic Rapier rigid body and syncs the resulting velocity to the scene.
+    pub fn apply_impulse(&mut self, scene: &mut Scene, id: u64, impulse: Vec3) -> bool {
+        self.sync_in(scene);
+        if let Some(l) = self.links.get(&id) {
+            if let Some(b) = self.w.bodies.get_mut(l.body) {
+                b.apply_impulse(rv(impulse), true);
+                let v = gv(b.linvel());
+                if let Some(p) = scene.get_mut(id).and_then(|e| e.physics.as_mut()) {
+                    p.velocity = v;
+                    if impulse.y > 0.05 {
+                        p.grounded = false;
+                    }
+                }
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Applies an instant torque impulse to a dynamic Rapier rigid body and syncs the resulting angular velocity to the scene.
+    pub fn apply_torque_impulse(&mut self, scene: &mut Scene, id: u64, torque: Vec3) -> bool {
+        self.sync_in(scene);
+        if let Some(l) = self.links.get(&id) {
+            if let Some(b) = self.w.bodies.get_mut(l.body) {
+                b.apply_torque_impulse(rv(torque), true);
+                let w = gv(b.angvel());
+                if let Some(p) = scene.get_mut(id).and_then(|e| e.physics.as_mut()) {
+                    p.angular = w;
+                }
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -578,6 +779,49 @@ mod tests {
         assert!(on_step, "climbed onto the step and stood on it");
         let pos = s.get(hero).unwrap().position;
         assert!(pos.x > 7.0, "walked through the wall of another layer: {pos}");
+    }
+
+    #[test]
+    fn triggers_never_set_grounded_and_bvh_queries_work() {
+        let mut s = Scene::empty();
+        s.physics_engine = crate::scene::PhysicsEngine::Rapier;
+        // A trigger volume at y = 0 (not solid!)
+        let trig = body(&mut s, Shape::Cube, Vec3::new(0.0, 0.0, 0.0), BodyKind::Static);
+        s.get_mut(trig).unwrap().scale = Vec3::new(10.0, 1.0, 10.0);
+        s.get_mut(trig).unwrap().physics.as_mut().unwrap().is_trigger = true;
+        // Dynamic ball overlapping the trigger in midair
+        let ball = body(&mut s, Shape::Sphere, Vec3::new(0.0, 0.4, 0.0), BodyKind::Dynamic);
+        s.get_mut(ball).unwrap().physics.as_mut().unwrap().use_gravity = false;
+        // Two solid targets on layers 0 and 1 along +X
+        let t1 = body(&mut s, Shape::Cube, Vec3::new(5.0, 0.4, 0.0), BodyKind::Static);
+        s.get_mut(t1).unwrap().physics.as_mut().unwrap().layer = 0;
+        let t2 = body(&mut s, Shape::Cube, Vec3::new(9.0, 0.4, 0.0), BodyKind::Static);
+        s.get_mut(t2).unwrap().physics.as_mut().unwrap().layer = 1;
+
+        let mut w = RapierWorld::default();
+        w.step(&mut s, 1.0 / 60.0);
+        assert!(
+            !s.get(ball).unwrap().physics.as_ref().unwrap().grounded,
+            "overlapping a trigger sensor must not set grounded = true"
+        );
+
+        // BVH raycast & raycast_all respect layers and ignore-id
+        let hit = w.raycast(&s, Vec3::new(0.0, 0.4, 0.0), Vec3::X, 20.0, Some(ball), u32::MAX);
+        assert_eq!(hit.map(|h| h.0), Some(t1));
+        let layer1_only = w.raycast(&s, Vec3::new(0.0, 0.4, 0.0), Vec3::X, 20.0, Some(ball), 1 << 1);
+        assert_eq!(layer1_only.map(|h| h.0), Some(t2));
+        let all = w.raycast_all(&s, Vec3::new(0.0, 0.4, 0.0), Vec3::X, 20.0, Some(ball), u32::MAX);
+        let ids: Vec<u64> = all.iter().map(|h| h.0).collect();
+        assert_eq!(ids, vec![t1, t2]);
+
+        // BVH overlap_sphere skips triggers and respects layer masks
+        let near = w.overlap_sphere(&s, Vec3::new(5.0, 0.4, 0.0), 1.5, None, u32::MAX);
+        assert!(near.contains(&t1) && !near.contains(&trig) && !near.contains(&t2));
+
+        // apply_impulse accelerates the dynamic ball and stays synced into `step`
+        assert!(w.apply_impulse(&mut s, ball, Vec3::new(10.0, 0.0, 0.0)));
+        w.step(&mut s, 1.0 / 60.0);
+        assert!(s.get(ball).unwrap().physics.as_ref().unwrap().velocity.x > 5.0);
     }
 }
 

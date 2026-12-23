@@ -213,8 +213,24 @@ impl EditMesh {
             return out;
         }
         let ef = self.edge_faces();
-        // only edges between two faces
-        let sel: BTreeSet<(u32, u32)> = sel.into_iter().filter(|e| ef.get(e).map(|f| f.len() == 2).unwrap_or(false)).collect();
+        // only edges between two consistently-wound faces (both half-edges present)
+        let mut forward: HashMap<(u32, u32), usize> = HashMap::new();
+        for (f, face) in self.faces.iter().enumerate() {
+            for i in 0..face.len() {
+                let (a, b) = (face[i], face[(i + 1) % face.len()]);
+                if sel.contains(&key(a, b)) {
+                    forward.insert((a, b), f);
+                }
+            }
+        }
+        let sel: BTreeSet<(u32, u32)> = sel
+            .into_iter()
+            .filter(|&(a, b)| {
+                ef.get(&(a, b)).map(|f| f.len() == 2).unwrap_or(false)
+                    && forward.contains_key(&(a, b))
+                    && forward.contains_key(&(b, a))
+            })
+            .collect();
         if sel.is_empty() {
             return out;
         }
@@ -240,16 +256,6 @@ impl EditMesh {
                 (m.positions.len() - 1) as u32
             })
         };
-        // which face runs along each selected edge in each direction
-        let mut forward: HashMap<(u32, u32), usize> = HashMap::new();
-        for (f, face) in self.faces.iter().enumerate() {
-            for i in 0..face.len() {
-                let (a, b) = (face[i], face[(i + 1) % face.len()]);
-                if sel.contains(&key(a, b)) {
-                    forward.insert((a, b), f);
-                }
-            }
-        }
         // the corner of each face at each beveled vertex: (face, vertex) -> new vertices
         let mut corner: HashMap<(usize, u32), Vec<u32>> = HashMap::new();
         let count = self.faces.len();
@@ -721,20 +727,26 @@ mod csg {
             if polys.is_empty() {
                 return;
             }
-            // iterative over a work list to stay off the stack for big meshes
-            let plane = *self.plane.get_or_insert(Plane { n: polys[0].normal, w: polys[0].w });
-            let (mut front, mut back) = (vec![], vec![]);
-            for p in &polys {
-                let (mut cf, mut cb) = (vec![], vec![]);
-                plane.split(p, &mut cf, &mut cb, &mut front, &mut back);
-                self.polys.extend(cf);
-                self.polys.extend(cb);
-            }
-            if !front.is_empty() {
-                self.front.get_or_insert_with(Default::default).build(front);
-            }
-            if !back.is_empty() {
-                self.back.get_or_insert_with(Default::default).build(back);
+            // genuinely iterative over a heap work stack to avoid call-stack overflow on deep BSP trees
+            let mut work: Vec<(&mut Node, Vec<Poly>)> = vec![(self, polys)];
+            while let Some((node, polys)) = work.pop() {
+                if polys.is_empty() {
+                    continue;
+                }
+                let plane = *node.plane.get_or_insert(Plane { n: polys[0].normal, w: polys[0].w });
+                let (mut front, mut back) = (vec![], vec![]);
+                for p in &polys {
+                    let (mut cf, mut cb) = (vec![], vec![]);
+                    plane.split(p, &mut cf, &mut cb, &mut front, &mut back);
+                    node.polys.extend(cf);
+                    node.polys.extend(cb);
+                }
+                if !back.is_empty() {
+                    work.push((node.back.get_or_insert_with(Default::default), back));
+                }
+                if !front.is_empty() {
+                    work.push((node.front.get_or_insert_with(Default::default), front));
+                }
             }
         }
     }
@@ -862,6 +874,11 @@ mod tests {
         assert_eq!(m.faces.len(), 26);
         assert!(closed(&m), "{:?}", m.faces);
         assert!(volume(&m) > 0.9 && volume(&m) < 1.0);
+        // inconsistently wound shared edge must not panic
+        let mut bad = EditMesh::from_shape(Shape::Cube);
+        bad.faces[0].reverse();
+        let all: BTreeSet<(u32, u32)> = bad.edges().into_iter().collect();
+        let _ = bad.bevel(&all, 0.1);
     }
 
     #[test]

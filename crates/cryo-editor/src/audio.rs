@@ -40,6 +40,62 @@ pub struct Audio {
     pub played: usize,
 }
 
+/// Frame-aligned equal-power stereo panner that downmixes any source to mono and routes it
+/// across Left/Right channels with exact stereo span alignment.
+struct StereoPan<I> {
+    input: I,
+    gains: [f32; 2],
+    ch_out: usize,
+    sample: Option<f32>,
+}
+
+impl<I: rodio::Source> StereoPan<I> {
+    fn new(input: I, pan: f32) -> Self {
+        let theta = (pan.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
+        let gains = [theta.cos() * std::f32::consts::SQRT_2, theta.sin() * std::f32::consts::SQRT_2];
+        StereoPan { input, gains, ch_out: 2, sample: None }
+    }
+}
+
+impl<I: rodio::Source> Iterator for StereoPan<I> {
+    type Item = rodio::Sample;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.ch_out >= 2 {
+            self.ch_out = 0;
+            let in_ch = self.input.channels().get().max(1) as usize;
+            let mut sum = 0.0f32;
+            let mut got = 0usize;
+            for _ in 0..in_ch {
+                if let Some(s) = self.input.next() {
+                    sum += s;
+                    got += 1;
+                }
+            }
+            self.sample = (got > 0).then(|| sum / got as f32);
+        }
+        let s = self.sample? * self.gains[self.ch_out];
+        self.ch_out += 1;
+        Some(s)
+    }
+}
+
+impl<I: rodio::Source> rodio::Source for StereoPan<I> {
+    fn current_span_len(&self) -> Option<usize> {
+        let in_ch = self.input.channels().get().max(1) as usize;
+        self.input.current_span_len().map(|n| (n / in_ch) * 2)
+    }
+    fn channels(&self) -> rodio::ChannelCount {
+        rodio::ChannelCount::new(2).unwrap()
+    }
+    fn sample_rate(&self) -> rodio::SampleRate {
+        self.input.sample_rate()
+    }
+    fn total_duration(&self) -> Option<std::time::Duration> {
+        self.input.total_duration()
+    }
+}
+
 impl Audio {
     pub fn new(project_dir: PathBuf) -> Self {
         Audio {
@@ -100,14 +156,24 @@ impl Audio {
 
     /// Plays a sound effect once. Returns a (non-fatal) warning if there is no sound output.
     pub fn play(&mut self, rel: &str, volume: f32) -> Result<Option<String>, String> {
+        self.play_panned(rel, volume, 0.0)
+    }
+
+    /// Plays a sound effect with equal-power stereo panning (`pan` in `-1.0` left .. `+1.0` right).
+    pub fn play_panned(&mut self, rel: &str, volume: f32, pan: f32) -> Result<Option<String>, String> {
         let data = self.bytes(rel)?;
         self.played += 1;
         let warn = self.open().err();
         let Some(sink) = &self.sink else { return Ok(warn) };
         let source = Decoder::new(Cursor::new(data)).map_err(|e| format!("invalid sound `{rel}` ({e})"))?;
-        let player = Player::connect_new(sink.mixer());
+        let (player, queue_rx) = Player::new();
         player.set_volume((volume * self.volume * self.mix[0] * self.mix[2]).clamp(0.0, 4.0));
-        player.append(source);
+        if pan.abs() > 1e-3 {
+            player.append(StereoPan::new(source, pan));
+        } else {
+            player.append(source);
+        }
+        sink.mixer().add(queue_rx);
         self.playing.retain(|p| !p.0.empty());
         if self.playing.len() > 48 {
             self.playing.remove(0);
@@ -125,9 +191,10 @@ impl Audio {
         let Some(sink) = &self.sink else { return Ok(warn) };
         let source =
             Decoder::new_looped(Cursor::new(data)).map_err(|e| format!("invalid music `{rel}` ({e})"))?;
-        let player = Player::connect_new(sink.mixer());
+        let (player, queue_rx) = Player::new();
         player.set_volume((volume * self.volume * self.mix[0] * self.mix[1]).clamp(0.0, 4.0));
         player.append(source);
+        sink.mixer().add(queue_rx);
         self.music = Some((player, volume));
         Ok(warn)
     }
@@ -139,11 +206,28 @@ impl Audio {
         let _ = self.open();
         let Some(sink) = &self.sink else { return Ok(()) };
         let source = Decoder::new(Cursor::new(wav)).map_err(|e| format!("invalid sound track in the video ({e})"))?;
-        let player = Player::connect_new(sink.mixer());
+        let (player, queue_rx) = Player::new();
         player.set_volume((self.volume * self.mix[0]).clamp(0.0, 4.0));
         player.append(source);
+        sink.mixer().add(queue_rx);
         self.film = Some(player);
         Ok(())
+    }
+
+    /// Sets the script-controlled master volume (0..=2) and updates all playing sounds immediately.
+    pub fn set_volume(&mut self, volume: f32) {
+        self.volume = volume.clamp(0.0, 2.0);
+        self.playing.retain(|p| !p.0.empty());
+        let mix = self.mix;
+        for (p, v) in &self.playing {
+            p.set_volume((v * self.volume * mix[0] * mix[2]).clamp(0.0, 4.0));
+        }
+        if let Some((p, v)) = &self.music {
+            p.set_volume((v * self.volume * mix[0] * mix[1]).clamp(0.0, 4.0));
+        }
+        if let Some(p) = &self.film {
+            p.set_volume((self.volume * mix[0]).clamp(0.0, 4.0));
+        }
     }
 
     /// Applies the player's volumes (all, music, effects; 0 to 1) to what is playing and to
@@ -154,6 +238,7 @@ impl Audio {
             return;
         }
         self.mix = mix;
+        self.playing.retain(|p| !p.0.empty());
         for (p, v) in &self.playing {
             p.set_volume((v * self.volume * mix[0] * mix[2]).clamp(0.0, 4.0));
         }
@@ -181,6 +266,13 @@ impl Audio {
 
     pub fn set_paused(&mut self, paused: bool) {
         for (p, _) in self.playing.iter().chain(self.music.iter()) {
+            if paused {
+                p.pause();
+            } else {
+                p.play();
+            }
+        }
+        if let Some(p) = &self.film {
             if paused {
                 p.pause();
             } else {
@@ -341,6 +433,47 @@ mod tests {
         assert!(half < loud * 0.7 && half > loud * 0.3, "half volume: {half} vs {loud}");
         // a missing file is an error, not a crash
         assert!(a.play("sounds/none.wav", 1.0).is_err());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn stereo_panning_and_live_volume_update_playing_sounds() {
+        let dir = std::env::temp_dir().join(format!("cryo_pan_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sounds")).unwrap();
+        std::fs::write(
+            dir.join("sounds/tone.wav"),
+            synth_wav(2.0, |t| (t * 440.0 * std::f32::consts::TAU).sin() * 0.5),
+        )
+        .unwrap();
+        let (mut a, mut out) = Audio::with_mixer(dir.clone());
+        let channel_rms = |src: &mut rodio::mixer::MixerSource, frames: usize| -> (f32, f32) {
+            let (mut sl, mut sr) = (0.0f32, 0.0f32);
+            for _ in 0..frames {
+                let l = src.next().unwrap_or(0.0);
+                let r = src.next().unwrap_or(0.0);
+                sl += l * l;
+                sr += r * r;
+            }
+            ((sl / frames as f32).sqrt(), (sr / frames as f32).sqrt())
+        };
+
+        // Hard left pan (-1.0): left channel loud, right channel silent
+        a.play_panned("sounds/tone.wav", 1.0, -1.0).unwrap();
+        let (l, r) = channel_rms(&mut out, 4410);
+        assert!(l > 0.2 && r < 0.01, "hard left pan failed: L={l}, R={r}");
+
+        // Hard right pan (+1.0): right channel loud, left channel silent
+        a.stop_all();
+        a.play_panned("sounds/tone.wav", 1.0, 1.0).unwrap();
+        let (l, r) = channel_rms(&mut out, 4410);
+        assert!(r > 0.2 && l < 0.01, "hard right pan failed: L={l}, R={r}");
+
+        // Live script volume update (`set_volume(0.0)`) silences already-playing SFX immediately
+        a.set_volume(0.0);
+        let _ = channel_rms(&mut out, 1024);
+        let (l, r) = channel_rms(&mut out, 4410);
+        assert!(l < 0.01 && r < 0.01, "set_volume(0.0) did not silence playing SFX: L={l}, R={r}");
+
         std::fs::remove_dir_all(dir).ok();
     }
 }

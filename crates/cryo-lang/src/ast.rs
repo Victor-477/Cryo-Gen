@@ -1,6 +1,7 @@
 //! Syntax tree of the Cryo language.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Type {
@@ -36,6 +37,12 @@ pub enum BinOp {
     Mul,
     Div,
     Mod,
+    Pow,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
     Eq,
     Ne,
     Lt,
@@ -44,6 +51,7 @@ pub enum BinOp {
     Ge,
     And,
     Or,
+    Coalesce,
 }
 
 #[derive(Debug, Clone)]
@@ -55,7 +63,9 @@ pub struct Expr {
 #[derive(Debug, Clone)]
 pub enum ExprKind {
     Num(f64),
-    Str(String),
+    Str(Rc<str>),
+    /// Interpolated string: `f"HP: {hp}/{max_hp}"`
+    Interp(Vec<Expr>),
     Bool(bool),
     Nil,
     Ident(String),
@@ -64,6 +74,8 @@ pub enum ExprKind {
     Map(Vec<(Expr, Expr)>),
     Neg(Box<Expr>),
     Not(Box<Expr>),
+    /// `cond ? then_expr : else_expr`
+    Ternary(Box<Expr>, Box<Expr>, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
     Member(Box<Expr>, String),
     Index(Box<Expr>, Box<Expr>),

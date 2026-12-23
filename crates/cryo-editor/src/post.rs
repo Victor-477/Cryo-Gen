@@ -197,7 +197,7 @@ vec4 sharp_sample(vec2 uv) {
 void main() {
     vec4 src = u_upscale > 0.0 ? sharp_sample(v_uv) : texture(u_color, v_uv);
     vec3 col = src.rgb;
-    if (any(isnan(col)) || any(isinf(col))) col = vec3(64.0);
+    if (any(isnan(col)) || any(isinf(col))) col = vec3(0.0);
     float depth = texture(u_depth, v_uv).r;
     if (u_ssao > 0.0 || u_gi > 0.0) {
         // a 4 x 4 average removes the noise of the random rays
@@ -265,7 +265,7 @@ void main() {
     // filmic tone curve, then gamma
     col *= 1.45;
     col = clamp((col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14), 0.0, 1.0);
-    col = pow(col, vec3(1.0 / 2.2));
+    col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));
     // a soft vignette, and a trace of noise that hides colour banding in dark gradients
     vec2 c = v_uv - 0.5;
     col *= 1.0 - dot(c, c) * 0.55;

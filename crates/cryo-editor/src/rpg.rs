@@ -384,7 +384,12 @@ impl RpgState {
             return self.equip(rpg, &def.id);
         }
         if def.consumable {
-            self.remove_item(&def.id, 1);
+            if let Some(Some(s)) = self.bag.get_mut(index) {
+                s.count = s.count.saturating_sub(1);
+                if s.count == 0 {
+                    self.bag[index] = None;
+                }
+            }
         }
         vec![RpgEvent::ItemUsed(def.id.clone())]
     }
@@ -396,9 +401,32 @@ impl RpgState {
         }
     }
 
+    fn can_fit_one(&self, rpg: &Rpg, id: &str, extra_free_slot: bool) -> bool {
+        if extra_free_slot || self.bag.iter().any(|s| s.is_none()) {
+            return true;
+        }
+        let max_stack = rpg.item(id).map(|d| d.stack.max(1)).unwrap_or(1);
+        self.bag.iter().any(|s| s.as_ref().map(|s| s.id == id && s.count < max_stack).unwrap_or(false))
+    }
+
     pub fn equip(&mut self, rpg: &Rpg, id: &str) -> Vec<RpgEvent> {
         let Some(def) = rpg.item(id) else { return vec![] };
-        if def.slot.is_empty() || self.remove_item(id, 1) == 0 {
+        if def.slot.is_empty() || self.count(id) == 0 {
+            return vec![];
+        }
+        // Check that any displaced item will fit in the bag BEFORE removing `id`.
+        if let Some(old) = self.equipped.get(&def.slot) {
+            let frees_slot = self
+                .bag
+                .iter()
+                .rev()
+                .find_map(|s| s.as_ref().filter(|s| s.id == id).map(|s| s.count == 1))
+                .unwrap_or(false);
+            if !self.can_fit_one(rpg, old, frees_slot) {
+                return vec![];
+            }
+        }
+        if self.remove_item(id, 1) == 0 {
             return vec![];
         }
         let mut out = vec![];
@@ -412,7 +440,7 @@ impl RpgState {
 
     pub fn unequip(&mut self, rpg: &Rpg, slot: &str) -> Vec<RpgEvent> {
         let Some(id) = self.equipped.get(slot).cloned() else { return vec![] };
-        if self.bag.iter().all(|s| s.is_some()) {
+        if !self.can_fit_one(rpg, &id, false) {
             return vec![]; // no room in the bag
         }
         self.equipped.remove(slot);
@@ -1093,5 +1121,36 @@ mod tests {
         // moving it to another slot empties the first
         s.assign(2, "spin");
         assert_eq!((s.bar[0].as_str(), s.bar[2].as_str()), ("", "spin"));
+    }
+
+    #[test]
+    fn full_bag_equip_never_destroys_items_and_use_slot_hits_exact_slot() {
+        let mut rpg = sample();
+        // Make axes stackable so we can test equipping from a stack of 2 when bag is completely full
+        rpg.items.push(ItemDef { id: "dagger".into(), name: "Dagger".into(), slot: "weapon".into(), stack: 5, ..Default::default() });
+        let mut s = RpgState::new(&rpg);
+        // Bag has 4 slots: slots 0..1 hold 5 + 2 potions; equip sword first, then fill slots 2 & 3
+        s.add_item(&rpg, "sword", 1);
+        assert!(!s.equip(&rpg, "sword").is_empty());
+        assert_eq!(s.equipped.get("weapon").map(String::as_str), Some("sword"));
+        s.add_item(&rpg, "dagger", 2); // slot 2 (stack of 2)
+        s.add_item(&rpg, "axe", 1);    // slot 3 (count 1)
+        assert!(s.bag.iter().all(|slot| slot.is_some()), "all 4 slots full");
+
+        // Equipping dagger (count 2 -> removing 1 does NOT free a slot) must refuse rather than destroy sword!
+        assert!(s.equip(&rpg, "dagger").is_empty());
+        assert_eq!(s.equipped.get("weapon").map(String::as_str), Some("sword"));
+        assert_eq!(s.count("dagger"), 2);
+
+        // Equipping axe (count 1 -> frees slot 3 for sword) succeeds cleanly
+        let ev = s.equip(&rpg, "axe");
+        assert!(ev.contains(&RpgEvent::Equipped("weapon".into(), "axe".into())));
+        assert_eq!(s.count("sword"), 1);
+
+        // Unequipping dagger (if equipped while another partial dagger stack exists) works even with full bag
+        assert!(!s.equip(&rpg, "sword").is_empty()); // frees axe into slot 3
+        s.use_slot(&rpg, 0); // consumes from slot 0 (5 -> 4), NOT slot 1 (still 2)!
+        assert_eq!(s.bag[0].as_ref().unwrap().count, 4);
+        assert_eq!(s.bag[1].as_ref().unwrap().count, 2);
     }
 }

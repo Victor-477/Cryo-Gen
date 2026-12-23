@@ -350,9 +350,18 @@ impl State {
                 let mut rename = None;
                 for (k, v) in stats.iter_mut() {
                     ui.horizontal(|ui| {
-                        let mut name = k.clone();
-                        if ui.add(egui::TextEdit::singleline(&mut name).desired_width(110.0)).lost_focus() && name != *k && !name.is_empty() {
-                            rename = Some((k.clone(), name));
+                        let edit_id = ui.make_persistent_id(("rpg_stat_key", salt, k));
+                        let mut name = ui.data_mut(|d| d.get_temp::<String>(edit_id)).unwrap_or_else(|| k.clone());
+                        let resp = ui.add(egui::TextEdit::singleline(&mut name).desired_width(110.0));
+                        if resp.changed() {
+                            ui.data_mut(|d| d.insert_temp(edit_id, name.clone()));
+                        }
+                        if resp.lost_focus() {
+                            ui.data_mut(|d| d.remove::<String>(edit_id));
+                            let trimmed = name.trim();
+                            if trimmed != k && !trimmed.is_empty() {
+                                rename = Some((k.clone(), trimmed.to_string()));
+                            }
                         }
                         ui.add(egui::DragValue::new(v).speed(0.05));
                         if ui.small_button("🗑").clicked() {
@@ -374,7 +383,6 @@ impl State {
                             stats.insert(s.into(), 1.0);
                         }
                     }
-                    let _ = salt;
                 });
             };
             let item_ids: Vec<String> = r.items.iter().map(|i| i.id.clone()).collect();
@@ -415,9 +423,14 @@ impl State {
                             s.bar_keys = keys.split_whitespace().map(String::from).take(10).collect();
                         }
                         ui.end_row();
-                        for (name, v) in [(tr!("Sound: open", "Som: abrir"), &mut s.sound_open), (tr!("Sound: item", "Som: item"), &mut s.sound_item), (tr!("Sound: talent", "Som: talento"), &mut s.sound_talent), (tr!("Sound: level up", "Som: subir de nível"), &mut s.sound_level)] {
+                        for (id, name, v) in [
+                            ("snd_open", tr!("Sound: open", "Som: abrir"), &mut s.sound_open),
+                            ("snd_item", tr!("Sound: item", "Som: item"), &mut s.sound_item),
+                            ("snd_talent", tr!("Sound: talent", "Som: talento"), &mut s.sound_talent),
+                            ("snd_level", tr!("Sound: level up", "Som: subir de nível"), &mut s.sound_level),
+                        ] {
                             ui.label(name);
-                            pick(ui, &format!("snd{}", v.len()), v, &sounds);
+                            pick(ui, id, v, &sounds);
                             ui.end_row();
                         }
                         ui.label(tr!("Starts with", "Começa com"));

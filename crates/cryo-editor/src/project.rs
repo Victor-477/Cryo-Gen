@@ -88,12 +88,31 @@ pub fn ensure_project(dir: &Path) -> Result<String, String> {
 
     let rel = "scenes/Platformer.cryoscene".to_string();
     std::fs::write(dir.join(&rel), template_scene().to_json()).map_err(err)?;
+    invalidate_file_cache();
     Ok(rel)
 }
 
+struct FileCacheEntry {
+    at: std::time::Instant,
+    files: Vec<(String, String)>, // (ext, relative path)
+}
+
+fn file_cache() -> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, FileCacheEntry>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, FileCacheEntry>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Clears the short-lived directory listing cache used by [`list_files`].
+pub fn invalidate_file_cache() {
+    if let Ok(mut g) = file_cache().lock() {
+        g.clear();
+    }
+}
+
 /// Lists (recursively) the files with the given extension, relative to the project.
+/// Walks each directory at most once every 300 ms and serves all extension queries from that snapshot.
 pub fn list_files(dir: &Path, ext: &str) -> Vec<String> {
-    fn walk(base: &Path, dir: &Path, ext: &str, out: &mut Vec<String>, depth: usize) {
+    fn walk_all(base: &Path, dir: &Path, out: &mut Vec<(String, String)>, depth: usize) {
         if depth > 6 {
             return;
         }
@@ -101,16 +120,45 @@ pub fn list_files(dir: &Path, ext: &str) -> Vec<String> {
         for entry in rd.flatten() {
             let p = entry.path();
             if p.is_dir() {
-                walk(base, &p, ext, out, depth + 1);
-            } else if p.extension().and_then(|e| e.to_str()) == Some(ext) {
+                walk_all(base, &p, out, depth + 1);
+            } else if let Some(e) = p.extension().and_then(|e| e.to_str()) {
                 if let Ok(rel) = p.strip_prefix(base) {
-                    out.push(rel.to_string_lossy().replace('\\', "/"));
+                    out.push((e.to_string(), rel.to_string_lossy().replace('\\', "/")));
                 }
             }
         }
     }
-    let mut out = vec![];
-    walk(dir, dir, ext, &mut out, 0);
+    const TTL: std::time::Duration = std::time::Duration::from_millis(300);
+    let now = std::time::Instant::now();
+    let key = dir.to_path_buf();
+    let snapshot: Vec<(String, String)> = {
+        let mut guard = file_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = guard.get(&key) {
+            if now.duration_since(entry.at) < TTL {
+                entry.files.clone()
+            } else {
+                let mut files = vec![];
+                walk_all(dir, dir, &mut files, 0);
+                if !files.is_empty() {
+                    guard.insert(key, FileCacheEntry { at: now, files: files.clone() });
+                } else {
+                    guard.remove(&key);
+                }
+                files
+            }
+        } else {
+            let mut files = vec![];
+            walk_all(dir, dir, &mut files, 0);
+            if !files.is_empty() {
+                if guard.len() > 32 {
+                    guard.clear();
+                }
+                guard.insert(key, FileCacheEntry { at: now, files: files.clone() });
+            }
+            files
+        }
+    };
+    let mut out: Vec<String> = snapshot.into_iter().filter_map(|(e, rel)| (e == ext).then_some(rel)).collect();
     out.sort();
     out
 }
@@ -765,8 +813,14 @@ pub fn export_game_with(
     std::fs::write(game_dir.join(GAME_CONFIG), serde_json::to_string_pretty(&config).unwrap_or_default())
         .map_err(io)?;
     if os == TargetOs::MacOs {
+        let xml_title = title
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&apos;");
         let plist = format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>CFBundleName</key><string>{title}</string>\n<key>CFBundleExecutable</key><string>{safe}</string>\n<key>CFBundleIdentifier</key><string>com.cryoengine.{safe}</string>\n<key>CFBundlePackageType</key><string>APPL</string>\n<key>CFBundleVersion</key><string>1.0</string>\n<key>NSHighResolutionCapable</key><true/>\n</dict></plist>\n"
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>CFBundleName</key><string>{xml_title}</string>\n<key>CFBundleExecutable</key><string>{safe}</string>\n<key>CFBundleIdentifier</key><string>com.cryoengine.{safe}</string>\n<key>CFBundlePackageType</key><string>APPL</string>\n<key>CFBundleVersion</key><string>1.0</string>\n<key>NSHighResolutionCapable</key><true/>\n</dict></plist>\n"
         );
         std::fs::write(root.join("Contents").join("Info.plist"), plist).map_err(io)?;
     }

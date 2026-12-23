@@ -551,13 +551,17 @@ impl State {
             }
         }
         if resort {
-            // keep keys in time order, and the selection on the same key
+            // keep all tracks' keys in time order, and the selection on the same key
             self.timeline.extra_keys.clear();
-            if let Some((ti, ki)) = self.timeline.selected_key {
-                if let Some(track) = self.scene.animations[ci].tracks.get_mut(ti) {
+            let sel = self.timeline.selected_key;
+            for (ti, track) in self.scene.animations[ci].tracks.iter_mut().enumerate() {
+                if sel.map(|(st, _)| st == ti).unwrap_or(false) {
+                    let ki = sel.unwrap().1;
                     let t = track.keys.get(ki).map(|k| k.t);
                     track.sort();
                     self.timeline.selected_key = t.and_then(|t| track.keys.iter().position(|k| k.t == t)).map(|k| (ti, k));
+                } else {
+                    track.sort();
                 }
             }
         }

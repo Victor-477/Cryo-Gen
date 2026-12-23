@@ -44,13 +44,17 @@ pub struct Particle {
     /// Bounces on the ground at this height (None: falls through).
     pub floor: Option<f32>,
     pub bounce: f32,
-    /// The emitter it follows (0: none).
+    /// The emitter that spawned this particle (0: burst).
     pub owner: u64,
+    /// Whether the particle moves with its emitter.
+    pub follow: bool,
+    /// Stable per-particle noise seed (prevents smoke/flame strobing when particles reorder).
+    pub seed: u8,
 }
 
 impl Particle {
     fn new(pos: Vec3, vel: Vec3, life: f32, size: (f32, f32), color: ([f32; 3], [f32; 3]), alpha: f32, gravity: f32, drag: f32, glow: bool) -> Particle {
-        Particle { pos, vel, age: 0.0, life, size, color, alpha, gravity, drag, glow, sprite: 0, stretch: 0.0, angle: 0.0, spin: 0.0, floor: None, bounce: 0.0, owner: 0 }
+        Particle { pos, vel, age: 0.0, life, size, color, alpha, gravity, drag, glow, sprite: 0, stretch: 0.0, angle: 0.0, spin: 0.0, floor: None, bounce: 0.0, owner: 0, follow: false, seed: 0 }
     }
 
     /// Size, colour and opacity right now.
@@ -65,12 +69,12 @@ impl Particle {
     /// What the renderer needs.
     pub fn sprite(&self) -> Sprite {
         let (size, color) = self.look();
-        Sprite { pos: self.pos, size, color, glow: self.glow, shape: self.sprite, vel: self.vel * self.stretch, angle: self.angle }
+        Sprite { pos: self.pos, size, color, glow: self.glow, shape: self.sprite, vel: self.vel * self.stretch, angle: self.angle, seed: self.seed }
     }
 }
 
 /// One particle as drawn: where, how big, colour and opacity, whether it adds light, its
-/// shape, its stretch (a velocity: zero for round sprites) and its turn.
+/// shape, its stretch (a velocity: zero for round sprites), its turn and its stable seed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sprite {
     pub pos: Vec3,
@@ -80,6 +84,7 @@ pub struct Sprite {
     pub shape: u8,
     pub vel: Vec3,
     pub angle: f32,
+    pub seed: u8,
 }
 
 const MAX: usize = 12000;
@@ -353,6 +358,7 @@ impl Particles {
             if let Some(t) = tint {
                 p.color = (t, [t[0] * 0.6, t[1] * 0.6, t[2] * 0.6]);
             }
+            p.seed = (self.rand() * 61.0) as u8;
             self.list.push(p);
         }
         Ok(())
@@ -401,7 +407,9 @@ impl Particles {
             angle,
             floor: e.collide.then_some(e.floor),
             bounce: e.bounce,
-            owner: if e.follow { owner } else { 0 },
+            owner,
+            follow: e.follow,
+            seed: (self.rand() * 61.0) as u8,
             ..Particle::new(pos, d * speed, life, (e.size_start, e.size_end), (e.color_start, e.color_end), e.alpha, e.gravity, e.drag, e.glow)
         };
         self.list.push(p);
@@ -415,14 +423,14 @@ impl Particles {
         if let Some(last) = st.last {
             let moved = here - last;
             if moved.length_squared() > 0.0 && e.follow {
-                for p in self.list.iter_mut().filter(|p| p.owner == id) {
+                for p in self.list.iter_mut().filter(|p| p.owner == id && p.follow) {
                     p.pos += moved;
                 }
             }
         }
         st.last = Some(here);
-        let alive = self.list.iter().filter(|p| p.owner == id || !e.follow).count();
-        let room = (e.max as usize).saturating_sub(if e.follow { alive } else { 0 });
+        let alive = self.list.iter().filter(|p| p.owner == id).count();
+        let room = (e.max as usize).saturating_sub(alive);
         if e.playing {
             let mut n = 0usize;
             if !st.started {
@@ -474,7 +482,7 @@ impl Particles {
     pub fn run(&mut self, scene: &crate::scene::Scene, dt: f32) {
         self.lights.clear();
         self.time += dt;
-        let mut seen = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         for ent in &scene.entities {
             if let Some(e) = &ent.emitter {
                 if scene.is_visible(ent.id) {
@@ -483,7 +491,7 @@ impl Particles {
                     let (_, rot, pos) = w.to_scale_rotation_translation();
                     let w = Mat4::from_rotation_translation(rot, pos);
                     self.emit(ent.id, e, w, dt);
-                    seen.push(ent.id);
+                    seen.insert(ent.id);
                 }
             }
         }
@@ -491,7 +499,7 @@ impl Particles {
         for (e, at, left, id) in playing.iter_mut() {
             self.emit(*id, e, *at, dt);
             *left -= dt;
-            seen.push(*id);
+            seen.insert(*id);
         }
         playing.retain(|p| p.2 > 0.0);
         self.playing = playing;
@@ -503,7 +511,7 @@ impl Particles {
         for p in &mut self.list {
             p.age += dt;
             p.vel.y += p.gravity * dt;
-            p.vel *= (1.0 - p.drag * dt).max(0.0);
+            p.vel *= (-p.drag.max(0.0) * dt).exp();
             p.pos += p.vel * dt;
             p.angle += p.spin * dt;
             if let Some(floor) = p.floor {
@@ -626,5 +634,25 @@ mod tests {
             fx.run(&scene, 1.0 / 30.0);
         }
         assert!(fx.list.is_empty());
+    }
+
+    #[test]
+    fn non_following_emitter_respects_max_and_preserves_stable_seed() {
+        let mut fx = Particles::default();
+        let e = Emitter {
+            follow: false,
+            rate: 200.0,
+            max: 12,
+            life: [5.0, 5.0],
+            ..effect("smoke").unwrap()
+        };
+        for _ in 0..20 {
+            fx.emit(42, &e, Mat4::IDENTITY, 1.0 / 20.0);
+            fx.update(1.0 / 20.0);
+        }
+        assert!(fx.list.len() <= 12, "emitter max must cap non-following particles: {}", fx.list.len());
+        let first_seed = fx.list[0].seed;
+        let sprites = fx.sprites();
+        assert!(sprites.iter().any(|s| s.seed == first_seed));
     }
 }

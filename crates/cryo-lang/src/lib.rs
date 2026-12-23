@@ -21,7 +21,7 @@ pub mod parser;
 
 pub use ast::{Script, Type};
 pub use interp::{default_props, DebugHook, Host, Instance, NullHost, Snapshot, Value, BUILTINS};
-pub use parser::parse;
+pub use parser::{parse, validate};
 
 use std::fmt;
 
@@ -247,5 +247,127 @@ mod tests {
         // while a recording waits for the debugger, nothing more is recorded
         inst.call_event("update", &[Value::Num(0.016)], &mut host).unwrap();
         assert_eq!(inst.debug.as_ref().unwrap().trace.len(), 3);
+    }
+
+    #[test]
+    fn modern_syntax_interpolation_ternary_coalesce_bitwise_power_comments() {
+        let out = ok(r#"/* block comment
+            across multiple lines */
+            on start() {
+                let hp = 75
+                let max = 100
+                log(f"HP: {hp}/{max} ({hp == 75 ? "ok" : "bad"})")
+                let maybe = nil
+                let a = maybe ?? 42
+                let b = 0 ?? 99
+                let hex = 0xFF
+                let big = 1_000
+                var m = 17
+                m %= 5
+                let pow = 2 ** 3 ** 2
+                let bits = (0x0F & 0x3C) | (1 << 4) ^ (8 >> 1)
+                let neg_zero = -0.0
+                log(a, b, hex, big, m, pow, bits, neg_zero)
+            }"#);
+        assert_eq!(out, ["HP: 75/100 (ok)", "42 0 255 1000 2 512 28 0"]);
+    }
+
+    #[test]
+    fn new_math_vector_list_map_builtins() {
+        let out = ok(r#"on start() {
+            let a = vec3(3, 4, 0)
+            let b = vec3(0, 4, 0)
+            log(a.length_sq(), a.distance(b), a.dot(b), vec3(1, 0, 0).cross(vec3(0, 1, 0)))
+            log(vec3(-2, 5, -3).abs(), vec3(1, 9, 2).xz(), vec3(6, 8, 0).clamp_length(5))
+            log(vec3(1, -1, 0).reflect(vec3(0, 1, 0)), vec3(3, 4, 0).project(vec3(1, 0, 0)))
+            log(round(remap(5, 0, 10, 100, 200)), round(smoothstep(0, 10, 5) * 100), round(fract(3.25) * 100))
+            log(round(TAU * 100), round(E * 100), round(lerp_angle(350, 10, 0.5)))
+            var l = [1, 2, 3, 4]
+            l.extend([5, 6])
+            let empty_l = []
+            var mp = { a: 1 }
+            mp.merge({ b: 2 })
+            let empty_m = {}
+            log(l.slice(1, 4), empty_l.is_empty(), l.is_empty(), empty_m.is_empty(), mp.b)
+            seed_random(12345)
+            let r1 = random()
+            seed_random(12345)
+            let r2 = random()
+            log(r1 == r2, damp(0, 10, 5, 0.2) > 5)
+        }"#);
+        assert_eq!(
+            out,
+            [
+                "25 3 16 (0, 0, 1)",
+                "(2, 5, 3) (1, 0, 2) (3, 4, 0)",
+                "(1, 1, 0) (3, 0, 0)",
+                "150 50 25",
+                "628 272 360",
+                "[2, 3, 4] true false true 2",
+                "true true",
+            ]
+        );
+    }
+
+    #[test]
+    fn safety_cycles_eval_order_goto_and_validation() {
+        // Cyclic lists and maps must never stack-overflow on equality or Display
+        let out = ok(r#"on start() {
+            var a = [1]
+            a.push(a)
+            var b = [1]
+            b.push(b)
+            var c = [2]
+            c.push(c)
+            let s = f"{a}"
+            log(a == a, a == b, a == c, s.contains("[...]"))
+        }"#);
+        assert_eq!(out, ["true true false true"]);
+
+        // Compound assignment evaluates index ONCE; method calls evaluate receiver BEFORE args
+        let out = ok(r#"
+            var calls = 0
+            fn idx() { calls += 1; return 0 }
+            var order = []
+            fn rec() { order.push("recv"); return [10, 20] }
+            fn arg() { order.push("arg"); return 30 }
+            on start() {
+                var arr = [5]
+                arr[idx()] += 7
+                let x = rec()
+                let _ = rec().push(arg())
+                log(calls, arr[0], order.join(","))
+            }
+        "#);
+        assert_eq!(out, ["1 12 recv,recv,arg"]);
+
+        // `goto` inside a helper function unwinds cleanly into the target state
+        let src = r#"script SM {
+            fn switch_now() { goto done; log("never_fn") }
+            on start() { goto idle }
+            state idle {
+                on update(dt) { switch_now(); log("never_state") }
+            }
+            state done {
+                on enter() { log("entered_done") }
+            }
+        }"#;
+        let script = Rc::new(parse(src).unwrap());
+        assert!(validate(&script).is_empty());
+        let mut host = NullHost::new();
+        let mut inst = Instance::new(script, &mut host).unwrap();
+        inst.call_event("start", &[], &mut host).unwrap();
+        inst.call_event("update", &[Value::Num(0.016)], &mut host).unwrap();
+        assert_eq!(host.logs, ["entered_done"]);
+        assert_eq!(inst.state_name(), "done");
+
+        // Static validation catches invalid goto, break/continue outside loops, duplicate params
+        let bad_goto = parse("script S { on start() { goto missing_state } }").unwrap();
+        let errs = validate(&bad_goto);
+        assert_eq!(errs.len(), 1);
+        assert!(errs[0].message.contains("missing_state"));
+        assert!(parse("script S { on start() { break } }").is_err());
+        assert!(parse("script S { on start() { continue } }").is_err());
+        assert!(parse("script S { fn f(a, a) { return a } }").is_err());
     }
 }

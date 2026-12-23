@@ -6,9 +6,23 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_RNG_SEED: AtomicU64 = AtomicU64::new(1);
+
+fn next_rng_seed() -> u64 {
+    let mut z = NEXT_RNG_SEED.fetch_add(1, Ordering::Relaxed).wrapping_mul(0x9E3779B97F4A7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+    let s = z ^ (z >> 31);
+    if s == 0 { 0x9E3779B97F4A7C15 } else { s }
+}
+
+const MAX_STR_LEN: usize = 1_000_000;
+const MAX_LIST_LEN: usize = 100_000;
 
 /// Runtime value.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub enum Value {
     Nil,
     Num(f64),
@@ -22,6 +36,55 @@ pub enum Value {
     Map(Rc<RefCell<BTreeMap<String, Value>>>),
     /// Object provided by the engine (`input`, `scene`, `time`...).
     Object(Rc<str>),
+}
+
+fn value_eq(a: &Value, b: &Value, seen: &mut Vec<(usize, usize)>) -> bool {
+    match (a, b) {
+        (Value::Nil, Value::Nil) => true,
+        (Value::Num(x), Value::Num(y)) => x == y,
+        (Value::Bool(x), Value::Bool(y)) => x == y,
+        (Value::Text(x), Value::Text(y)) => x == y,
+        (Value::Vec3(x), Value::Vec3(y)) => x == y,
+        (Value::Entity(x), Value::Entity(y)) => x == y,
+        (Value::Object(x), Value::Object(y)) => x == y,
+        (Value::List(x), Value::List(y)) => {
+            let pair = (Rc::as_ptr(x) as usize, Rc::as_ptr(y) as usize);
+            if pair.0 == pair.1 || seen.contains(&pair) {
+                return true;
+            }
+            if seen.len() >= 64 {
+                return false;
+            }
+            seen.push(pair);
+            let (xb, yb) = (x.borrow(), y.borrow());
+            let eq = xb.len() == yb.len() && xb.iter().zip(yb.iter()).all(|(u, v)| value_eq(u, v, seen));
+            seen.pop();
+            eq
+        }
+        (Value::Map(x), Value::Map(y)) => {
+            let pair = (Rc::as_ptr(x) as usize, Rc::as_ptr(y) as usize);
+            if pair.0 == pair.1 || seen.contains(&pair) {
+                return true;
+            }
+            if seen.len() >= 64 {
+                return false;
+            }
+            seen.push(pair);
+            let (xb, yb) = (x.borrow(), y.borrow());
+            let eq = xb.len() == yb.len()
+                && xb.iter().zip(yb.iter()).all(|((k1, v1), (k2, v2))| k1 == k2 && value_eq(v1, v2, seen));
+            seen.pop();
+            eq
+        }
+        _ => false,
+    }
+}
+
+impl PartialEq for Value {
+    fn eq(&self, other: &Self) -> bool {
+        let mut seen = Vec::new();
+        value_eq(self, other, &mut seen)
+    }
 }
 
 impl Value {
@@ -60,47 +123,73 @@ impl Value {
 }
 
 fn fmt_num(n: f64) -> String {
+    let n = if n == 0.0 { 0.0 } else { n };
     if n.fract() == 0.0 && n.abs() < 1e15 {
         format!("{}", n as i64)
     } else {
         let s = format!("{n:.4}");
-        s.trim_end_matches('0').trim_end_matches('.').to_string()
+        let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+        if trimmed == "-0" || trimmed.is_empty() {
+            "0".to_string()
+        } else {
+            trimmed.to_string()
+        }
+    }
+}
+
+fn fmt_value(v: &Value, f: &mut fmt::Formatter<'_>, seen: &mut Vec<usize>) -> fmt::Result {
+    match v {
+        Value::Nil => write!(f, "nil"),
+        Value::Num(n) => write!(f, "{}", fmt_num(*n)),
+        Value::Bool(b) => write!(f, "{b}"),
+        Value::Text(s) => write!(f, "{s}"),
+        Value::Vec3(v) => {
+            write!(f, "({}, {}, {})", fmt_num(v[0]), fmt_num(v[1]), fmt_num(v[2]))
+        }
+        Value::Entity(id) => write!(f, "entity#{id}"),
+        Value::List(l) => {
+            let ptr = Rc::as_ptr(l) as usize;
+            if seen.contains(&ptr) || seen.len() >= 32 {
+                return write!(f, "[...]");
+            }
+            seen.push(ptr);
+            write!(f, "[")?;
+            for (i, item) in l.borrow().iter().enumerate() {
+                if i > 0 {
+                    write!(f, ", ")?;
+                }
+                fmt_value(item, f, seen)?;
+            }
+            write!(f, "]")?;
+            seen.pop();
+            Ok(())
+        }
+        Value::Map(m) => {
+            let ptr = Rc::as_ptr(m) as usize;
+            if seen.contains(&ptr) || seen.len() >= 32 {
+                return write!(f, "{{...}}");
+            }
+            seen.push(ptr);
+            write!(f, "{{")?;
+            for (i, (k, val)) in m.borrow().iter().enumerate() {
+                if i > 0 {
+                    write!(f, ", ")?;
+                }
+                write!(f, "{k}: ")?;
+                fmt_value(val, f, seen)?;
+            }
+            write!(f, "}}")?;
+            seen.pop();
+            Ok(())
+        }
+        Value::Object(name) => write!(f, "<{name}>"),
     }
 }
 
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Value::Nil => write!(f, "nil"),
-            Value::Num(n) => write!(f, "{}", fmt_num(*n)),
-            Value::Bool(b) => write!(f, "{b}"),
-            Value::Text(s) => write!(f, "{s}"),
-            Value::Vec3(v) => {
-                write!(f, "({}, {}, {})", fmt_num(v[0]), fmt_num(v[1]), fmt_num(v[2]))
-            }
-            Value::Entity(id) => write!(f, "entity#{id}"),
-            Value::List(l) => {
-                write!(f, "[")?;
-                for (i, v) in l.borrow().iter().enumerate() {
-                    if i > 0 {
-                        write!(f, ", ")?;
-                    }
-                    write!(f, "{v}")?;
-                }
-                write!(f, "]")
-            }
-            Value::Map(m) => {
-                write!(f, "{{")?;
-                for (i, (k, v)) in m.borrow().iter().enumerate() {
-                    if i > 0 {
-                        write!(f, ", ")?;
-                    }
-                    write!(f, "{k}: {v}")?;
-                }
-                write!(f, "}}")
-            }
-            Value::Object(name) => write!(f, "<{name}>"),
-        }
+        let mut seen = Vec::new();
+        fmt_value(self, f, &mut seen)
     }
 }
 
@@ -155,10 +244,11 @@ impl Host for NullHost {
 
 /// Built-in functions (also used by the editor's syntax highlighting).
 pub const BUILTINS: &[&str] = &[
-    "vec3", "abs", "sign", "sin", "cos", "tan", "atan2", "sqrt", "pow", "floor", "ceil", "round",
-    "min", "max", "clamp", "lerp", "random", "length", "normalize", "dot", "cross", "distance",
-    "str", "num", "len", "log", "range", "format", "type", "move_toward", "smoothstep", "deg", "rad",
-    "wrap", "choose", "random_int", "current_state", "state_time", "map",
+    "vec3", "abs", "sign", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sqrt", "pow",
+    "exp", "ln", "fract", "floor", "ceil", "round", "min", "max", "clamp", "lerp", "lerp_angle",
+    "damp", "remap", "random", "seed_random", "length", "normalize", "dot", "cross", "distance",
+    "str", "num", "len", "log", "range", "format", "type", "move_toward", "smoothstep", "deg",
+    "rad", "wrap", "choose", "random_int", "current_state", "state_time", "map",
 ];
 
 /// Statement limit per event call: stops an infinite `while` from freezing the editor.
@@ -219,8 +309,11 @@ pub struct Instance {
 impl Instance {
     /// Creates the instance by evaluating the initial values of `prop` and `var`.
     pub fn new(script: Rc<Script>, host: &mut dyn Host) -> Result<Self, CryoError> {
-        let mut inst = Instance { script: script.clone(), fields: HashMap::new(), debug: None,
-            rng: 0x9E3779B97F4A7C15,
+        let mut inst = Instance {
+            script: script.clone(),
+            fields: HashMap::new(),
+            debug: None,
+            rng: next_rng_seed(),
             state: None,
             state_time: 0.0,
         };
@@ -349,6 +442,7 @@ enum Flow {
     Next,
     Break,
     Continue,
+    Goto,
     Return(Value),
 }
 
@@ -366,13 +460,23 @@ struct Exec<'a> {
     depth: usize,
     /// Names of the functions being run (for the debugger).
     stack: Vec<String>,
+    /// Set when `goto` runs so helper functions unwind back to the event handler.
+    goto_triggered: bool,
 }
 
 type R<T> = Result<T, CryoError>;
 
 impl<'a> Exec<'a> {
     fn new(inst: &'a mut Instance, host: &'a mut dyn Host) -> Self {
-        Exec { inst, host, scopes: vec![HashMap::new()], budget: BUDGET, depth: 0, stack: vec![] }
+        Exec {
+            inst,
+            host,
+            scopes: vec![HashMap::new()],
+            budget: BUDGET,
+            depth: 0,
+            stack: vec![],
+            goto_triggered: false,
+        }
     }
 
     fn call_func(&mut self, f: &Func, args: &[Value], line: usize, lenient: bool) -> R<Value> {
@@ -397,19 +501,31 @@ impl<'a> Exec<'a> {
         }
         let saved = std::mem::replace(&mut self.scopes, vec![scope]);
         self.depth += 1;
-        self.stack.push(f.name.clone());
+        let has_debug = self.inst.debug.is_some();
+        if has_debug {
+            self.stack.push(f.name.clone());
+        }
         let result = self.block_inner(&f.body);
-        self.stack.pop();
+        if has_debug {
+            self.stack.pop();
+        }
         self.depth -= 1;
         self.scopes = saved;
-        let v = match result? {
-            Flow::Return(v) => v,
-            _ => Value::Nil,
-        };
-        if f.ret.is_some() {
-            check_type(f.ret, &v, f.line, &format!("return value of `{}`", f.name))?;
+        match result? {
+            Flow::Goto => Ok(Value::Nil),
+            Flow::Return(v) => {
+                if f.ret.is_some() {
+                    check_type(f.ret, &v, f.line, &format!("return value of `{}`", f.name))?;
+                }
+                Ok(v)
+            }
+            _ => {
+                if f.ret.is_some() {
+                    check_type(f.ret, &Value::Nil, f.line, &format!("return value of `{}`", f.name))?;
+                }
+                Ok(Value::Nil)
+            }
         }
-        Ok(v)
     }
 
     fn block(&mut self, stmts: &[Stmt]) -> R<Flow> {
@@ -422,7 +538,11 @@ impl<'a> Exec<'a> {
     fn block_inner(&mut self, stmts: &[Stmt]) -> R<Flow> {
         for s in stmts {
             match self.stmt(s)? {
-                Flow::Next => {}
+                Flow::Next => {
+                    if self.goto_triggered {
+                        return Ok(Flow::Goto);
+                    }
+                }
                 other => return Ok(other),
             }
         }
@@ -494,12 +614,12 @@ impl<'a> Exec<'a> {
                     .insert(name.clone(), Local { value: v, mutable: *mutable, ty: *ty });
             }
             StmtKind::Assign { target, op, value } => {
-                let mut v = self.eval(value)?;
                 if let Some(op) = op {
-                    let cur = self.eval(target)?;
-                    v = binary(*op, cur, v, s.line)?;
+                    self.assign_compound(target, *op, value, s.line)?;
+                } else {
+                    let v = self.eval(value)?;
+                    self.assign(target, v)?;
                 }
-                self.assign(target, v)?;
             }
             StmtKind::If { cond, then, otherwise } => {
                 if self.cond(cond)? {
@@ -513,6 +633,7 @@ impl<'a> Exec<'a> {
                     self.tick(s.line)?;
                     match self.block(body)? {
                         Flow::Break => break,
+                        Flow::Goto => return Ok(Flow::Goto),
                         Flow::Return(v) => return Ok(Flow::Return(v)),
                         _ => {}
                     }
@@ -521,12 +642,41 @@ impl<'a> Exec<'a> {
             StmtKind::ForRange { var, from, to, body } => {
                 let a = self.num(from)?.round() as i64;
                 let b = self.num(to)?.round() as i64;
-                for i in a..b {
-                    self.tick(s.line)?;
-                    match self.loop_body(var, Value::Num(i as f64), body)? {
-                        Flow::Break => break,
-                        Flow::Return(v) => return Ok(Flow::Return(v)),
-                        _ => {}
+                if a < b {
+                    let mut scope = HashMap::with_capacity(4);
+                    scope.insert(var.clone(), Local { value: Value::Num(0.0), mutable: false, ty: None });
+                    self.scopes.push(scope);
+                    let mut out = Flow::Next;
+                    for i in a..b {
+                        if let Err(e) = self.tick(s.line) {
+                            self.scopes.pop();
+                            return Err(e);
+                        }
+                        {
+                            let s_map = self.scopes.last_mut().unwrap();
+                            s_map.clear();
+                            s_map.insert(var.clone(), Local { value: Value::Num(i as f64), mutable: false, ty: None });
+                        }
+                        match self.block_inner(body) {
+                            Ok(Flow::Break) => break,
+                            Ok(Flow::Goto) => {
+                                out = Flow::Goto;
+                                break;
+                            }
+                            Ok(Flow::Return(v)) => {
+                                out = Flow::Return(v);
+                                break;
+                            }
+                            Ok(_) => {}
+                            Err(e) => {
+                                self.scopes.pop();
+                                return Err(e);
+                            }
+                        }
+                    }
+                    self.scopes.pop();
+                    if !matches!(out, Flow::Next) {
+                        return Ok(out);
                     }
                 }
             }
@@ -541,12 +691,39 @@ impl<'a> Exec<'a> {
                         ))
                     }
                 };
-                for item in items {
-                    self.tick(s.line)?;
-                    match self.loop_body(var, item, body)? {
-                        Flow::Break => break,
-                        Flow::Return(v) => return Ok(Flow::Return(v)),
-                        _ => {}
+                if !items.is_empty() {
+                    self.scopes.push(HashMap::with_capacity(4));
+                    let mut out = Flow::Next;
+                    for item in items {
+                        if let Err(e) = self.tick(s.line) {
+                            self.scopes.pop();
+                            return Err(e);
+                        }
+                        {
+                            let s_map = self.scopes.last_mut().unwrap();
+                            s_map.clear();
+                            s_map.insert(var.clone(), Local { value: item, mutable: false, ty: None });
+                        }
+                        match self.block_inner(body) {
+                            Ok(Flow::Break) => break,
+                            Ok(Flow::Goto) => {
+                                out = Flow::Goto;
+                                break;
+                            }
+                            Ok(Flow::Return(v)) => {
+                                out = Flow::Return(v);
+                                break;
+                            }
+                            Ok(_) => {}
+                            Err(e) => {
+                                self.scopes.pop();
+                                return Err(e);
+                            }
+                        }
+                    }
+                    self.scopes.pop();
+                    if !matches!(out, Flow::Next) {
+                        return Ok(out);
                     }
                 }
             }
@@ -565,7 +742,7 @@ impl<'a> Exec<'a> {
             }
             StmtKind::Goto(name) => {
                 self.goto(name, s.line)?;
-                return Ok(Flow::Return(Value::Nil));
+                return Ok(Flow::Goto);
             }
             StmtKind::Return(e) => {
                 let v = match e {
@@ -589,6 +766,8 @@ impl<'a> Exec<'a> {
         let Some(next) = script.states.iter().position(|s| s.name == name) else {
             return Err(CryoError::new(line, format!("there is no state `{name}` in this script")));
         };
+        let prev_goto = self.goto_triggered;
+        self.goto_triggered = false;
         if let Some(cur) = self.inst.state {
             if let Some(f) = script.states[cur].handlers.get("exit") {
                 self.call_func(f, &[], line, true)?;
@@ -596,19 +775,105 @@ impl<'a> Exec<'a> {
         }
         self.inst.state = Some(next);
         self.inst.state_time = 0.0;
+        self.goto_triggered = false;
         if let Some(f) = script.states[next].handlers.get("enter") {
             self.call_func(f, &[], line, true)?;
         }
+        self.goto_triggered = true;
+        let _ = prev_goto;
         Ok(())
     }
 
-    fn loop_body(&mut self, var: &str, value: Value, body: &[Stmt]) -> R<Flow> {
-        let mut scope = HashMap::new();
-        scope.insert(var.to_string(), Local { value, mutable: false, ty: None });
-        self.scopes.push(scope);
-        let r = self.block_inner(body);
-        self.scopes.pop();
-        r
+    /// Evaluates LHS container/index once before RHS so `a[f()] += g()` has no duplicate side effects.
+    fn assign_compound(&mut self, target: &Expr, op: BinOp, value: &Expr, line: usize) -> R<()> {
+        match &target.kind {
+            ExprKind::Ident(name) => {
+                let cur = self.lookup(name, target.line)?;
+                let rhs = self.eval(value)?;
+                let v = binary(op, cur, rhs, line)?;
+                self.assign(target, v)
+            }
+            ExprKind::Index(obj, idx) => {
+                let base = self.eval(obj)?;
+                if let Value::Map(m) = &base {
+                    let k = self.eval(idx)?;
+                    let ks = key_of(&k, target.line)?;
+                    let cur = m.borrow().get(&ks).cloned().unwrap_or(Value::Nil);
+                    let rhs = self.eval(value)?;
+                    let v = binary(op, cur, rhs, line)?;
+                    return map_insert(m, ks, v, line);
+                }
+                let i = self.num(idx)?;
+                match base {
+                    Value::List(l) => {
+                        let slot = {
+                            let lb = l.borrow();
+                            index(i, lb.len(), target.line)?
+                        };
+                        let cur = l.borrow()[slot].clone();
+                        let rhs = self.eval(value)?;
+                        let v = binary(op, cur, rhs, line)?;
+                        let mut lb = l.borrow_mut();
+                        if slot >= lb.len() {
+                            return Err(CryoError::new(
+                                line,
+                                format!("index {slot} out of range (list length {})", lb.len()),
+                            ));
+                        }
+                        lb[slot] = v;
+                        Ok(())
+                    }
+                    other => Err(CryoError::new(
+                        target.line,
+                        format!("`{}` cannot be indexed", other.type_name()),
+                    )),
+                }
+            }
+            ExprKind::Member(obj, name) => {
+                let base = self.eval(obj)?;
+                match base {
+                    Value::Vec3(mut a) => {
+                        let idx = match name.as_str() {
+                            "x" => 0,
+                            "y" => 1,
+                            "z" => 2,
+                            _ => {
+                                return Err(CryoError::new(
+                                    target.line,
+                                    format!("`vec3` has no member `{name}` (use x, y or z)"),
+                                ))
+                            }
+                        };
+                        let rhs = self.eval(value)?;
+                        let Value::Num(n) = binary(op, Value::Num(a[idx]), rhs, line)? else {
+                            return Err(CryoError::new(
+                                line,
+                                format!("`{name}` of a vec3 must be `num`"),
+                            ));
+                        };
+                        a[idx] = n;
+                        self.assign(obj, Value::Vec3(a))
+                    }
+                    Value::Entity(_) | Value::Object(_) => {
+                        let cur = self.host.get_member(&base, name).map_err(|m| CryoError::new(target.line, m))?;
+                        let rhs = self.eval(value)?;
+                        let v = binary(op, cur, rhs, line)?;
+                        self.host.set_member(&base, name, v).map_err(|m| CryoError::new(line, m))
+                    }
+                    Value::Map(m) => {
+                        let cur = m.borrow().get(name).cloned().unwrap_or(Value::Nil);
+                        let rhs = self.eval(value)?;
+                        let v = binary(op, cur, rhs, line)?;
+                        map_insert(&m, name.clone(), v, line)
+                    }
+                    other => Err(CryoError::new(
+                        target.line,
+                        format!("cannot set `{name}` on `{}`", other.type_name()),
+                    )),
+                }
+            }
+            _ => Err(CryoError::new(target.line, "invalid assignment target")),
+        }
     }
 
     fn num(&mut self, e: &Expr) -> R<f64> {
@@ -717,6 +982,8 @@ impl<'a> Exec<'a> {
         }
         match name {
             "PI" => return Ok(Value::Num(std::f64::consts::PI)),
+            "TAU" => return Ok(Value::Num(std::f64::consts::TAU)),
+            "E" => return Ok(Value::Num(std::f64::consts::E)),
             _ => {}
         }
         if let Some(v) = self.host.global(name) {
@@ -729,7 +996,18 @@ impl<'a> Exec<'a> {
         let line = e.line;
         Ok(match &e.kind {
             ExprKind::Num(n) => Value::Num(*n),
-            ExprKind::Str(s) => Value::text(s),
+            ExprKind::Str(s) => Value::Text(s.clone()),
+            ExprKind::Interp(parts) => {
+                let mut out = String::new();
+                for part in parts {
+                    let v = self.eval(part)?;
+                    out.push_str(&v.to_string());
+                    if out.len() > MAX_STR_LEN {
+                        return Err(CryoError::new(line, "text is too long"));
+                    }
+                }
+                Value::text(out)
+            }
             ExprKind::Bool(b) => Value::Bool(*b),
             ExprKind::Nil => Value::Nil,
             ExprKind::Ident(name) => self.lookup(name, line)?,
@@ -759,6 +1037,21 @@ impl<'a> Exec<'a> {
                 }
             },
             ExprKind::Not(inner) => Value::Bool(!self.cond(inner)?),
+            ExprKind::Ternary(cond, then_e, else_e) => {
+                if self.cond(cond)? {
+                    self.eval(then_e)?
+                } else {
+                    self.eval(else_e)?
+                }
+            }
+            ExprKind::Binary(BinOp::Coalesce, a, b) => {
+                let lhs = self.eval(a)?;
+                if matches!(lhs, Value::Nil) {
+                    self.eval(b)?
+                } else {
+                    lhs
+                }
+            }
             ExprKind::Binary(BinOp::And, a, b) => Value::Bool(self.cond(a)? && self.cond(b)?),
             ExprKind::Binary(BinOp::Or, a, b) => Value::Bool(self.cond(a)? || self.cond(b)?),
             ExprKind::Binary(op, a, b) => {
@@ -775,7 +1068,10 @@ impl<'a> Exec<'a> {
                 if let Value::Map(m) = &base {
                     // a missing key reads as nil, so `if m["k"] == nil` works
                     let k = self.eval(idx)?;
-                    return Ok(m.borrow().get(&key_of(&k, line)?).cloned().unwrap_or(Value::Nil));
+                    return Ok(match &k {
+                        Value::Text(s) => m.borrow().get(&**s).cloned().unwrap_or(Value::Nil),
+                        _ => m.borrow().get(&key_of(&k, line)?).cloned().unwrap_or(Value::Nil),
+                    });
                 }
                 let i = self.num(idx)?;
                 match base {
@@ -784,8 +1080,11 @@ impl<'a> Exec<'a> {
                         l[index(i, l.len(), line)?].clone()
                     }
                     Value::Text(s) => {
-                        let chars: Vec<char> = s.chars().collect();
-                        Value::text(chars[index(i, chars.len(), line)?].to_string())
+                        let len = s.chars().count();
+                        let slot = index(i, len, line)?;
+                        let ch = s.chars().nth(slot).unwrap();
+                        let mut buf = [0u8; 4];
+                        Value::text(ch.encode_utf8(&mut buf))
                     }
                     other => {
                         return Err(CryoError::new(
@@ -795,20 +1094,25 @@ impl<'a> Exec<'a> {
                     }
                 }
             }
-            ExprKind::Call(callee, args) => {
-                let mut argv = Vec::with_capacity(args.len());
-                for a in args {
-                    argv.push(self.eval(a)?);
-                }
-                match &callee.kind {
-                    ExprKind::Ident(name) => self.call_global(name, &argv, line)?,
-                    ExprKind::Member(obj, name) => {
-                        let base = self.eval(obj)?;
-                        self.call_method(&base, name, &argv, line)?
+            ExprKind::Call(callee, args) => match &callee.kind {
+                ExprKind::Ident(name) => {
+                    let mut argv = Vec::with_capacity(args.len());
+                    for a in args {
+                        argv.push(self.eval(a)?);
                     }
-                    _ => return Err(CryoError::new(line, "this is not a function")),
+                    self.call_global(name, &argv, line)?
                 }
-            }
+                ExprKind::Member(obj, name) => {
+                    // Evaluate receiver before arguments
+                    let base = self.eval(obj)?;
+                    let mut argv = Vec::with_capacity(args.len());
+                    for a in args {
+                        argv.push(self.eval(a)?);
+                    }
+                    self.call_method(&base, name, &argv, line)?
+                }
+                _ => return Err(CryoError::new(line, "this is not a function")),
+            },
         })
     }
 
@@ -841,11 +1145,25 @@ impl<'a> Exec<'a> {
         match base {
             Value::List(l) => match (name, args) {
                 ("push", [v]) => {
-                    l.borrow_mut().push(v.clone());
+                    let mut lb = l.borrow_mut();
+                    if lb.len() >= MAX_LIST_LEN {
+                        return Err(err(format!("list is too large ({MAX_LIST_LEN} items)")));
+                    }
+                    lb.push(v.clone());
+                    Ok(Value::Nil)
+                }
+                ("extend", [Value::List(other)]) => {
+                    let extra = other.borrow().clone();
+                    let mut lb = l.borrow_mut();
+                    if lb.len() + extra.len() > MAX_LIST_LEN {
+                        return Err(err(format!("list is too large ({MAX_LIST_LEN} items)")));
+                    }
+                    lb.extend(extra);
                     Ok(Value::Nil)
                 }
                 ("pop", []) => Ok(l.borrow_mut().pop().unwrap_or(Value::Nil)),
                 ("len", []) => Ok(Value::Num(l.borrow().len() as f64)),
+                ("is_empty", []) => Ok(Value::Bool(l.borrow().is_empty())),
                 ("clear", []) => {
                     l.borrow_mut().clear();
                     Ok(Value::Nil)
@@ -858,10 +1176,19 @@ impl<'a> Exec<'a> {
                 }
                 ("insert", [Value::Num(i), v]) => {
                     let mut l = l.borrow_mut();
+                    if l.len() >= MAX_LIST_LEN {
+                        return Err(err(format!("list is too large ({MAX_LIST_LEN} items)")));
+                    }
                     let n = l.len();
                     let at = if *i == n as f64 { n } else { index(*i, n, line)? };
                     l.insert(at, v.clone());
                     Ok(Value::Nil)
+                }
+                ("slice", [Value::Num(from), Value::Num(to)]) if *from >= 0.0 && *to >= 0.0 => {
+                    let lb = l.borrow();
+                    let a = (*from as usize).min(lb.len());
+                    let b = (*to as usize).min(lb.len());
+                    Ok(Value::list(if a <= b { lb[a..b].to_vec() } else { vec![] }))
                 }
                 ("index_of", [v]) => Ok(Value::Num(
                     l.borrow().iter().position(|x| x == v).map(|i| i as f64).unwrap_or(-1.0),
@@ -880,7 +1207,10 @@ impl<'a> Exec<'a> {
                             _ => std::cmp::Ordering::Equal,
                         });
                     } else if l.iter().all(|v| matches!(v, Value::Text(_))) {
-                        l.sort_by_key(|a| a.to_string());
+                        l.sort_by(|a, b| match (a, b) {
+                            (Value::Text(a), Value::Text(b)) => a.cmp(b),
+                            _ => std::cmp::Ordering::Equal,
+                        });
                     } else {
                         return Err(err("`sort` needs a list of only numbers or only texts".into()));
                     }
@@ -895,11 +1225,25 @@ impl<'a> Exec<'a> {
             },
             Value::Map(m) => match (name, args) {
                 ("len", []) => Ok(Value::Num(m.borrow().len() as f64)),
+                ("is_empty", []) => Ok(Value::Bool(m.borrow().is_empty())),
+                ("has", [Value::Text(s)]) => Ok(Value::Bool(m.borrow().contains_key(&**s))),
                 ("has", [k]) => Ok(Value::Bool(m.borrow().contains_key(&key_of(k, line)?))),
+                ("get", [Value::Text(s), default]) => {
+                    Ok(m.borrow().get(&**s).cloned().unwrap_or_else(|| default.clone()))
+                }
                 ("get", [k, default]) => {
                     Ok(m.borrow().get(&key_of(k, line)?).cloned().unwrap_or_else(|| default.clone()))
                 }
+                ("remove", [Value::Text(s)]) => Ok(m.borrow_mut().remove(&**s).unwrap_or(Value::Nil)),
                 ("remove", [k]) => Ok(m.borrow_mut().remove(&key_of(k, line)?).unwrap_or(Value::Nil)),
+                ("merge", [Value::Map(other)]) => {
+                    let pairs: Vec<(String, Value)> =
+                        other.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                    for (k, v) in pairs {
+                        map_insert(m, k, v, line)?;
+                    }
+                    Ok(Value::Nil)
+                }
                 ("keys", []) => Ok(Value::list(m.borrow().keys().map(Value::text).collect())),
                 ("values", []) => Ok(Value::list(m.borrow().values().cloned().collect())),
                 ("clear", []) => {
@@ -932,8 +1276,50 @@ impl<'a> Exec<'a> {
             },
             Value::Vec3(v) => match (name, args) {
                 ("length", []) => Ok(Value::Num(vlen(*v))),
+                ("length_sq", []) => Ok(Value::Num(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])),
                 ("normalized", []) => Ok(Value::Vec3(vnorm(*v))),
-                _ => Err(err(format!("`vec3` has no method `{name}`"))),
+                ("distance", [Value::Vec3(b)]) => {
+                    Ok(Value::Num(vlen([v[0] - b[0], v[1] - b[1], v[2] - b[2]])))
+                }
+                ("dot", [Value::Vec3(b)]) => {
+                    Ok(Value::Num(v[0] * b[0] + v[1] * b[1] + v[2] * b[2]))
+                }
+                ("cross", [Value::Vec3(b)]) => Ok(Value::Vec3([
+                    v[1] * b[2] - v[2] * b[1],
+                    v[2] * b[0] - v[0] * b[2],
+                    v[0] * b[1] - v[1] * b[0],
+                ])),
+                ("lerp", [Value::Vec3(b), Value::Num(t)]) => Ok(Value::Vec3([
+                    v[0] + (b[0] - v[0]) * t,
+                    v[1] + (b[1] - v[1]) * t,
+                    v[2] + (b[2] - v[2]) * t,
+                ])),
+                ("reflect", [Value::Vec3(n)]) => {
+                    let n = vnorm(*n);
+                    let d = 2.0 * (v[0] * n[0] + v[1] * n[1] + v[2] * n[2]);
+                    Ok(Value::Vec3([v[0] - d * n[0], v[1] - d * n[1], v[2] - d * n[2]]))
+                }
+                ("project", [Value::Vec3(onto)]) => {
+                    let denom = onto[0] * onto[0] + onto[1] * onto[1] + onto[2] * onto[2];
+                    if denom < 1e-12 {
+                        Ok(Value::Vec3([0.0; 3]))
+                    } else {
+                        let k = (v[0] * onto[0] + v[1] * onto[1] + v[2] * onto[2]) / denom;
+                        Ok(Value::Vec3([onto[0] * k, onto[1] * k, onto[2] * k]))
+                    }
+                }
+                ("abs", []) => Ok(Value::Vec3([v[0].abs(), v[1].abs(), v[2].abs()])),
+                ("xz", []) => Ok(Value::Vec3([v[0], 0.0, v[2]])),
+                ("clamp_length", [Value::Num(max)]) => {
+                    let l = vlen(*v);
+                    if l > *max && l > 1e-12 {
+                        let k = max.max(0.0) / l;
+                        Ok(Value::Vec3([v[0] * k, v[1] * k, v[2] * k]))
+                    } else {
+                        Ok(Value::Vec3(*v))
+                    }
+                }
+                _ => Err(err(format!("`vec3` has no method `{name}` with these arguments"))),
             },
             Value::Entity(_) | Value::Object(_) => {
                 self.host.call(Some(base), name, args).map_err(err)
@@ -980,12 +1366,21 @@ impl<'a> Exec<'a> {
             ("sin", [Num(x)]) => Num(x.sin()),
             ("cos", [Num(x)]) => Num(x.cos()),
             ("tan", [Num(x)]) => Num(x.tan()),
+            ("asin", [Num(x)]) => Num(x.clamp(-1.0, 1.0).asin()),
+            ("acos", [Num(x)]) => Num(x.clamp(-1.0, 1.0).acos()),
+            ("atan", [Num(x)]) => Num(x.atan()),
             ("atan2", [Num(y), Num(x)]) => Num(y.atan2(*x)),
             ("sqrt", [Num(x)]) if *x >= 0.0 => Num(x.sqrt()),
             ("sqrt", [Num(_)]) => {
                 return Err(CryoError::new(line, "square root of a negative number"))
             }
             ("pow", [Num(a), Num(b)]) => Num(a.powf(*b)),
+            ("exp", [Num(x)]) => Num(x.exp()),
+            ("ln", [Num(x)]) if *x > 0.0 => Num(x.ln()),
+            ("ln", [Num(_)]) => {
+                return Err(CryoError::new(line, "logarithm of a non-positive number"))
+            }
+            ("fract", [Num(x)]) => Num(x.fract()),
             ("floor", [Num(x)]) => Num(x.floor()),
             ("ceil", [Num(x)]) => Num(x.ceil()),
             ("round", [Num(x)]) => Num(x.round()),
@@ -998,8 +1393,33 @@ impl<'a> Exec<'a> {
                 a[1] + (b[1] - a[1]) * t,
                 a[2] + (b[2] - a[2]) * t,
             ]),
+            ("lerp_angle", [Num(a), Num(b), Num(t)]) => {
+                let diff = ((b - a + 180.0).rem_euclid(360.0)) - 180.0;
+                Num(a + diff * t)
+            }
+            ("damp", [Num(a), Num(b), Num(lambda), Num(dt)]) => {
+                let t = 1.0 - (-lambda.max(0.0) * dt.max(0.0)).exp();
+                Num(a + (b - a) * t)
+            }
+            ("damp", [Vec3(a), Vec3(b), Num(lambda), Num(dt)]) => {
+                let t = 1.0 - (-lambda.max(0.0) * dt.max(0.0)).exp();
+                Vec3([
+                    a[0] + (b[0] - a[0]) * t,
+                    a[1] + (b[1] - a[1]) * t,
+                    a[2] + (b[2] - a[2]) * t,
+                ])
+            }
+            ("remap", [Num(v), Num(a1), Num(b1), Num(a2), Num(b2)]) => {
+                let t = if (b1 - a1).abs() < 1e-12 { 0.0 } else { (v - a1) / (b1 - a1) };
+                Num(a2 + (b2 - a2) * t)
+            }
             ("random", []) => Num(self.random()),
             ("random", [Num(a), Num(b)]) => Num(a + (b - a) * self.random()),
+            ("seed_random", [Num(seed)]) => {
+                let s = seed.to_bits() ^ 0x9E3779B97F4A7C15;
+                self.inst.rng = if s == 0 { 1 } else { s };
+                Nil
+            }
             ("length", [Vec3(v)]) => Num(vlen(*v)),
             ("normalize", [Vec3(v)]) => Vec3(vnorm(*v)),
             ("dot", [Vec3(a), Vec3(b)]) => Num(a[0] * b[0] + a[1] * b[1] + a[2] * b[2]),
@@ -1060,12 +1480,18 @@ impl<'a> Exec<'a> {
                 let t = t.clamp(0.0, 1.0);
                 Num(t * t * (3.0 - 2.0 * t))
             }
+            ("smoothstep", [Num(e0), Num(e1), Num(x)]) => {
+                let t = if (e1 - e0).abs() < 1e-12 { 0.0 } else { ((x - e0) / (e1 - e0)).clamp(0.0, 1.0) };
+                Num(t * t * (3.0 - 2.0 * t))
+            }
             ("deg", [Num(r)]) => Num(r.to_degrees()),
             ("rad", [Num(d)]) => Num(d.to_radians()),
             ("wrap", [Num(x), Num(lo), Num(hi)]) if hi > lo => Num(lo + (x - lo).rem_euclid(hi - lo)),
-            ("random_int", [Num(a), Num(b)]) if b >= a => {
-                let span = (b.floor() - a.ceil() + 1.0).max(1.0);
-                Num(a.ceil() + (self.random() * span).floor().min(span - 1.0))
+            ("random_int", [Num(a), Num(b)]) if b.floor() >= a.ceil() => {
+                let lo = a.ceil();
+                let hi = b.floor();
+                let span = (hi - lo + 1.0).max(1.0);
+                Num(lo + (self.random() * span).floor().min(span - 1.0))
             }
             ("choose", [List(l)]) => {
                 let l = l.borrow();
@@ -1145,11 +1571,23 @@ fn binary(op: BinOp, a: Value, b: Value, line: usize) -> R<Value> {
         }
         (Div, Num(x), Num(y)) => Num(x / y),
         (Mod, Num(x), Num(y)) => Num(x.rem_euclid(*y)),
+        (Pow, Num(x), Num(y)) => Num(x.powf(*y)),
+        (BitAnd, Num(x), Num(y)) => Num(((*x as i64) & (*y as i64)) as f64),
+        (BitOr, Num(x), Num(y)) => Num(((*x as i64) | (*y as i64)) as f64),
+        (BitXor, Num(x), Num(y)) => Num(((*x as i64) ^ (*y as i64)) as f64),
+        (Shl, Num(x), Num(y)) => Num(((*x as i64).wrapping_shl((*y as u32) & 63)) as f64),
+        (Shr, Num(x), Num(y)) => Num(((*x as i64).wrapping_shr((*y as u32) & 63)) as f64),
         (Lt, Num(x), Num(y)) => Bool(x < y),
         (Le, Num(x), Num(y)) => Bool(x <= y),
         (Gt, Num(x), Num(y)) => Bool(x > y),
         (Ge, Num(x), Num(y)) => Bool(x >= y),
-        (Add, Text(_), _) | (Add, _, Text(_)) => Value::text(format!("{a}{b}")),
+        (Add, Text(_), _) | (Add, _, Text(_)) => {
+            let s = format!("{a}{b}");
+            if s.len() > MAX_STR_LEN {
+                return Err(CryoError::new(line, "text is too long"));
+            }
+            Value::text(s)
+        }
         (Add, Vec3(x), Vec3(y)) => Vec3([x[0] + y[0], x[1] + y[1], x[2] + y[2]]),
         (Sub, Vec3(x), Vec3(y)) => Vec3([x[0] - y[0], x[1] - y[1], x[2] - y[2]]),
         (Mul, Vec3(x), Vec3(y)) => Vec3([x[0] * y[0], x[1] * y[1], x[2] * y[2]]),
@@ -1165,6 +1603,12 @@ fn binary(op: BinOp, a: Value, b: Value, line: usize) -> R<Value> {
                 Mul => "*",
                 Div => "/",
                 Mod => "%",
+                Pow => "**",
+                BitAnd => "&",
+                BitOr => "|",
+                BitXor => "^",
+                Shl => "<<",
+                Shr => ">>",
                 Lt => "<",
                 Le => "<=",
                 Gt => ">",

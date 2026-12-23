@@ -6,6 +6,7 @@ use crate::CryoError;
 pub enum Tok {
     Num(f64),
     Str(String),
+    FStr(String),
     Ident(String),
     // keywords
     Script,
@@ -42,18 +43,27 @@ pub enum Tok {
     DotDot,
     Colon,
     Semi,
+    Question,
+    QuestionQuestion,
     Arrow,
     FatArrow,
     Plus,
     Minus,
     Star,
+    StarStar,
     Slash,
     Percent,
+    Amp,
+    Pipe,
+    Caret,
+    Shl,
+    Shr,
     Assign,
     PlusEq,
     MinusEq,
     StarEq,
     SlashEq,
+    PercentEq,
     Eq,
     Ne,
     Lt,
@@ -135,23 +145,158 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CryoError> {
                     i += 1;
                 }
             }
-            '0'..='9' => {
-                let start = i;
-                while i < chars.len() && chars[i].is_ascii_digit() {
-                    i += 1;
-                }
-                // decimal part (but not the `..` operator)
-                if i + 1 < chars.len() && chars[i] == '.' && chars[i + 1].is_ascii_digit() {
-                    i += 1;
-                    while i < chars.len() && chars[i].is_ascii_digit() {
+            '/' if next == '*' => {
+                let start_line = line;
+                i += 2;
+                let mut closed = false;
+                while i < chars.len() {
+                    if chars[i] == '\n' {
+                        line += 1;
+                        newline = true;
+                        i += 1;
+                    } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
+                        i += 2;
+                        closed = true;
+                        break;
+                    } else {
                         i += 1;
                     }
                 }
-                let s: String = chars[start..i].iter().collect();
-                let n = s
-                    .parse::<f64>()
-                    .map_err(|_| CryoError::new(line, format!("invalid number: {s}")))?;
-                push!(Tok::Num(n));
+                if !closed {
+                    return Err(CryoError::new(start_line, "block comment is missing closing `*/`"));
+                }
+            }
+            '0'..='9' => {
+                if c == '0' && matches!(next, 'x' | 'X') {
+                    i += 2;
+                    let start = i;
+                    let mut hex = String::new();
+                    while i < chars.len() && (chars[i].is_ascii_hexdigit() || chars[i] == '_') {
+                        if chars[i] != '_' {
+                            hex.push(chars[i]);
+                        }
+                        i += 1;
+                    }
+                    if hex.is_empty() {
+                        return Err(CryoError::new(line, "invalid hex number after `0x`"));
+                    }
+                    let _ = start;
+                    let n = u64::from_str_radix(&hex, 16)
+                        .map_err(|_| CryoError::new(line, format!("invalid hex number: 0x{hex}")))?;
+                    push!(Tok::Num(n as f64));
+                } else {
+                    let mut s = String::new();
+                    while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '_') {
+                        if chars[i] != '_' {
+                            s.push(chars[i]);
+                        }
+                        i += 1;
+                    }
+                    // decimal part (but not the `..` operator)
+                    if i + 1 < chars.len() && chars[i] == '.' && chars[i + 1].is_ascii_digit() {
+                        s.push('.');
+                        i += 1;
+                        while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '_') {
+                            if chars[i] != '_' {
+                                s.push(chars[i]);
+                            }
+                            i += 1;
+                        }
+                    }
+                    let n = s
+                        .parse::<f64>()
+                        .map_err(|_| CryoError::new(line, format!("invalid number: {s}")))?;
+                    push!(Tok::Num(n));
+                }
+            }
+            'f' if next == '"' => {
+                i += 2;
+                let mut s = String::new();
+                let mut brace_depth = 0usize;
+                let mut in_inner_str = false;
+                loop {
+                    if i >= chars.len() || chars[i] == '\n' {
+                        return Err(CryoError::new(line, "text is missing its closing quote"));
+                    }
+                    if brace_depth > 0 {
+                        let ch = chars[i];
+                        if in_inner_str {
+                            if ch == '\\' {
+                                s.push(ch);
+                                i += 1;
+                                if i >= chars.len() {
+                                    return Err(CryoError::new(line, "text is missing its closing quote"));
+                                }
+                                if chars[i] == '\n' {
+                                    line += 1;
+                                }
+                                s.push(chars[i]);
+                                i += 1;
+                                continue;
+                            }
+                            if ch == '"' {
+                                in_inner_str = false;
+                            }
+                            s.push(ch);
+                            i += 1;
+                        } else {
+                            match ch {
+                                '"' => in_inner_str = true,
+                                '{' => brace_depth += 1,
+                                '}' => brace_depth -= 1,
+                                _ => {}
+                            }
+                            s.push(ch);
+                            i += 1;
+                        }
+                        continue;
+                    }
+                    match chars[i] {
+                        '"' => {
+                            i += 1;
+                            break;
+                        }
+                        '{' => {
+                            brace_depth += 1;
+                            s.push('{');
+                            i += 1;
+                        }
+                        '\\' => {
+                            i += 1;
+                            match chars.get(i) {
+                                Some('n') => s.push('\n'),
+                                Some('t') => s.push('\t'),
+                                Some('r') => s.push('\r'),
+                                Some('0') => s.push('\0'),
+                                Some('\n') => {
+                                    line += 1;
+                                    s.push('\n');
+                                }
+                                Some('{') => {
+                                    s.push('\\');
+                                    s.push('{');
+                                }
+                                Some('}') => {
+                                    s.push('\\');
+                                    s.push('}');
+                                }
+                                Some(&c) => s.push(c),
+                                None => {
+                                    return Err(CryoError::new(
+                                        line,
+                                        "text is missing its closing quote",
+                                    ));
+                                }
+                            }
+                            i += 1;
+                        }
+                        c => {
+                            s.push(c);
+                            i += 1;
+                        }
+                    }
+                }
+                push!(Tok::FStr(s));
             }
             '"' => {
                 i += 1;
@@ -170,8 +315,19 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CryoError> {
                             match chars.get(i) {
                                 Some('n') => s.push('\n'),
                                 Some('t') => s.push('\t'),
+                                Some('r') => s.push('\r'),
+                                Some('0') => s.push('\0'),
+                                Some('\n') => {
+                                    line += 1;
+                                    s.push('\n');
+                                }
                                 Some(&c) => s.push(c),
-                                None => {}
+                                None => {
+                                    return Err(CryoError::new(
+                                        line,
+                                        "text is missing its closing quote",
+                                    ));
+                                }
                             }
                             i += 1;
                         }
@@ -198,7 +354,12 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CryoError> {
                     ('+', '=') => (Tok::PlusEq, 2),
                     ('-', '=') => (Tok::MinusEq, 2),
                     ('*', '=') => (Tok::StarEq, 2),
+                    ('*', '*') => (Tok::StarStar, 2),
                     ('/', '=') => (Tok::SlashEq, 2),
+                    ('%', '=') => (Tok::PercentEq, 2),
+                    ('?', '?') => (Tok::QuestionQuestion, 2),
+                    ('<', '<') => (Tok::Shl, 2),
+                    ('>', '>') => (Tok::Shr, 2),
                     ('=', '=') => (Tok::Eq, 2),
                     ('=', '>') => (Tok::FatArrow, 2),
                     ('!', '=') => (Tok::Ne, 2),
@@ -214,11 +375,15 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CryoError> {
                     ('.', _) => (Tok::Dot, 1),
                     (':', _) => (Tok::Colon, 1),
                     (';', _) => (Tok::Semi, 1),
+                    ('?', _) => (Tok::Question, 1),
                     ('+', _) => (Tok::Plus, 1),
                     ('-', _) => (Tok::Minus, 1),
                     ('*', _) => (Tok::Star, 1),
                     ('/', _) => (Tok::Slash, 1),
                     ('%', _) => (Tok::Percent, 1),
+                    ('&', _) => (Tok::Amp, 1),
+                    ('|', _) => (Tok::Pipe, 1),
+                    ('^', _) => (Tok::Caret, 1),
                     ('=', _) => (Tok::Assign, 1),
                     ('<', _) => (Tok::Lt, 1),
                     ('>', _) => (Tok::Gt, 1),

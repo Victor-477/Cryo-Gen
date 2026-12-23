@@ -112,7 +112,7 @@ fn obb(a: &Body, ha: Vec3, b: &Body, hb: Vec3) -> Option<(Vec3, f32)> {
     let ax = [ma.x_axis, ma.y_axis, ma.z_axis];
     let bx = [mb.x_axis, mb.y_axis, mb.z_axis];
     let d = a.pos - b.pos;
-    let mut best: Option<(Vec3, f32)> = None;
+    let mut best: Option<(Vec3, f32, f32)> = None;
     let mut test = |axis: Vec3, penalty: f32| -> bool {
         let len = axis.length();
         if len < 1e-5 {
@@ -126,9 +126,10 @@ fn obb(a: &Body, ha: Vec3, b: &Body, hb: Vec3) -> Option<(Vec3, f32)> {
         if overlap <= 0.0 {
             return false;
         }
-        // slight preference for face axes (more stable contacts)
-        if best.map(|(_, o)| overlap * penalty < o).unwrap_or(true) {
-            best = Some((l * sign(dist), overlap * penalty));
+        // slight preference for face axes (more stable contacts), without inflating push-out depth
+        let score = overlap * penalty;
+        if best.map(|(_, _, s)| score < s).unwrap_or(true) {
+            best = Some((l * sign(dist), overlap, score));
         }
         true
     };
@@ -144,7 +145,7 @@ fn obb(a: &Body, ha: Vec3, b: &Body, hb: Vec3) -> Option<(Vec3, f32)> {
             }
         }
     }
-    best
+    best.map(|(n, depth, _)| (n, depth))
 }
 
 /// Returns (normal pointing from B to A, depth) if they overlap.
@@ -312,11 +313,22 @@ fn closest_on_triangle(p: Vec3, t: &[Vec3; 3]) -> Vec3 {
 /// Returns the direction that moves the box out, and how far.
 fn box_triangle(half: Vec3, t: &[Vec3; 3]) -> Option<(Vec3, f32)> {
     let edges = [t[1] - t[0], t[2] - t[1], t[0] - t[2]];
-    let mut axes: Vec<Vec3> = vec![edges[0].cross(edges[1]), Vec3::X, Vec3::Y, Vec3::Z];
-    for e in edges {
-        axes.extend([Vec3::X.cross(e), Vec3::Y.cross(e), Vec3::Z.cross(e)]);
-    }
-    let mut best: Option<(Vec3, f32)> = None;
+    let axes = [
+        edges[0].cross(edges[1]),
+        Vec3::X,
+        Vec3::Y,
+        Vec3::Z,
+        Vec3::X.cross(edges[0]),
+        Vec3::Y.cross(edges[0]),
+        Vec3::Z.cross(edges[0]),
+        Vec3::X.cross(edges[1]),
+        Vec3::Y.cross(edges[1]),
+        Vec3::Z.cross(edges[1]),
+        Vec3::X.cross(edges[2]),
+        Vec3::Y.cross(edges[2]),
+        Vec3::Z.cross(edges[2]),
+    ];
+    let mut best: Option<(Vec3, f32, f32)> = None;
     for (i, axis) in axes.into_iter().enumerate() {
         let len = axis.length();
         if len < 1e-6 {
@@ -331,13 +343,14 @@ fn box_triangle(half: Vec3, t: &[Vec3; 3]) -> Option<(Vec3, f32)> {
         }
         // the triangle sits on one side of the box centre: leave through the other
         let (dir, depth) = if tmin + tmax > 0.0 { (-l, r - tmin) } else { (l, tmax + r) };
-        // slight preference for the triangle's own face (i == 0): steadier floors and walls
+        // slight preference for the triangle's own face (i == 0), without inflating penetration depth
         let weight = if i == 0 { 1.0 } else { 1.05 };
-        if best.map(|(_, d)| depth * weight < d).unwrap_or(true) {
-            best = Some((dir, depth * weight));
+        let score = depth * weight;
+        if best.map(|(_, _, s)| score < s).unwrap_or(true) {
+            best = Some((dir, depth, score));
         }
     }
-    best
+    best.map(|(dir, depth, _)| (dir, depth))
 }
 
 /// Where a body touches something that pushes it along `normal`.
@@ -478,6 +491,147 @@ pub fn raycast(scene: &Scene, origin: Vec3, dir: Vec3, max: f32, ignore: Option<
     RayWorld::new(scene).cast(origin, dir, max, ignore.as_slice())
 }
 
+/// Returns all solid hits along a ray, sorted nearest first, filtered by optional `mask` bitmask.
+pub fn raycast_all(
+    scene: &Scene,
+    origin: Vec3,
+    dir: Vec3,
+    max: f32,
+    ignore: Option<u64>,
+    mask: u32,
+) -> Vec<(u64, f32, Vec3)> {
+    let d = dir.normalize_or_zero();
+    if d == Vec3::ZERO {
+        return vec![];
+    }
+    let world = RayWorld::new(scene);
+    let mut hits = vec![];
+    for b in &world.bodies {
+        if b.trigger || ignore == Some(b.id) {
+            continue;
+        }
+        if let Some(p) = scene.get(b.id).and_then(|e| e.physics.as_ref()) {
+            if (mask & (1u32 << p.layer.min(15))) == 0 {
+                continue;
+            }
+        }
+        if let Some((t, n)) = ray_body(b, origin, d, max) {
+            if t <= max {
+                hits.push((b.id, t, n));
+            }
+        }
+    }
+    hits.sort_by(|a, b| a.1.total_cmp(&b.1));
+    hits
+}
+
+/// Returns all solid (non-trigger) entity IDs whose collider overlaps the sphere `(center, radius)`,
+/// filtered by collision layer `mask` bitmask.
+pub fn overlap_sphere(
+    scene: &Scene,
+    center: Vec3,
+    radius: f32,
+    ignore: Option<u64>,
+    mask: u32,
+) -> Vec<u64> {
+    let probe = Body {
+        idx: usize::MAX,
+        id: 0,
+        pos: center,
+        rot: Quat::IDENTITY,
+        aligned: true,
+        col: Col::Sphere { r: radius.max(0.001) },
+        dynamic: true,
+        trigger: false,
+        spin: false,
+        parent_inv: Mat4::IDENTITY,
+    };
+    let mut out = vec![];
+    for b in gather(scene) {
+        if b.trigger || ignore == Some(b.id) {
+            continue;
+        }
+        if let Some(p) = scene.get(b.id).and_then(|e| e.physics.as_ref()) {
+            if (mask & (1u32 << p.layer.min(15))) == 0 {
+                continue;
+            }
+        }
+        if overlap(&probe, &b).is_some() {
+            out.push(b.id);
+        }
+    }
+    out
+}
+
+fn ray_body(b: &Body, origin: Vec3, d: Vec3, max: f32) -> Option<(f32, Vec3)> {
+    match &b.col {
+        Col::Sphere { r } => {
+            let oc = origin - b.pos;
+            let half_b = oc.dot(d);
+            let disc = half_b * half_b - (oc.length_squared() - r * r);
+            let t = -half_b - disc.max(0.0).sqrt();
+            (disc >= 0.0 && t >= 0.0).then(|| (t, (origin + d * t - b.pos).normalize_or(Vec3::Y)))
+        }
+        Col::Box { half } => {
+            let inv = b.rot.inverse();
+            let (o, dl) = (inv * (origin - b.pos), inv * d);
+            let (mut t0, mut t1, mut axis) = (f32::NEG_INFINITY, f32::INFINITY, 0);
+            let mut miss = false;
+            for i in 0..3 {
+                if dl[i].abs() < 1e-7 {
+                    miss |= o[i].abs() > half[i];
+                    continue;
+                }
+                let (a, c) = ((-half[i] - o[i]) / dl[i], (half[i] - o[i]) / dl[i]);
+                let (near, far) = (a.min(c), a.max(c));
+                if near > t0 {
+                    t0 = near;
+                    axis = i;
+                }
+                t1 = t1.min(far);
+            }
+            (!miss && t0 <= t1 && t0 >= 0.0).then(|| {
+                let mut n = Vec3::ZERO;
+                n[axis] = -sign(dl[axis]);
+                (t0, b.rot * n)
+            })
+        }
+        Col::Mesh { tris } => {
+            let mut nearest: Option<(f32, Vec3)> = None;
+            for t in tris {
+                let (e1, e2) = (t[1] - t[0], t[2] - t[0]);
+                let p = d.cross(e2);
+                let det = e1.dot(p);
+                if det.abs() < 1e-8 {
+                    continue;
+                }
+                let s = origin - t[0];
+                let u = s.dot(p) / det;
+                let q = s.cross(e1);
+                let v = d.dot(q) / det;
+                let dist = e2.dot(q) / det;
+                if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && dist >= 0.0 && nearest.map(|n| dist < n.0).unwrap_or(true) {
+                    let n = e1.cross(e2).normalize_or(Vec3::Y);
+                    nearest = Some((dist, if n.dot(d) > 0.0 { -n } else { n }));
+                }
+            }
+            nearest
+        }
+        Col::Height { field, inv, .. } => {
+            let lo = inv.transform_point3(origin);
+            let ld = inv.transform_vector3(d);
+            let scale = ld.length();
+            if scale < 1e-7 {
+                return None;
+            }
+            let t = field.raycast(lo, ld / scale, max * scale)? / scale;
+            let lp = lo + ld * t;
+            let n = (inv.transpose().transform_vector3(field.normal(lp.x, lp.z))).normalize_or(Vec3::Y);
+            Some((t, n))
+        }
+    }
+}
+
 /// The solid bodies of a scene gathered once, for many rays in the same frame
 /// (feet looking for the ground).
 pub struct RayWorld {
@@ -596,6 +750,7 @@ pub fn step(scene: &mut Scene, dt: f32) -> Vec<Contact> {
         }
     }
 
+    let mut seen_contacts: std::collections::HashSet<(u64, u64)> = std::collections::HashSet::new();
     for _ in 0..SUB {
         // integration
         for e in &mut scene.entities {
@@ -648,10 +803,8 @@ pub fn step(scene: &mut Scene, dt: f32) -> Vec<Contact> {
             scene.set_world_pose(id, pos, (Quat::from_scaled_axis(w * h) * rot).normalize());
         }
 
-        // collisions
+        // collisions: X-axis Sweep-and-Prune (SAP) broad-phase turns O(N^2) into O(N log N)
         let mut bodies = gather(scene);
-        // broad phase: only moving bodies start a pair, and only bodies whose bounding
-        // spheres touch go on to the exact test
         let reach: Vec<f32> = bodies
             .iter()
             .map(|b| match &b.col {
@@ -660,95 +813,134 @@ pub fn step(scene: &mut Scene, dt: f32) -> Vec<Contact> {
                 Col::Mesh { .. } | Col::Height { .. } => f32::INFINITY,
             })
             .collect();
-        let movers: Vec<usize> = (0..bodies.len()).filter(|i| bodies[*i].dynamic).collect();
-        for &i in &movers {
-            for j in 0..bodies.len() {
-                if j == i || (bodies[j].dynamic && j < i) {
-                    continue;
-                }
-                let far = reach[i] + reach[j];
-                if far.is_finite() && bodies[i].pos.distance_squared(bodies[j].pos) > far * far {
-                    continue;
-                }
-                // collision layers
-                let (ei, ej) = (bodies[i].idx, bodies[j].idx);
-                if let (Some(pi), Some(pj)) = (scene.entities[ei].physics.as_ref(), scene.entities[ej].physics.as_ref()) {
-                    if !pi.meets(pj) {
-                        continue;
-                    }
-                }
-                let Some((n, depth)) = overlap(&bodies[i], &bodies[j]) else { continue };
-                let pair = (bodies[i].id, bodies[j].id);
-                if !contacts.iter().any(|c| (c.a, c.b) == pair) {
-                    contacts.push(Contact { a: pair.0, b: pair.1, normal: n });
-                }
-                if bodies[i].trigger || bodies[j].trigger {
-                    continue;
-                }
-                let (wi, wj) = match (bodies[i].dynamic, bodies[j].dynamic) {
-                    (true, true) => (0.5, 0.5),
-                    (true, false) => (1.0, 0.0),
-                    _ => (0.0, 1.0),
-                };
-                let (di, dj) = (n * depth * wi, -n * depth * wj);
-                bodies[i].pos += di;
-                bodies[j].pos += dj;
-                let (ii, ij) = (bodies[i].idx, bodies[j].idx);
-                scene.entities[ii].position += bodies[i].parent_inv.transform_vector3(di);
-                scene.entities[ij].position += bodies[j].parent_inv.transform_vector3(dj);
+        let mut bounded: Vec<(f32, f32, usize)> = Vec::with_capacity(bodies.len());
+        let mut unbounded: Vec<usize> = vec![];
+        for (idx, b) in bodies.iter().enumerate() {
+            let r = reach[idx];
+            if r.is_finite() {
+                // Small slop keeps near-touching neighbors paired after sequential push-outs.
+                let pad = r + 0.15;
+                bounded.push((b.pos.x - pad, b.pos.x + pad, idx));
+            } else {
+                unbounded.push(idx);
+            }
+        }
+        bounded.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
 
-                let vi = scene.entities[ii].physics.as_ref().map(|p| p.velocity).unwrap_or_default();
-                let vj = scene.entities[ij].physics.as_ref().map(|p| p.velocity).unwrap_or_default();
-                let rel = (vi - vj).dot(n);
-                let bounce = scene.entities[ii]
-                    .physics
-                    .as_ref()
-                    .map(|p| p.bounciness)
-                    .unwrap_or(0.0)
-                    .max(scene.entities[ij].physics.as_ref().map(|p| p.bounciness).unwrap_or(0.0));
-                let friction = scene.entities[ii]
-                    .physics
-                    .as_ref()
-                    .map(|p| p.friction)
-                    .unwrap_or(0.5)
-                    .min(scene.entities[ij].physics.as_ref().map(|p| p.friction).unwrap_or(0.5));
+        let mut pairs: Vec<(usize, usize)> = Vec::new();
+        for a in 0..bounded.len() {
+            let (_, max_x, ia) = bounded[a];
+            let dyn_a = bodies[ia].dynamic;
+            for b in (a + 1)..bounded.len() {
+                let (min_x, _, ib) = bounded[b];
+                if min_x > max_x {
+                    break;
+                }
+                let dyn_b = bodies[ib].dynamic;
+                if !dyn_a && !dyn_b {
+                    continue;
+                }
+                let (i, j) = if dyn_a { (ia, ib) } else { (ib, ia) };
+                let far = reach[i] + reach[j] + 0.3;
+                if bodies[i].pos.distance_squared(bodies[j].pos) <= far * far {
+                    pairs.push((i, j));
+                }
+            }
+        }
+        if !unbounded.is_empty() {
+            for (i, b) in bodies.iter().enumerate() {
+                if b.dynamic {
+                    for &j in &unbounded {
+                        pairs.push((i, j));
+                    }
+                }
+            }
+        }
 
-                for (idx, w, normal, bi, other_v) in [(ii, wi, n, i, vj), (ij, wj, -n, j, vi)] {
-                    if w == 0.0 {
-                        continue;
-                    }
-                    let Some(p) = scene.entities[idx].physics.as_mut() else { continue };
-                    if bodies[bi].spin {
-                        let (mut v, mut spin) = (p.velocity, p.angular);
-                        spin_response(&bodies[bi], &mut v, &mut spin, normal, other_v, bounce, friction);
-                        // lying still on something: stop the last tremble
-                        if normal.y > 0.6 {
-                            p.grounded = true;
-                            if spin.length_squared() < 0.02 && v.length_squared() < 0.02 {
-                                spin = Vec3::ZERO;
-                            } else {
-                                spin *= 1.0 - (2.0 * h).min(1.0);
-                            }
-                        }
-                        p.velocity = v;
-                        p.angular = spin;
-                        continue;
-                    }
-                    if rel < 0.0 {
-                        // removes the approach velocity (with optional bounce)
-                        let vn = p.velocity.dot(normal);
-                        let restitution = if vn.abs() > 1.0 { bounce } else { 0.0 };
-                        if vn < 0.0 {
-                            p.velocity -= normal * vn * (1.0 + restitution);
-                        }
-                    }
+        for (i, j) in pairs {
+            let far = reach[i] + reach[j];
+            if far.is_finite() && bodies[i].pos.distance_squared(bodies[j].pos) > far * far {
+                continue;
+            }
+            // collision layers
+            let (ei, ej) = (bodies[i].idx, bodies[j].idx);
+            if let (Some(pi), Some(pj)) = (scene.entities[ei].physics.as_ref(), scene.entities[ej].physics.as_ref()) {
+                if !pi.meets(pj) {
+                    continue;
+                }
+            }
+            let Some((n, depth)) = overlap(&bodies[i], &bodies[j]) else { continue };
+            let pair = (bodies[i].id, bodies[j].id);
+            let key = (pair.0.min(pair.1), pair.0.max(pair.1));
+            if seen_contacts.insert(key) {
+                contacts.push(Contact { a: pair.0, b: pair.1, normal: n });
+            }
+            if bodies[i].trigger || bodies[j].trigger {
+                continue;
+            }
+            let (wi, wj) = match (bodies[i].dynamic, bodies[j].dynamic) {
+                (true, true) => (0.5, 0.5),
+                (true, false) => (1.0, 0.0),
+                _ => (0.0, 1.0),
+            };
+            let (di, dj) = (n * depth * wi, -n * depth * wj);
+            bodies[i].pos += di;
+            bodies[j].pos += dj;
+            let (ii, ij) = (bodies[i].idx, bodies[j].idx);
+            scene.entities[ii].position += bodies[i].parent_inv.transform_vector3(di);
+            scene.entities[ij].position += bodies[j].parent_inv.transform_vector3(dj);
+
+            let vi = scene.entities[ii].physics.as_ref().map(|p| p.velocity).unwrap_or_default();
+            let vj = scene.entities[ij].physics.as_ref().map(|p| p.velocity).unwrap_or_default();
+            let rel = (vi - vj).dot(n);
+            let bounce = scene.entities[ii]
+                .physics
+                .as_ref()
+                .map(|p| p.bounciness)
+                .unwrap_or(0.0)
+                .max(scene.entities[ij].physics.as_ref().map(|p| p.bounciness).unwrap_or(0.0));
+            let friction = scene.entities[ii]
+                .physics
+                .as_ref()
+                .map(|p| p.friction)
+                .unwrap_or(0.5)
+                .min(scene.entities[ij].physics.as_ref().map(|p| p.friction).unwrap_or(0.5));
+
+            for (idx, w, normal, bi, other_v) in [(ii, wi, n, i, vj), (ij, wj, -n, j, vi)] {
+                if w == 0.0 {
+                    continue;
+                }
+                let Some(p) = scene.entities[idx].physics.as_mut() else { continue };
+                if bodies[bi].spin {
+                    let (mut v, mut spin) = (p.velocity, p.angular);
+                    spin_response(&bodies[bi], &mut v, &mut spin, normal, other_v, bounce, friction);
+                    // lying still on something: stop the last tremble
                     if normal.y > 0.6 {
                         p.grounded = true;
-                        // ground friction
-                        let k = (1.0 - friction * 6.0 * h).clamp(0.0, 1.0);
-                        p.velocity.x *= k;
-                        p.velocity.z *= k;
+                        if spin.length_squared() < 0.02 && v.length_squared() < 0.02 {
+                            spin = Vec3::ZERO;
+                        } else {
+                            spin *= 1.0 - (2.0 * h).min(1.0);
+                        }
                     }
+                    p.velocity = v;
+                    p.angular = spin;
+                    continue;
+                }
+                if rel < 0.0 {
+                    // removes the approach velocity (with optional bounce)
+                    let vn = p.velocity.dot(normal);
+                    let restitution = if vn.abs() > 1.0 { bounce } else { 0.0 };
+                    if vn < 0.0 {
+                        p.velocity -= normal * vn * (1.0 + restitution);
+                    }
+                }
+                if normal.y > 0.6 {
+                    p.grounded = true;
+                    // ground friction
+                    let k = (1.0 - friction * 6.0 * h).clamp(0.0, 1.0);
+                    p.velocity.x *= k;
+                    p.velocity.z *= k;
                 }
             }
         }
@@ -994,5 +1186,44 @@ mod tests {
             step(&mut s, 1.0 / 60.0);
         }
         println!("PHYSICS 440 bodies: {:.2} ms per frame", t.elapsed().as_secs_f64() * 1000.0 / 120.0);
+    }
+
+    #[test]
+    fn sap_broad_phase_resolves_dynamic_pairs_and_raycast_all_overlap_sphere() {
+        let mut s = Scene::empty();
+        let a = s.add_mesh(Shape::Sphere);
+        {
+            let e = s.get_mut(a).unwrap();
+            e.position = Vec3::new(-1.0, 0.0, 0.0);
+            let mut p = Physics::new(BodyKind::Dynamic, ColliderShape::Sphere);
+            p.use_gravity = false;
+            p.velocity = Vec3::new(4.0, 0.0, 0.0);
+            e.physics = Some(p);
+        }
+        let b = s.add_mesh(Shape::Sphere);
+        {
+            let e = s.get_mut(b).unwrap();
+            e.position = Vec3::new(1.0, 0.0, 0.0);
+            let mut p = Physics::new(BodyKind::Dynamic, ColliderShape::Sphere);
+            p.use_gravity = false;
+            p.velocity = Vec3::new(-4.0, 0.0, 0.0);
+            e.physics = Some(p);
+        }
+        let mut collided = false;
+        for _ in 0..30 {
+            let contacts = step(&mut s, 1.0 / 60.0);
+            if contacts.iter().any(|c| (c.a == a && c.b == b) || (c.a == b && c.b == a)) {
+                collided = true;
+            }
+        }
+        assert!(collided, "SAP broad-phase must detect head-on dynamic pair collision");
+        assert!(s.get(a).unwrap().position.x < s.get(b).unwrap().position.x, "spheres stay separated");
+
+        // Classic raycast_all and overlap_sphere find both spheres in order
+        let hits = raycast_all(&s, Vec3::new(-5.0, 0.0, 0.0), Vec3::X, 20.0, None, u32::MAX);
+        assert_eq!(hits.len(), 2);
+        assert_eq!((hits[0].0, hits[1].0), (a, b));
+        let ov = overlap_sphere(&s, Vec3::ZERO, 2.0, None, u32::MAX);
+        assert!(ov.contains(&a) && ov.contains(&b));
     }
 }

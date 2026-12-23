@@ -172,7 +172,7 @@ impl EditMesh {
                 let q = s.cross(e1);
                 let v = dir.dot(q) / det;
                 let t = e2.dot(q) / det;
-                if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && best.map(|(_, bt)| t < bt).unwrap_or(true) {
+                if t >= 0.0 && u >= 0.0 && v >= 0.0 && u + v <= 1.0 && best.map(|(_, bt)| t < bt).unwrap_or(true) {
                     best = Some((f, t));
                 }
             }
@@ -1015,5 +1015,7 @@ mod tests {
         assert!(m.face_normal(f).y > 0.9);
         assert!((t - 4.5).abs() < 1e-4);
         assert!(m.pick_face(Vec3::new(3.0, 5.0, 0.0), Vec3::NEG_Y).is_none());
+        // Faces behind the camera (t < 0) must never be picked
+        assert!(m.pick_face(Vec3::new(0.0, 5.0, 0.0), Vec3::Y).is_none());
     }
 }

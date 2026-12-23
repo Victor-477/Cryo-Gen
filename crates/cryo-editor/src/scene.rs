@@ -207,6 +207,7 @@ pub struct AnimState {
     /// The clip that was playing before, while the two are being blended.
     pub prev: String,
     pub prev_time: f32,
+    pub prev_loop: bool,
     /// 1 right after changing clips, falling to 0 as the new one takes over.
     pub fade: f32,
     /// Seconds the current cross-fade lasts (0 = the default quarter of a second).
@@ -243,6 +244,7 @@ impl MeshRenderer {
         self.anim.prev = std::mem::replace(&mut self.animation, clip.to_string());
         self.anim.prev_blend = (self.blend_clip.clone(), self.blend);
         self.anim.prev_time = self.anim.time;
+        self.anim.prev_loop = self.anim_loop;
         self.anim.fade = if seconds > 0.0 { 1.0 } else { 0.0 };
         self.anim.fade_len = seconds;
         self.anim.time = 0.0;
@@ -655,6 +657,16 @@ impl Entity {
     }
 }
 
+/// Self-healing O(1) entity-ID -> Vec index lookup cache. Transparent to Eq and serde.
+#[derive(Clone, Debug, Default)]
+struct IdIndex(std::cell::RefCell<std::collections::HashMap<u64, usize>>);
+
+impl PartialEq for IdIndex {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Scene {
     pub entities: Vec<Entity>,
@@ -689,6 +701,8 @@ pub struct Scene {
     pub navigation: crate::navmesh::NavSettings,
     #[serde(default)]
     pub physics_engine: PhysicsEngine,
+    #[serde(skip)]
+    id_index: IdIndex,
 }
 
 fn default_gravity() -> f32 {
@@ -713,6 +727,7 @@ impl Scene {
             animations: vec![],
             navigation: Default::default(),
             physics_engine: PhysicsEngine::Classic,
+            id_index: IdIndex::default(),
         }
     }
 
@@ -736,11 +751,37 @@ impl Scene {
         s
     }
 
+    fn index_of(&self, id: u64) -> Option<usize> {
+        {
+            let map = self.id_index.0.borrow();
+            if let Some(&idx) = map.get(&id) {
+                if self.entities.get(idx).map(|e| e.id == id).unwrap_or(false) {
+                    return Some(idx);
+                }
+            }
+            if map.len() == self.entities.len() {
+                // Fast check if cache size matches and first/last match -> genuinely absent
+                let first_ok = self.entities.first().map(|e| map.get(&e.id) == Some(&0)).unwrap_or(true);
+                let last_ok = self.entities.last().map(|e| map.get(&e.id) == Some(&(self.entities.len() - 1))).unwrap_or(true);
+                if first_ok && last_ok {
+                    return None;
+                }
+            }
+        }
+        let mut map = self.id_index.0.borrow_mut();
+        map.clear();
+        map.reserve(self.entities.len());
+        for (i, e) in self.entities.iter().enumerate() {
+            map.insert(e.id, i);
+        }
+        map.get(&id).copied()
+    }
+
     pub fn get(&self, id: u64) -> Option<&Entity> {
-        self.entities.iter().find(|e| e.id == id)
+        self.index_of(id).and_then(|i| self.entities.get(i))
     }
     pub fn get_mut(&mut self, id: u64) -> Option<&mut Entity> {
-        self.entities.iter_mut().find(|e| e.id == id)
+        self.index_of(id).and_then(|i| self.entities.get_mut(i))
     }
     pub fn find_by_name(&self, name: &str) -> Option<u64> {
         self.entities.iter().find(|e| e.name == name).map(|e| e.id)
@@ -763,6 +804,7 @@ impl Scene {
     pub fn add_empty(&mut self, name: &str) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
+        let idx = self.entities.len();
         self.entities.push(Entity {
             id,
             name: self.unique_name(name),
@@ -781,6 +823,7 @@ impl Scene {
             agent: None,
             prefab: None,
         });
+        self.id_index.0.borrow_mut().insert(id, idx);
         id
     }
 
@@ -1017,3 +1060,38 @@ impl Scene {
 }
 
 pub const PREFAB_EXT: &str = "cryoprefab";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn id_index_stays_consistent_across_mutations_and_serde() {
+        let mut s = Scene::empty();
+        let a = s.add_mesh(Shape::Cube);
+        let b = s.add_mesh(Shape::Sphere);
+        let c = s.add_mesh(Shape::Cylinder);
+        assert_eq!(s.get(a).unwrap().id, a);
+        assert_eq!(s.get(b).unwrap().id, b);
+        assert_eq!(s.get(c).unwrap().id, c);
+
+        // Remove middle entity -> shifts indices; self-healing O(1) index must find `c` accurately
+        s.remove(b);
+        assert!(s.get(b).is_none());
+        assert_eq!(s.get(c).unwrap().id, c);
+        s.get_mut(c).unwrap().name = "MovedC".into();
+        assert_eq!(s.get(c).unwrap().name, "MovedC");
+
+        // Direct vec swap + duplicate + JSON round-trip
+        let d = s.duplicate(c).unwrap();
+        s.entities.swap(0, 1);
+        assert_eq!(s.get(a).unwrap().id, a);
+        assert_eq!(s.get(c).unwrap().id, c);
+        assert_eq!(s.get(d).unwrap().id, d);
+
+        let back = Scene::from_json(&s.to_json()).unwrap();
+        assert_eq!(back, s);
+        assert_eq!(back.get(c).unwrap().name, "MovedC");
+        assert_eq!(back.get(d).unwrap().id, d);
+    }
+}

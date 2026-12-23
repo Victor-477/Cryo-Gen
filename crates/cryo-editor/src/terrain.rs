@@ -68,9 +68,15 @@ impl Heightfield {
     pub fn normal(&self, x: f32, z: f32) -> Vec3 {
         let dx = self.size.x / (self.cols - 1) as f32;
         let dz = self.size.y / (self.rows - 1) as f32;
-        let sx = self.height(x + dx * 0.5, z) - self.height(x - dx * 0.5, z);
-        let sz = self.height(x, z + dz * 0.5) - self.height(x, z - dz * 0.5);
-        Vec3::new(-sx / dx, 1.0, -sz / dz).normalize()
+        let hx = self.size.x * 0.5;
+        let hz = self.size.y * 0.5;
+        let x0 = (x - dx * 0.5).clamp(-hx, hx);
+        let x1 = (x + dx * 0.5).clamp(-hx, hx);
+        let z0 = (z - dz * 0.5).clamp(-hz, hz);
+        let z1 = (z + dz * 0.5).clamp(-hz, hz);
+        let sx = (self.height(x1, z) - self.height(x0, z)) / (x1 - x0).max(1e-5);
+        let sz = (self.height(x, z1) - self.height(x, z0)) / (z1 - z0).max(1e-5);
+        Vec3::new(-sx, 1.0, -sz).normalize()
     }
 
     /// First hit of a ray (in the terrain's space) with the ground, as a distance along `dir`.
@@ -82,15 +88,20 @@ impl Heightfield {
             p.y - self.height(p.x, p.z)
         };
         let mut t = 0.0;
-        let mut prev = above(0.0);
-        if prev < 0.0 {
-            return None; // starts underground
-        }
+        let mut prev = if self.covers(origin.x, origin.z) {
+            let d = above(0.0);
+            if d < 0.0 {
+                return None; // starts underground
+            }
+            d
+        } else {
+            f32::INFINITY
+        };
         while t < max {
             let next = (t + step).min(max);
             let p = origin + dir * next;
             let d = if self.covers(p.x, p.z) { above(next) } else { f32::INFINITY };
-            if d <= 0.0 && prev > 0.0 {
+            if d <= 0.0 && prev > 0.0 && prev.is_finite() {
                 let (mut lo, mut hi) = (t, next);
                 for _ in 0..20 {
                     let m = (lo + hi) * 0.5;
@@ -123,8 +134,11 @@ fn texture_pair(dir: &Path, file: &str) -> (Option<Arc<TextureData>>, Option<Arc
         return (None, None);
     }
     let tex = load_texture(&dir.join(file)).ok().map(Arc::new);
-    let stem = file.rsplit_once('.').map(|(s, e)| format!("{s}_n.{e}")).unwrap_or_default();
-    let normal = load_texture(&dir.join(stem)).ok().map(Arc::new);
+    let normal = file.rsplit_once('.').and_then(|(s, e)| {
+        [e, "png", "jpg", "jpeg", "dds", "ktx2"]
+            .into_iter()
+            .find_map(|ext| load_texture(&dir.join(format!("{s}_n.{ext}"))).ok().map(Arc::new))
+    });
     (tex, normal)
 }
 
@@ -303,5 +317,27 @@ mod tests {
         assert!(f.height(0.0, 0.0).abs() < 0.05, "flat in the middle");
         assert!(f.heights.iter().cloned().fold(0.0f32, f32::max) > 3.0, "hills at the edges");
         std::fs::remove_dir_all(d).ok();
+    }
+
+    #[test]
+    fn edge_normals_and_outside_origin_raycast() {
+        // Uniform linear slope y = x * 0.5 across 16x16 terrain of size 16 (-8..8)
+        let n = 16usize;
+        let mut h = vec![0.0f32; n * n];
+        for z in 0..n {
+            for x in 0..n {
+                let wx = -8.0 + (x as f32 / (n - 1) as f32) * 16.0;
+                h[z * n + x] = wx * 0.5 + 4.0;
+            }
+        }
+        let f = Heightfield { cols: n, rows: n, size: glam::Vec2::new(16.0, 16.0), heights: h };
+        let mid_n = f.normal(0.0, 0.0);
+        let edge_n = f.normal(-8.0, 0.0);
+        assert!((mid_n - edge_n).length() < 0.02, "edge normal must match slope: mid={mid_n}, edge={edge_n}");
+
+        // Ray starting OUTSIDE the horizontal terrain bounds (x = -12) aimed down into the terrain must hit!
+        let dir = Vec3::new(1.0, -0.5, 0.0).normalize();
+        let hit = f.raycast(Vec3::new(-12.0, 6.0, 0.0), dir, 30.0);
+        assert!(hit.is_some(), "ray starting outside terrain XZ bounds must still hit");
     }
 }

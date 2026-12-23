@@ -413,7 +413,7 @@ impl NavMesh {
                     }
                 }
             }
-            if best.is_some() && dz > 0 && best.unwrap().0 < dz as f32 * self.cell {
+            if best.is_some() && dz > 0 && best.unwrap().0 < (dz as f32 - 0.5).max(0.0) * self.cell {
                 break;
             }
         }
@@ -477,7 +477,7 @@ impl NavMesh {
             return Some(vec![sp, gp]);
         }
         #[derive(PartialEq)]
-        struct Open(f32, Node);
+        struct Open(f32, f32, Node);
         impl Eq for Open {}
         impl Ord for Open {
             fn cmp(&self, o: &Self) -> Ordering {
@@ -489,51 +489,85 @@ impl NavMesh {
                 Some(self.cmp(o))
             }
         }
+        struct Scratch {
+            stamp: Vec<u32>,
+            cost: Vec<f32>,
+            came: Vec<u32>,
+            gen: u32,
+        }
+        thread_local! {
+            static SCRATCH: std::cell::RefCell<Scratch> = const {
+                std::cell::RefCell::new(Scratch { stamp: Vec::new(), cost: Vec::new(), came: Vec::new(), gen: 0 })
+            };
+        }
         let key = |n: Node| n.0 * MAX_LAYERS + n.1 as usize;
         let size = self.spots.len() * MAX_LAYERS;
-        let mut cost = vec![f32::INFINITY; size];
-        let mut came: Vec<u32> = vec![u32::MAX; size];
         let target = self.point(goal);
         let guess = |n: Node| {
             let p = self.point(n);
             let (dx, dz) = ((p.x - target.x).abs() / self.cell, (p.z - target.z).abs() / self.cell);
             dx.max(dz) + (std::f32::consts::SQRT_2 - 1.0) * dx.min(dz)
         };
-        let mut open = BinaryHeap::new();
-        cost[key(start)] = 0.0;
-        open.push(Open(guess(start), start));
-        let mut near = vec![];
-        let mut found = false;
-        let mut budget = 400_000;
-        while let Some(Open(_, n)) = open.pop() {
-            if n == goal {
-                found = true;
-                break;
+        let cells = SCRATCH.with(|cell| {
+            let mut sc = cell.borrow_mut();
+            if sc.stamp.len() < size {
+                sc.stamp.resize(size, 0);
+                sc.cost.resize(size, f32::INFINITY);
+                sc.came.resize(size, u32::MAX);
             }
-            budget -= 1;
-            if budget == 0 {
-                return None;
+            sc.gen = sc.gen.wrapping_add(1);
+            if sc.gen == 0 {
+                sc.stamp.fill(0);
+                sc.gen = 1;
             }
-            self.neighbours(n, &mut near);
-            for &(m, step) in &near {
-                let c = cost[key(n)] + step;
-                if c < cost[key(m)] {
-                    cost[key(m)] = c;
-                    came[key(m)] = key(n) as u32;
-                    open.push(Open(c + guess(m), m));
+            let gen = sc.gen;
+            let mut open = BinaryHeap::new();
+            let sk = key(start);
+            sc.stamp[sk] = gen;
+            sc.cost[sk] = 0.0;
+            sc.came[sk] = u32::MAX;
+            open.push(Open(guess(start), 0.0, start));
+            let mut near = vec![];
+            let mut found = false;
+            let mut budget = 400_000;
+            while let Some(Open(_, g, n)) = open.pop() {
+                let nk = key(n);
+                if sc.stamp[nk] == gen && g > sc.cost[nk] + 1e-5 {
+                    continue;
+                }
+                if n == goal {
+                    found = true;
+                    break;
+                }
+                budget -= 1;
+                if budget == 0 {
+                    return None;
+                }
+                self.neighbours(n, &mut near);
+                for &(m, step) in &near {
+                    let mk = key(m);
+                    let c = g + step;
+                    let cur = if sc.stamp[mk] == gen { sc.cost[mk] } else { f32::INFINITY };
+                    if c < cur {
+                        sc.stamp[mk] = gen;
+                        sc.cost[mk] = c;
+                        sc.came[mk] = nk as u32;
+                        open.push(Open(c + guess(m), c, m));
+                    }
                 }
             }
-        }
-        if !found {
-            return None;
-        }
-        let mut cells = vec![goal];
-        let mut k = key(goal);
-        while came[k] != u32::MAX {
-            k = came[k] as usize;
-            cells.push((k / MAX_LAYERS, (k % MAX_LAYERS) as u8));
-        }
-        cells.reverse();
+            if !found {
+                return None;
+            }
+            let mut cells = vec![goal];
+            let mut k = key(goal);
+            while sc.stamp[k] == gen && sc.came[k] != u32::MAX {
+                k = sc.came[k] as usize;
+                cells.push((k / MAX_LAYERS, (k % MAX_LAYERS) as u8));
+            }
+            cells.reverse();
+            Some(cells)
+        })?;
         let raw: Vec<Vec3> = cells.iter().map(|n| self.point(*n)).collect();
         // straighten: from each corner, go to the farthest point still in plain sight
         let mut path = vec![sp];
@@ -735,7 +769,7 @@ mod tests {
     /// a raised platform with a ramp.
     fn level() -> Scene {
         let mut s = Scene::empty();
-        let mut solid = |s: &mut Scene, name: &str, pos: Vec3, scale: Vec3, rot_x: f32| {
+        let solid = |s: &mut Scene, name: &str, pos: Vec3, scale: Vec3, rot_x: f32| {
             let id = s.add_mesh(Shape::Cube);
             let e = s.get_mut(id).unwrap();
             e.name = name.into();

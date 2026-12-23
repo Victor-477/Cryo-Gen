@@ -95,21 +95,78 @@ impl State {
     // Hierarchy
     // ------------------------------------------------------------------
     pub fn hierarchy(&mut self, ui: &mut egui::Ui) {
+        let filter_id = ui.make_persistent_id("hierarchy_filter");
+        let mut filter = ui.data_mut(|d| d.get_temp::<String>(filter_id)).unwrap_or_default();
         ui.horizontal(|ui| {
             ui.menu_button("+", |ui| self.create_menu(ui)).response.on_hover_text(tr!("Create object", "Criar objeto"));
             ui.label(RichText::new(self.scene_path.rsplit('/').next().unwrap_or("")).weak());
         });
+        ui.horizontal(|ui| {
+            let w = ui.available_width() - if filter.is_empty() { 0.0 } else { 24.0 };
+            let changed = ui
+                .add(
+                    egui::TextEdit::singleline(&mut filter)
+                        .hint_text(tr!("🔍 Filter entities...", "🔍 Filtrar entidades..."))
+                        .desired_width(w),
+                )
+                .changed();
+            if !filter.is_empty() && ui.small_button("✖").on_hover_text(tr!("Clear filter", "Limpar filtro")).clicked() {
+                filter.clear();
+                ui.data_mut(|d| d.insert_temp(filter_id, filter.clone()));
+            } else if changed {
+                ui.data_mut(|d| d.insert_temp(filter_id, filter.clone()));
+            }
+        });
         ui.separator();
+
+        // When filtering, include matching entities and their ancestors so the hierarchy remains navigable.
+        let needle = filter.trim().to_lowercase();
+        let visible_ids: Option<std::collections::HashSet<u64>> = if needle.is_empty() {
+            None
+        } else {
+            let mut set = std::collections::HashSet::new();
+            for e in &self.scene.entities {
+                if e.name.to_lowercase().contains(&needle)
+                    || e.tag.to_lowercase().contains(&needle)
+                    || e.script.as_ref().map(|s| s.path.to_lowercase().contains(&needle)).unwrap_or(false)
+                {
+                    let mut cur = Some(e.id);
+                    while let Some(id) = cur {
+                        if !set.insert(id) {
+                            break;
+                        }
+                        cur = self.scene.get(id).and_then(|x| x.parent);
+                    }
+                }
+            }
+            Some(set)
+        };
+
+        // Build parent -> children map once so Hierarchy renders in O(N) instead of O(N^2).
+        let mut child_map: std::collections::HashMap<Option<u64>, Vec<u64>> =
+            std::collections::HashMap::with_capacity(self.scene.entities.len());
+        for e in &self.scene.entities {
+            child_map.entry(e.parent).or_default().push(e.id);
+        }
 
         let mut reparent: Option<(u64, Option<u64>)> = None;
         let mut action: Option<(u64, &'static str)> = None;
 
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            let mut stack: Vec<(u64, usize)> =
-                self.scene.children(None).into_iter().rev().map(|id| (id, 0)).collect();
+            let mut stack: Vec<(u64, usize)> = child_map
+                .get(&None)
+                .map(|v| v.iter().rev().map(|&id| (id, 0)).collect())
+                .unwrap_or_default();
             while let Some((id, depth)) = stack.pop() {
-                for c in self.scene.children(Some(id)).into_iter().rev() {
-                    stack.push((c, depth + 1));
+                if let Some(vis) = &visible_ids {
+                    if !vis.contains(&id) {
+                        continue;
+                    }
+                }
+                if let Some(kids) = child_map.get(&Some(id)) {
+                    for &c in kids.iter().rev() {
+                        stack.push((c, depth + 1));
+                    }
                 }
                 let Some(e) = self.scene.get(id) else { continue };
                 let selected = self.selected == Some(id);
@@ -1169,7 +1226,10 @@ impl State {
                         .layouter(&mut layouter),
                 );
                 if resp.changed() {
-                    self.editor.error = cryo_lang::parse(&self.editor.text).err();
+                    self.editor.error = match cryo_lang::parse(&self.editor.text) {
+                        Ok(script) => cryo_lang::validate(&script).into_iter().next(),
+                        Err(e) => Some(e),
+                    };
                 }
             });
         });

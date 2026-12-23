@@ -103,7 +103,8 @@ impl RenderFrame {
     }
 
     pub fn from_scene(scene: &Scene, assets: &mut Assets, view: Mat4, proj: Mat4, selected: Option<u64>) -> Self {
-        let cam_pos = view.inverse().w_axis.truncate();
+        let inv_view = view.inverse();
+        let cam_pos = inv_view.w_axis.truncate();
         let mut items = vec![];
         let mut dir_lights = vec![];
         let mut locals = vec![];
@@ -197,8 +198,16 @@ impl RenderFrame {
             }
         }
         // shadow area centred a little ahead of the camera
-        let forward = view.inverse().transform_vector3(Vec3::NEG_Z).normalize_or_zero();
+        let forward = inv_view.transform_vector3(Vec3::NEG_Z).normalize_or_zero();
         let shadow = first_dir_shadows.map(|reach| (cam_pos + forward * reach * 0.54, reach));
+        // more lights than the shader takes: keep the ones that matter most to this view
+        if locals.len() > MAX_POINT {
+            locals.sort_by(|a, b| {
+                let score = |l: &LocalLight| (l.pos.distance(cam_pos) - l.range).max(0.0);
+                score(a).total_cmp(&score(b))
+            });
+            locals.truncate(MAX_POINT);
+        }
         // skip what is outside the camera's view, and shadow casters too far to matter
         let vp = proj * view;
         let rows = [vp.row(0), vp.row(1), vp.row(2), vp.row(3)];
@@ -209,10 +218,13 @@ impl RenderFrame {
                     let n = p.truncate();
                     n.dot(item.center) + p.w >= -item.radius * n.length()
                 });
-            item.in_shadow = match shadow {
-                Some((c, reach)) => item.cast_shadow && item.center.distance(c) < reach * 1.8 + item.radius,
+            let in_dir_shadow = match shadow {
+                Some((c, reach)) => item.cast_shadow && item.center.distance_squared(c) < (reach * 1.8 + item.radius).powi(2),
                 None => false,
             };
+            let in_local_shadow = item.cast_shadow
+                && locals.iter().any(|l| l.shadow && item.center.distance_squared(l.pos) < (l.range + item.radius).powi(2));
+            item.in_shadow = in_dir_shadow || in_local_shadow;
         }
         // far away, detailed models switch to their simpler versions; specks are skipped
         let focal = proj.y_axis.y.abs();
@@ -234,14 +246,6 @@ impl RenderFrame {
             }
         }
         items.retain(|i| i.in_view || i.in_shadow);
-        // more lights than the shader takes: keep the ones that matter most to this view
-        if locals.len() > MAX_POINT {
-            locals.sort_by(|a, b| {
-                let score = |l: &LocalLight| (l.pos.distance(cam_pos) - l.range).max(0.0);
-                score(a).total_cmp(&score(b))
-            });
-            locals.truncate(MAX_POINT);
-        }
         RenderFrame {
             view,
             proj,
@@ -367,8 +371,12 @@ unsafe fn bind_skin(
 ) {
     if let (Some(skin), Some(all)) = (part.skin, joints) {
         if let Some(list) = all.get(skin) {
-            let flat: Vec<f32> = list.iter().take(MAX_JOINTS).flat_map(|m| m.to_cols_array()).collect();
-            gl.uniform_matrix_4_f32_slice(mats.as_ref(), false, &flat);
+            let count = list.len().min(MAX_JOINTS);
+            let mut flat = [0.0f32; MAX_JOINTS * 16];
+            for (i, m) in list.iter().take(count).enumerate() {
+                flat[i * 16..(i + 1) * 16].copy_from_slice(&m.to_cols_array());
+            }
+            gl.uniform_matrix_4_f32_slice(mats.as_ref(), false, &flat[..count * 16]);
             gl.uniform_1_i32(flag.as_ref(), 1);
             return;
         }
@@ -416,10 +424,12 @@ pub struct Renderer {
     /// 1×1 white texture bound when a mesh has no texture (some drivers, notably on macOS,
     /// complain about a sampler with nothing bound even if it is never sampled).
     white_tex: Option<glow::Texture>,
-    /// Frame counter and the frame each model was last drawn in, to free models no longer used
-    /// (mesh editing creates a new one on every change).
+    /// Frame counter and the frame each model/texture was last drawn in, to free GPU resources
+    /// no longer used (mesh editing and asset reloads create new IDs on every change).
     frame_no: u64,
     model_used: HashMap<u64, u64>,
+    /// Texture last-used frame and accounted memory: (last_frame, plain_bytes, compressed_bytes).
+    tex_used: HashMap<u64, (u64, usize, usize)>,
 }
 
 const MESH_VS: &str = r#"
@@ -609,11 +619,13 @@ void main() {
     }
     // unlit things (flames, lamps, screens) glow when there is bloom
     if (u_mode == 1) { frag = u_post == 1 ? vec4(pow(albedo, vec3(2.2)) * 3.0, 0.0) : vec4(albedo, 1.0); return; }
-    vec3 base = pow(albedo, vec3(2.2));
+    vec3 base = pow(max(albedo, vec3(0.0)), vec3(2.2));
     vec3 n = normalize(v_normal);
     if (!gl_FrontFacing) n = -n;
-    if (u_blend == 1 && steepness > 0.5 && u_has_normal2 == 1) {
-        n = perturb(u_normal_tex2, n, v_world, v_uv * u_blend_scale);
+    if (u_blend == 1 && (u_has_normal == 1 || u_has_normal2 == 1)) {
+        vec3 n_flat = u_has_normal == 1 ? perturb(u_normal_tex, n, v_world, v_uv) : n;
+        vec3 n_steep = u_has_normal2 == 1 ? perturb(u_normal_tex2, n, v_world, v_uv * u_blend_scale) : n_flat;
+        n = normalize(mix(n_flat, n_steep, steepness));
     } else if (u_has_normal == 1) {
         n = perturb(u_normal_tex, n, v_world, v_uv);
     } else if (u_relief > 0.0 && u_has_tex == 1) {
@@ -1036,6 +1048,7 @@ impl Renderer {
                 white_tex: None,
                 frame_no: 0,
                 model_used: HashMap::new(),
+                tex_used: HashMap::new(),
             })
         }
     }
@@ -1078,6 +1091,9 @@ impl Renderer {
 
     unsafe fn ensure_texture(&mut self, gl: &glow::Context, t: &Arc<TextureData>, kind: crate::texcomp::Kind) -> Option<glow::Texture> {
         if let Some(tex) = self.textures.get(&t.id) {
+            if let Some(entry) = self.tex_used.get_mut(&t.id) {
+                entry.0 = self.frame_no;
+            }
             return Some(*tex);
         }
         if t.rgba.len() != (t.width as usize) * (t.height as usize) * 4 || t.width == 0 {
@@ -1097,6 +1113,8 @@ impl Renderer {
             None
         };
         let mut uploaded = false;
+        let mut plain_bytes = 0usize;
+        let mut comp_bytes = 0usize;
         if let Some(g) = pre.or(made) {
             while gl.get_error() != glow::NO_ERROR {}
             for (level, (w, h, data)) in g.levels.iter().enumerate() {
@@ -1114,7 +1132,8 @@ impl Renderer {
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, g.levels.len() as i32 - 1);
             uploaded = gl.get_error() == glow::NO_ERROR;
             if uploaded {
-                self.tex_bytes.1 += g.bytes();
+                comp_bytes = g.bytes();
+                self.tex_bytes.1 += comp_bytes;
             } else {
                 gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, 1000);
             }
@@ -1132,7 +1151,8 @@ impl Renderer {
                 glow::PixelUnpackData::Slice(Some(&t.rgba)),
             );
             gl.generate_mipmap(glow::TEXTURE_2D);
-            self.tex_bytes.0 += t.rgba.len() * 4 / 3;
+            plain_bytes = t.rgba.len() * 4 / 3;
+            self.tex_bytes.0 += plain_bytes;
         }
         self.tex_bytes.2 += 1;
         gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR as i32);
@@ -1144,6 +1164,7 @@ impl Renderer {
         gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::REPEAT as i32);
         gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
         self.textures.insert(t.id, tex);
+        self.tex_used.insert(t.id, (self.frame_no, plain_bytes, comp_bytes));
         Some(tex)
     }
 
@@ -1260,7 +1281,7 @@ impl Renderer {
                 }
             }
 
-            // every few seconds, free models that have not been drawn for a while
+            // every few seconds, free models and textures that have not been drawn for a while
             if self.frame_no % 240 == 0 {
                 let now = self.frame_no;
                 let stale: Vec<u64> =
@@ -1274,7 +1295,32 @@ impl Renderer {
                         gl.delete_buffer(part.buffers[1]);
                     }
                 }
+                let stale_tex: Vec<u64> =
+                    self.tex_used.iter().filter(|(_, (used, _, _))| now - *used > 600).map(|(id, _)| *id).collect();
+                for id in stale_tex {
+                    if let Some((_, plain, comp)) = self.tex_used.remove(&id) {
+                        self.tex_bytes.0 = self.tex_bytes.0.saturating_sub(plain);
+                        self.tex_bytes.1 = self.tex_bytes.1.saturating_sub(comp);
+                        self.tex_bytes.2 = self.tex_bytes.2.saturating_sub(1);
+                    }
+                    if let Some(tex) = self.textures.remove(&id) {
+                        gl.delete_texture(tex);
+                    }
+                }
             }
+
+            // uniform locations never change for a program: ask the driver once
+            let cache = std::cell::RefCell::new(std::mem::take(&mut self.uniforms));
+            let loc = |p: glow::Program, name: &str| -> Option<glow::UniformLocation> {
+                let mut c = cache.borrow_mut();
+                let per = c.entry(p).or_default();
+                if let Some(l) = per.get(name) {
+                    return l.clone();
+                }
+                let l = gl.get_uniform_location(p, name);
+                per.insert(name.to_string(), l.clone());
+                l
+            };
 
             gl.enable(glow::DEPTH_TEST);
             gl.depth_func(glow::LEQUAL);
@@ -1282,11 +1328,17 @@ impl Renderer {
             gl.disable(glow::BLEND);
             gl.front_face(glow::CCW);
 
-            // --- shadow pass ---
+            // --- shadow pass (texel-snapped to prevent directional shadow swimming) ---
             let mut light_vp = Mat4::IDENTITY;
             let mut has_shadow = false;
             if let (Some((center, radius)), Some((dir, _)), Some(fbo)) = (f.shadow, f.dir_lights.first(), self.shadow_fbo) {
-                let eye = center - *dir * radius * 2.0;
+                let light_view = look_to(Vec3::ZERO, *dir, Vec3::Y);
+                let texel = (2.0 * radius) / SHADOW_SIZE as f32;
+                let mut lc = light_view.transform_point3(center);
+                lc.x = (lc.x / texel).floor() * texel;
+                lc.y = (lc.y / texel).floor() * texel;
+                let snapped_center = light_view.inverse().transform_point3(lc);
+                let eye = snapped_center - *dir * radius * 2.0;
                 light_vp = ortho(radius, radius, 0.1, radius * 4.0) * look_to(eye, *dir, Vec3::Y);
                 let prev = gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
                 gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
@@ -1295,12 +1347,12 @@ impl Renderer {
                 gl.clear_depth_f32(1.0);
                 gl.clear(glow::DEPTH_BUFFER_BIT);
                 gl.use_program(Some(self.depth_prog));
-                let u_mvp = gl.get_uniform_location(self.depth_prog, "u_mvp");
+                let u_mvp = loc(self.depth_prog, "u_mvp");
                 gl.disable(glow::CULL_FACE);
                 gl.enable(glow::POLYGON_OFFSET_FILL);
                 gl.polygon_offset(2.0, 4.0);
-                let d_flag = gl.get_uniform_location(self.depth_prog, "u_skinned");
-                let d_mats = gl.get_uniform_location(self.depth_prog, "u_joints[0]");
+                let d_flag = loc(self.depth_prog, "u_skinned");
+                let d_mats = loc(self.depth_prog, "u_joints[0]");
                 gl.uniform_1_i32(d_flag.as_ref(), 0);
                 for item in f.items.iter().filter(|i| i.cast_shadow && i.in_shadow) {
                     gl.uniform_matrix_4_f32_slice(u_mvp.as_ref(), false, &(light_vp * item.model).to_cols_array());
@@ -1368,9 +1420,9 @@ impl Renderer {
                     gl.use_program(Some(self.depth_prog));
                     let last_views = std::mem::take(&mut self.spot_views);
                     let frame_no = self.frame_no;
-                    let u_mvp = gl.get_uniform_location(self.depth_prog, "u_mvp");
-                    let d_flag = gl.get_uniform_location(self.depth_prog, "u_skinned");
-                    let d_mats = gl.get_uniform_location(self.depth_prog, "u_joints[0]");
+                    let u_mvp = loc(self.depth_prog, "u_mvp");
+                    let d_flag = loc(self.depth_prog, "u_skinned");
+                    let d_mats = loc(self.depth_prog, "u_joints[0]");
                     gl.disable(glow::CULL_FACE);
                     gl.enable(glow::POLYGON_OFFSET_FILL);
                     gl.polygon_offset(2.0, 4.0);
@@ -1388,7 +1440,7 @@ impl Renderer {
                             gl.viewport((t % 4) * tile, (t / 4) * tile, tile, tile);
                             gl.scissor((t % 4) * tile, (t / 4) * tile, tile, tile);
                             gl.clear(glow::DEPTH_BUFFER_BIT);
-                            for item in f.items.iter().filter(|i| i.cast_shadow && i.center.distance(l.pos) < l.range + i.radius) {
+                            for item in f.items.iter().filter(|i| i.cast_shadow && i.center.distance_squared(l.pos) < (l.range + i.radius) * (l.range + i.radius)) {
                                 gl.uniform_matrix_4_f32_slice(u_mvp.as_ref(), false, &(vp * item.model).to_cols_array());
                                 let parts: &[GpuMesh] = match &item.mesh {
                                     MeshRef::Shape(s) => self.shapes.get(s).map(std::slice::from_ref).unwrap_or(&[]),
@@ -1438,18 +1490,6 @@ impl Renderer {
             gl.clear_depth_f32(1.0);
             gl.clear(glow::DEPTH_BUFFER_BIT);
             gl.disable(glow::CULL_FACE);
-            // uniform locations never change for a program: ask the driver once
-            let cache = std::cell::RefCell::new(std::mem::take(&mut self.uniforms));
-            let loc = |p: glow::Program, name: &str| -> Option<glow::UniformLocation> {
-                let mut c = cache.borrow_mut();
-                let per = c.entry(p).or_default();
-                if let Some(l) = per.get(name) {
-                    return l.clone();
-                }
-                let l = gl.get_uniform_location(p, name);
-                per.insert(name.to_string(), l.clone());
-                l
-            };
 
             // --- sky ---
             gl.use_program(Some(self.sky_prog));
@@ -1480,28 +1520,56 @@ impl Renderer {
             gl.uniform_1_f32(loc(p, "u_indirect").as_ref(), f.indirect.clamp(0.0, 3.0) * fill);
             gl.uniform_3_f32_slice(loc(p, "u_sky_top").as_ref(), &f.sky_top);
             gl.uniform_1_i32(loc(p, "u_post").as_ref(), post_on as i32);
-            for i in 0..MAX_POINT {
-                gl.uniform_1_i32(loc(p, &format!("u_pshadow[{i}]")).as_ref(), if i < f.locals.len() { tile_of[i] } else { -1 });
+            // Batch-upload light and shadow uniform arrays in one GL call per array (zero format! allocations).
+            let mut pshadow = [-1i32; MAX_POINT];
+            for i in 0..f.locals.len().min(MAX_POINT) {
+                pshadow[i] = tile_of[i];
             }
-            for (i, vp) in tile_vps.iter().enumerate() {
-                gl.uniform_matrix_4_f32_slice(loc(p, &format!("u_spot_vp[{i}]")).as_ref(), false, &vp.to_cols_array());
+            gl.uniform_1_i32_slice(loc(p, "u_pshadow[0]").as_ref(), &pshadow);
+            if !tile_vps.is_empty() {
+                let mut vp_buf = [0.0f32; SHADOW_TILES * 16];
+                let count = tile_vps.len().min(SHADOW_TILES);
+                for (i, vp) in tile_vps.iter().take(count).enumerate() {
+                    vp_buf[i * 16..(i + 1) * 16].copy_from_slice(&vp.to_cols_array());
+                }
+                gl.uniform_matrix_4_f32_slice(loc(p, "u_spot_vp[0]").as_ref(), false, &vp_buf[..count * 16]);
             }
             gl.uniform_1_i32(loc(p, "u_spot_shadow").as_ref(), 2);
             gl.active_texture(glow::TEXTURE2);
             gl.bind_texture(glow::TEXTURE_2D, self.spot_tex.or(self.shadow_tex));
             gl.uniform_3_f32_slice(loc(p, "u_fog_color").as_ref(), &f.sky_horizon);
-            gl.uniform_1_i32(loc(p, "u_ndir").as_ref(), f.dir_lights.len() as i32);
-            for (i, (dir, color)) in f.dir_lights.iter().enumerate() {
-                gl.uniform_3_f32_slice(loc(p, &format!("u_ldir[{i}]")).as_ref(), &dir.to_array());
-                gl.uniform_3_f32_slice(loc(p, &format!("u_ldir_color[{i}]")).as_ref(), color);
+            let ndir = f.dir_lights.len().min(MAX_DIR);
+            gl.uniform_1_i32(loc(p, "u_ndir").as_ref(), ndir as i32);
+            if ndir > 0 {
+                let mut ldir = [0.0f32; MAX_DIR * 3];
+                let mut lcol = [0.0f32; MAX_DIR * 3];
+                for (i, (dir, color)) in f.dir_lights.iter().take(ndir).enumerate() {
+                    ldir[i * 3..(i + 1) * 3].copy_from_slice(&dir.to_array());
+                    lcol[i * 3..(i + 1) * 3].copy_from_slice(color);
+                }
+                gl.uniform_3_f32_slice(loc(p, "u_ldir[0]").as_ref(), &ldir[..ndir * 3]);
+                gl.uniform_3_f32_slice(loc(p, "u_ldir_color[0]").as_ref(), &lcol[..ndir * 3]);
             }
-            gl.uniform_1_i32(loc(p, "u_npoints").as_ref(), f.locals.len() as i32);
-            for (i, l) in f.locals.iter().enumerate() {
-                gl.uniform_3_f32_slice(loc(p, &format!("u_ppos[{i}]")).as_ref(), &l.pos.to_array());
-                gl.uniform_3_f32_slice(loc(p, &format!("u_pcolor[{i}]")).as_ref(), &l.color);
-                gl.uniform_1_f32(loc(p, &format!("u_prange[{i}]")).as_ref(), l.range);
-                gl.uniform_3_f32_slice(loc(p, &format!("u_pdir[{i}]")).as_ref(), &l.dir.to_array());
-                gl.uniform_1_f32(loc(p, &format!("u_pcone[{i}]")).as_ref(), l.cos_outer);
+            let npts = f.locals.len().min(MAX_POINT);
+            gl.uniform_1_i32(loc(p, "u_npoints").as_ref(), npts as i32);
+            if npts > 0 {
+                let mut ppos = [0.0f32; MAX_POINT * 3];
+                let mut pcol = [0.0f32; MAX_POINT * 3];
+                let mut prng = [0.0f32; MAX_POINT];
+                let mut pdir = [0.0f32; MAX_POINT * 3];
+                let mut pcone = [0.0f32; MAX_POINT];
+                for (i, l) in f.locals.iter().take(npts).enumerate() {
+                    ppos[i * 3..(i + 1) * 3].copy_from_slice(&l.pos.to_array());
+                    pcol[i * 3..(i + 1) * 3].copy_from_slice(&l.color);
+                    prng[i] = l.range;
+                    pdir[i * 3..(i + 1) * 3].copy_from_slice(&l.dir.to_array());
+                    pcone[i] = l.cos_outer;
+                }
+                gl.uniform_3_f32_slice(loc(p, "u_ppos[0]").as_ref(), &ppos[..npts * 3]);
+                gl.uniform_3_f32_slice(loc(p, "u_pcolor[0]").as_ref(), &pcol[..npts * 3]);
+                gl.uniform_1_f32_slice(loc(p, "u_prange[0]").as_ref(), &prng[..npts]);
+                gl.uniform_3_f32_slice(loc(p, "u_pdir[0]").as_ref(), &pdir[..npts * 3]);
+                gl.uniform_1_f32_slice(loc(p, "u_pcone[0]").as_ref(), &pcone[..npts]);
             }
             gl.uniform_1_i32(loc(p, "u_tex").as_ref(), 0);
             gl.uniform_1_i32(loc(p, "u_shadow").as_ref(), 1);
@@ -1553,16 +1621,19 @@ impl Renderer {
 
             let u_flag = loc(p, "u_skinned");
             let u_mats = loc(p, "u_joints[0]");
-            // opaque parts first; then see-through ones, far to near, blended over them
+            // opaque parts first (front-to-back for early-Z); then see-through ones, far to near
             let mut order: Vec<&DrawItem> = f.items.iter().filter(|i| i.in_view).collect();
-            let mut far_first = order.clone();
-            far_first.sort_by(|a, b| b.center.distance(f.cam_pos).total_cmp(&a.center.distance(f.cam_pos)));
+            order.sort_by(|a, b| a.center.distance_squared(f.cam_pos).total_cmp(&b.center.distance_squared(f.cam_pos)));
             let u_emissive = loc(p, "u_emissive");
             let u_opacity = loc(p, "u_opacity");
             let u_lmask = loc(p, "u_lmask");
+            let mut has_transparent = false;
             for pass in 0..2 {
             if pass == 1 {
-                order = far_first.clone();
+                if !has_transparent {
+                    break;
+                }
+                order.reverse();
                 gl.enable(glow::BLEND);
                 gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
                 gl.depth_mask(false);
@@ -1573,25 +1644,33 @@ impl Renderer {
                     MeshRef::Shape(s) => self.shapes.get(s).map(std::slice::from_ref).unwrap_or(&[]),
                     MeshRef::Model(m) => self.models.get(&m.id).map(|v| v.as_slice()).unwrap_or(&[]),
                 };
+                if pass == 0 {
+                    if !has_transparent && parts.iter().any(|m| m.opacity < 0.999) {
+                        has_transparent = true;
+                    }
+                    if !item.selected && !parts.iter().any(|m| m.opacity >= 0.999) {
+                        continue;
+                    }
+                } else if !parts.iter().any(|m| m.opacity < 0.999) {
+                    continue;
+                }
                 gl.uniform_matrix_4_f32_slice(u_model.as_ref(), false, &item.model.to_cols_array());
                 // only the lamps whose light can reach this object are shaded for it
                 let mut mask = 0i32;
                 for (i, l) in f.locals.iter().enumerate().take(16) {
-                    if item.center.distance(l.pos) < l.range + item.radius {
+                    let max_r = l.range + item.radius;
+                    if item.center.distance_squared(l.pos) < max_r * max_r {
                         mask |= 1 << i;
                     }
                 }
                 gl.uniform_1_i32(u_lmask.as_ref(), mask);
-                let nm = Mat3::from_mat4(item.model).inverse().transpose();
+                let m3 = Mat3::from_mat4(item.model);
+                let nm = if m3.determinant().abs() > 1e-8 { m3.inverse().transpose() } else { Mat3::IDENTITY };
                 gl.uniform_matrix_3_f32_slice(u_normal.as_ref(), false, &nm.to_cols_array());
                 // negative scale flips face winding
                 let flipped = item.model.determinant() < 0.0;
                 // imported models do not always have consistently oriented faces
                 let two_sided = matches!(item.mesh, MeshRef::Shape(Shape::Plane) | MeshRef::Model(_));
-
-                if pass == 1 && !parts.iter().any(|m| m.opacity < 0.999) {
-                    continue;
-                }
                 if item.selected && pass == 0 {
                     // orange outline: slightly larger inverted hull
                     gl.enable(glow::CULL_FACE);
@@ -1671,11 +1750,11 @@ impl Renderer {
                 let (right, up) = (inv.x_axis.truncate(), inv.y_axis.truncate());
                 let mut order: Vec<&crate::fx::Sprite> = f.particles.iter().collect();
                 // covering particles far to near; glowing ones need no order
-                order.sort_by(|a, b| (a.glow as u8).cmp(&(b.glow as u8)).then(b.pos.distance(f.cam_pos).total_cmp(&a.pos.distance(f.cam_pos))));
+                order.sort_by(|a, b| (a.glow as u8).cmp(&(b.glow as u8)).then(b.pos.distance_squared(f.cam_pos).total_cmp(&a.pos.distance_squared(f.cam_pos))));
                 let split = order.iter().position(|p| p.glow).unwrap_or(order.len());
                 let fwd = -inv.z_axis.truncate();
                 let mut verts: Vec<f32> = Vec::with_capacity(order.len() * 60);
-                for (i, sp) in order.iter().enumerate() {
+                for sp in &order {
                     // stretched along the motion as seen on screen, or turned by its angle
                     let along = sp.vel - fwd * sp.vel.dot(fwd);
                     let (r, u) = if along.length() > 0.001 {
@@ -1689,8 +1768,8 @@ impl Renderer {
                         (right * sp.size, up * sp.size)
                     };
                     let corners = [(sp.pos - r - u, 0.0, 0.0), (sp.pos + r - u, 1.0, 0.0), (sp.pos + r + u, 1.0, 1.0), (sp.pos - r + u, 0.0, 1.0)];
-                    // the shape, and a number that makes each smoke puff and flame different
-                    let shape = sp.shape as f32 + ((i * 7919) % 61) as f32 * 8.0;
+                    // the shape, and a stable per-particle seed so smoke/flames do not strobe on reorder
+                    let shape = sp.shape as f32 + (sp.seed % 61) as f32 * 8.0;
                     let c = sp.color;
                     for k in [0, 1, 2, 0, 2, 3] {
                         let (p, s, t) = corners[k];

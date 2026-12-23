@@ -88,6 +88,7 @@ pub struct State {
     pub logs: Vec<LogLine>,
     undo: Vec<String>,
     redo: Vec<String>,
+    last_scene: Scene,
     last_json: String,
     saved_json: String,
     pub editor: ScriptEditor,
@@ -208,6 +209,7 @@ impl State {
     }
 
     fn reset_history(&mut self) {
+        self.last_scene = self.scene.clone();
         self.last_json = self.scene.to_json();
         self.saved_json = self.last_json.clone();
         self.undo.clear();
@@ -250,6 +252,7 @@ impl State {
             Ok(()) => {
                 self.saved_json = json.clone();
                 self.last_json = json;
+                self.last_scene = self.scene.clone();
                 self.info(tr!("Scene saved: {}", "Cena salva: {}", self.scene_path));
             }
             Err(e) => self.error(tr!("Error saving the scene: {e}", "Erro ao salvar a cena: {e}")),
@@ -281,7 +284,10 @@ impl State {
     pub fn open_script(&mut self, rel: &str) {
         match std::fs::read_to_string(self.project_dir.join(rel)) {
             Ok(text) => {
-                self.editor.error = cryo_lang::parse(&text).err();
+                self.editor.error = match cryo_lang::parse(&text) {
+                    Ok(script) => cryo_lang::validate(&script).into_iter().next(),
+                    Err(e) => Some(e),
+                };
                 self.editor.saved = text.clone();
                 self.editor.text = text;
                 self.editor.path = Some(rel.to_string());
@@ -2065,6 +2071,7 @@ impl State {
         if let Some(prev) = self.undo.pop() {
             if let Ok(scene) = Scene::from_json(&prev) {
                 self.redo.push(std::mem::replace(&mut self.last_json, prev));
+                self.last_scene = scene.clone();
                 self.scene = scene;
                 self.fix_selection();
             }
@@ -2078,6 +2085,7 @@ impl State {
         if let Some(next) = self.redo.pop() {
             if let Ok(scene) = Scene::from_json(&next) {
                 self.undo.push(std::mem::replace(&mut self.last_json, next));
+                self.last_scene = scene.clone();
                 self.scene = scene;
                 self.fix_selection();
             }
@@ -2105,7 +2113,12 @@ impl State {
         if busy {
             return;
         }
+        // Fast structural check avoids serializing the entire scene to JSON on every idle frame.
+        if self.scene == self.last_scene {
+            return;
+        }
         let json = self.scene.to_json();
+        self.last_scene = self.scene.clone();
         if json != self.last_json {
             self.undo.push(std::mem::replace(&mut self.last_json, json));
             if self.undo.len() > 200 {
@@ -2805,6 +2818,7 @@ impl App {
             logs: vec![],
             undo: vec![],
             redo: vec![],
+            last_scene: Scene::empty(),
             last_json: String::new(),
             saved_json: String::new(),
             editor: ScriptEditor::default(),

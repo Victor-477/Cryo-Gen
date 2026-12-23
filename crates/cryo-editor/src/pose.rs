@@ -100,7 +100,7 @@ pub fn locals(sk: &Skeleton, m: &MeshRenderer, world: Option<&World>) -> Vec<Trs
     let fade = m.anim.fade.clamp(0.0, 1.0);
     if fade > 0.0 {
         // cross-fade from the pose the model was in when the clip changed
-        let prev = sample(sk, &m.anim.prev, m.anim.prev_time, true, (&m.anim.prev_blend.0, m.anim.prev_blend.1));
+        let prev = sample(sk, &m.anim.prev, m.anim.prev_time, m.anim.prev_loop, (&m.anim.prev_blend.0, m.anim.prev_blend.1));
         pose = Skeleton::blend(&pose, &prev, fade);
     }
     if m.root_motion {

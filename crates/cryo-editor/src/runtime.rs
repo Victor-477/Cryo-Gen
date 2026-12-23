@@ -312,7 +312,9 @@ struct EngineHost<'a> {
     saves: &'a mut Saves,
     /// Where the player hears from: the active camera.
     listener: Vec3,
+    listener_right: Vec3,
     scene: &'a mut Scene,
+    rapier: &'a mut Option<crate::physics_rapier::RapierWorld>,
     me: u64,
     input: &'a InputState,
     time: f64,
@@ -376,6 +378,8 @@ impl Host for EngineHost<'_> {
                     "emitting" => Value::Bool(e.emitter.as_ref().map(|m| m.playing).unwrap_or(false)),
                     "grounded" => Value::Bool(e.physics.as_ref().map(|p| p.grounded).unwrap_or(false)),
                     "trigger" => Value::Bool(e.physics.as_ref().map(|p| p.is_trigger).unwrap_or(false)),
+                    "layer" => Value::Num(e.physics.as_ref().map(|p| p.layer as f64).unwrap_or(0.0)),
+                    "mask" => Value::Num(e.physics.as_ref().map(|p| p.mask as f64).unwrap_or(0xFFFF as f64)),
                     "fov" => match &e.camera {
                         Some(c) => Value::Num(c.fov as f64),
                         None => return Err("`fov` only exists on entities with a Camera component".into()),
@@ -436,7 +440,7 @@ impl Host for EngineHost<'_> {
     fn set_member(&mut self, target: &Value, name: &str, value: Value) -> Result<(), String> {
         if let (Value::Object(o), "volume", Value::Num(v)) = (target, name, &value) {
             if &**o == "audio" {
-                self.audio.volume = (*v as f32).clamp(0.0, 2.0);
+                self.audio.set_volume(*v as f32);
                 return Ok(());
             }
         }
@@ -503,6 +507,16 @@ impl Host for EngineHost<'_> {
                 (Some(p), Value::Bool(b)) => p.is_trigger = b,
                 (None, _) => return Err("`trigger` needs the Physics component".into()),
                 _ => return Err("`trigger` expects `bool`".into()),
+            },
+            "layer" => match (&mut e.physics, value) {
+                (Some(p), Value::Num(v)) => p.layer = (v.round() as i64).clamp(0, 15) as u8,
+                (None, _) => return Err("`layer` needs the Physics component".into()),
+                _ => return Err("`layer` expects `num`".into()),
+            },
+            "mask" => match (&mut e.physics, value) {
+                (Some(p), Value::Num(v)) => p.mask = (v.round() as i64).clamp(0, 0xFFFF) as u32,
+                (None, _) => return Err("`mask` needs the Physics component".into()),
+                _ => return Err("`mask` expects `num`".into()),
             },
             "forward" | "right" | "up" | "grounded" => {
                 return Err(format!("`{name}` is read-only"))
@@ -649,6 +663,39 @@ impl Host for EngineHost<'_> {
                         let a = self.entity(id)?.position;
                         let b = self.entity(*o)?.position;
                         return Ok(Value::Num(a.distance(b) as f64));
+                    }
+                    ("add_impulse", [v]) => {
+                        let imp = from_v(v, name)?;
+                        if self.entity(id)?.physics.is_none() {
+                            return Err("`add_impulse` needs the Physics component".to_string());
+                        }
+                        if self.scene.physics_engine == crate::scene::PhysicsEngine::Rapier {
+                            self.rapier.get_or_insert_with(Default::default).apply_impulse(self.scene, id, imp);
+                        } else if let Some(p) = self.entity(id)?.physics.as_mut() {
+                            p.velocity += imp;
+                            if imp.y > 0.05 {
+                                p.grounded = false;
+                            }
+                        }
+                    }
+                    ("add_force", [v]) => {
+                        let f = from_v(v, name)?;
+                        let dt = self.dt as f32;
+                        let p = self.entity(id)?.physics.as_mut().ok_or_else(|| {
+                            "`add_force` needs the Physics component".to_string()
+                        })?;
+                        p.velocity += f * dt;
+                    }
+                    ("add_torque", [v]) => {
+                        let tq = from_v(v, name)?;
+                        if self.entity(id)?.physics.is_none() {
+                            return Err("`add_torque` needs the Physics component".to_string());
+                        }
+                        if self.scene.physics_engine == crate::scene::PhysicsEngine::Rapier {
+                            self.rapier.get_or_insert_with(Default::default).apply_torque_impulse(self.scene, id, tq);
+                        } else if let Some(p) = self.entity(id)?.physics.as_mut() {
+                            p.angular += tq;
+                        }
                     }
                     ("destroy", []) => self.queues.destroy.push(id),
                     // animate("Walk") or animate("Walk", speed): plays a clip of a rigged model,
@@ -834,16 +881,28 @@ impl Host for EngineHost<'_> {
                     self.queues.qte_cancel = true;
                     Ok(Value::Nil)
                 }
-                // scene.raycast(origin, direction, max_distance) or (..., ignore_entity):
+                // scene.raycast(origin, direction, max_distance[, ignore_entity[, layer_mask]]):
                 // the first solid thing in that direction, as { entity, point, normal, distance }, or nil
                 ("scene", "raycast", [origin, dir, Value::Num(max), rest @ ..]) => {
-                    let ignore = match rest {
-                        [] => None,
-                        [Value::Entity(e)] => Some(*e),
-                        _ => return Err("`scene.raycast` expects (origin, direction, distance) or (origin, direction, distance, ignore)".into()),
+                    let (ignore, mask) = match rest {
+                        [] => (None, 0xFFFFu32),
+                        [Value::Entity(e)] => (Some(*e), 0xFFFFu32),
+                        [Value::Nil] => (None, 0xFFFFu32),
+                        [Value::Entity(e), Value::Num(m)] => (Some(*e), (*m as u32) & 0xFFFF),
+                        [Value::Nil, Value::Num(m)] => (None, (*m as u32) & 0xFFFF),
+                        _ => return Err("`scene.raycast` expects (origin, direction, distance[, ignore[, mask]])".into()),
                     };
                     let (o, d) = (from_v(origin, "raycast")?, from_v(dir, "raycast")?);
-                    Ok(match physics::raycast(self.scene, o, d, *max as f32, ignore) {
+                    let hit = if self.scene.physics_engine == crate::scene::PhysicsEngine::Rapier {
+                        self.rapier
+                            .get_or_insert_with(Default::default)
+                            .raycast(self.scene, o, d, *max as f32, ignore, mask)
+                    } else if mask == 0xFFFF {
+                        physics::raycast(self.scene, o, d, *max as f32, ignore)
+                    } else {
+                        physics::raycast_all(self.scene, o, d, *max as f32, ignore, mask).into_iter().next()
+                    };
+                    Ok(match hit {
                         Some((id, t, n)) => {
                             let mut m = std::collections::BTreeMap::new();
                             m.insert("entity".to_string(), Value::Entity(id));
@@ -854,6 +913,60 @@ impl Host for EngineHost<'_> {
                         }
                         None => Value::Nil,
                     })
+                }
+                // scene.raycast_all(origin, direction, max_distance[, ignore[, mask]]):
+                // all solid hits sorted nearest first
+                ("scene", "raycast_all", [origin, dir, Value::Num(max), rest @ ..]) => {
+                    let (ignore, mask) = match rest {
+                        [] => (None, 0xFFFFu32),
+                        [Value::Entity(e)] => (Some(*e), 0xFFFFu32),
+                        [Value::Nil] => (None, 0xFFFFu32),
+                        [Value::Entity(e), Value::Num(m)] => (Some(*e), (*m as u32) & 0xFFFF),
+                        [Value::Nil, Value::Num(m)] => (None, (*m as u32) & 0xFFFF),
+                        _ => return Err("`scene.raycast_all` expects (origin, direction, distance[, ignore[, mask]])".into()),
+                    };
+                    let (o, d) = (from_v(origin, "raycast_all")?, from_v(dir, "raycast_all")?);
+                    let hits = if self.scene.physics_engine == crate::scene::PhysicsEngine::Rapier {
+                        self.rapier
+                            .get_or_insert_with(Default::default)
+                            .raycast_all(self.scene, o, d, *max as f32, ignore, mask)
+                    } else {
+                        physics::raycast_all(self.scene, o, d, *max as f32, ignore, mask)
+                    };
+                    let dn = d.normalize_or_zero();
+                    let list = hits
+                        .into_iter()
+                        .map(|(id, t, n)| {
+                            let mut m = std::collections::BTreeMap::new();
+                            m.insert("entity".to_string(), Value::Entity(id));
+                            m.insert("distance".to_string(), Value::Num(t as f64));
+                            m.insert("point".to_string(), to_v(o + dn * t));
+                            m.insert("normal".to_string(), to_v(n));
+                            Value::Map(Rc::new(std::cell::RefCell::new(m)))
+                        })
+                        .collect();
+                    Ok(Value::list(list))
+                }
+                // scene.overlap_sphere(center, radius[, ignore[, mask]]):
+                // all solid entities overlapping the sphere (AoE, explosions, AI awareness)
+                ("scene", "overlap_sphere", [center, Value::Num(radius), rest @ ..]) => {
+                    let (ignore, mask) = match rest {
+                        [] => (None, 0xFFFFu32),
+                        [Value::Entity(e)] => (Some(*e), 0xFFFFu32),
+                        [Value::Nil] => (None, 0xFFFFu32),
+                        [Value::Entity(e), Value::Num(m)] => (Some(*e), (*m as u32) & 0xFFFF),
+                        [Value::Nil, Value::Num(m)] => (None, (*m as u32) & 0xFFFF),
+                        _ => return Err("`scene.overlap_sphere` expects (center, radius[, ignore[, mask]])".into()),
+                    };
+                    let c = from_v(center, "overlap_sphere")?;
+                    let ids = if self.scene.physics_engine == crate::scene::PhysicsEngine::Rapier {
+                        self.rapier
+                            .get_or_insert_with(Default::default)
+                            .overlap_sphere(self.scene, c, *radius as f32, ignore, mask)
+                    } else {
+                        physics::overlap_sphere(self.scene, c, *radius as f32, ignore, mask)
+                    };
+                    Ok(Value::list(ids.into_iter().map(Value::Entity).collect()))
                 }
                 ("scene", "tagged", [Value::Text(tag)]) => Ok(Value::list(
                     self.scene.entities.iter().filter(|e| e.tag == **tag).map(|e| Value::Entity(e.id)).collect(),
@@ -874,17 +987,19 @@ impl Host for EngineHost<'_> {
                     }
                     Ok(Value::Nil)
                 }
-                // audio.play_at(file, position) or (file, position, volume): quieter with distance
+                // audio.play_at(file, position) or (file, position, volume): distance attenuation + stereo pan
                 ("audio", "play_at", [Value::Text(file), pos, rest @ ..]) => {
                     let volume = match rest {
                         [] => 1.0,
                         [Value::Num(v)] => *v as f32,
                         _ => return Err("`audio.play_at` expects (file, position) or (file, position, volume)".into()),
                     };
-                    let d = from_v(pos, "play_at")?.distance(self.listener);
+                    let delta = from_v(pos, "play_at")? - self.listener;
+                    let d = delta.length();
                     let fall = 1.0 / (1.0 + (d / 7.0).powi(2));
                     if fall > 0.01 {
-                        if let Some(w) = self.audio.play(file, volume * fall)? {
+                        let pan = if d > 1e-4 { (delta / d).dot(self.listener_right) } else { 0.0 };
+                        if let Some(w) = self.audio.play_panned(file, volume * fall, pan)? {
                             log(self.logs, LogLevel::Warn, w);
                         }
                     }
@@ -1014,6 +1129,7 @@ impl Host for EngineHost<'_> {
                     // nested prefabs and variants come up to date with their own files
                     let ents = crate::prefab::load(&self.project_dir, file)?;
                     let ids = self.scene.instantiate_entities(ents, None, pos, None);
+                    physics::fill_missing_colliders(self.scene, self.project_dir);
                     self.queues.spawned.extend(ids.iter().copied());
                     Ok(Value::Entity(ids[0]))
                 }
@@ -1429,7 +1545,8 @@ impl Runtime {
                 rt.playing.push(Playing { clip: i, t: 0.0, fresh: true });
             }
         }
-        let ids: Vec<u64> = rt.instances.keys().copied().collect();
+        let mut ids: Vec<u64> = rt.instances.keys().copied().collect();
+        ids.sort_unstable();
         for id in ids {
             rt.dispatch(scene, &input, 0.0, logs, id, "start", &[]);
         }
@@ -1558,7 +1675,9 @@ impl Runtime {
                     fx: &mut rt.fx,
                     saves: &mut rt.saves,
                     listener: Vec3::ZERO,
+                    listener_right: Vec3::X,
                     scene,
+                    rapier: &mut rt.rapier,
                     me: id,
                     input: &input,
                     time: 0.0,
@@ -1603,16 +1722,19 @@ impl Runtime {
             return;
         }
         let Some(mut running) = self.instances.remove(&id) else { return };
-        let listener = self
-            .active_camera
-            .filter(|c| scene.get(*c).is_some())
-            .or(scene.main_camera())
-            .map(|c| scene.world_matrix(c).w_axis.truncate())
-            .unwrap_or(Vec3::ZERO);
         if !running.inst.has_handler(event) {
             self.instances.insert(id, running);
             return;
         }
+        let (listener, listener_right) = self
+            .active_camera
+            .filter(|c| scene.get(*c).is_some())
+            .or(scene.main_camera())
+            .map(|c| {
+                let m = scene.world_matrix(c);
+                (m.w_axis.truncate(), m.x_axis.truncate().normalize_or(Vec3::X))
+            })
+            .unwrap_or((Vec3::ZERO, Vec3::X));
         // breakpoints of this script (none: no recording at all)
         match self.breakpoints.get(&running.path).filter(|b| !b.is_empty()) {
             Some(bps) => {
@@ -1629,7 +1751,9 @@ impl Runtime {
                 fx: &mut self.fx,
                 saves: &mut self.saves,
                 listener,
+                listener_right,
                 scene,
+                rapier: &mut self.rapier,
                 me: id,
                 input,
                 time: self.time,
@@ -1963,16 +2087,20 @@ impl Runtime {
         let skip = cutscene && !frozen && input.pressed.contains("enter");
         let input = if cutscene { &no_input } else { input };
 
-        // `on key_down(key)` and `on key_up(key)`
-        let mut keys: Vec<&String> = input.pressed.iter().collect();
-        keys.sort();
-        for k in keys {
-            self.queues.broadcast.push(("key_down".into(), vec![Value::text(k)]));
+        // `on key_down(key)` and `on key_up(key)` (skip broadcast allocation when no script listens)
+        if !input.pressed.is_empty() && self.instances.values().any(|r| r.inst.has_handler("key_down")) {
+            let mut keys: Vec<&String> = input.pressed.iter().collect();
+            keys.sort();
+            for k in keys {
+                self.queues.broadcast.push(("key_down".into(), vec![Value::text(k)]));
+            }
         }
-        let mut keys: Vec<&String> = input.released.iter().collect();
-        keys.sort();
-        for k in keys {
-            self.queues.broadcast.push(("key_up".into(), vec![Value::text(k)]));
+        if !input.released.is_empty() && self.instances.values().any(|r| r.inst.has_handler("key_up")) {
+            let mut keys: Vec<&String> = input.released.iter().collect();
+            keys.sort();
+            for k in keys {
+                self.queues.broadcast.push(("key_up".into(), vec![Value::text(k)]));
+            }
         }
 
         // the RPG: cooldowns run, the skill bar's keys fire skills, sounds asked last frame play
@@ -1999,7 +2127,10 @@ impl Runtime {
             due.push((t.entity, t.event.clone(), t.args.clone()));
             match t.every {
                 Some(interval) => {
-                    t.at += interval.max(0.02);
+                    let step = interval.max(0.02);
+                    while t.at <= now {
+                        t.at += step;
+                    }
                     true
                 }
                 None => false,
@@ -2071,10 +2202,13 @@ impl Runtime {
             self.dispatch(scene, input, dt as f64, logs, c.a, "collide", &[Value::Entity(c.b), to_v(n)]);
             self.dispatch(scene, input, dt as f64, logs, c.b, "collide", &[Value::Entity(c.a), to_v(-n)]);
         }
-        let ended: Vec<(u64, u64)> = self.contacts.difference(&touching).copied().collect();
+        let mut ended: Vec<(u64, u64)> = self.contacts.difference(&touching).copied().collect();
+        ended.sort_unstable();
         for (a, b) in ended {
-            self.dispatch(scene, input, dt as f64, logs, a, "touch_end", &[Value::Entity(b)]);
-            self.dispatch(scene, input, dt as f64, logs, b, "touch_end", &[Value::Entity(a)]);
+            if scene.get(a).is_some() && scene.get(b).is_some() {
+                self.dispatch(scene, input, dt as f64, logs, a, "touch_end", &[Value::Entity(b)]);
+                self.dispatch(scene, input, dt as f64, logs, b, "touch_end", &[Value::Entity(a)]);
+            }
         }
         self.contacts = touching;
         self.flush(scene, input, dt as f64, logs);
@@ -3215,6 +3349,75 @@ mod tests {
             rt.update(&mut scene, &InputState::default(), 1.0 / 60.0, &mut logs);
         }
         assert!(rt.fx.list.is_empty(), "particles end");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn new_physics_queries_impulses_layers_and_touch_end_safety() {
+        let dir = std::env::temp_dir().join(format!("cryo_phys_api_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("scripts")).unwrap();
+        std::fs::write(
+            dir.join("scripts/Probe.cryo"),
+            r#"script Probe {
+                var ended = 0
+                on start() {
+                    self.layer = 2
+                    audio.volume = 0.4
+                    let hits = scene.raycast_all(vec3(0, 1, 0), vec3(1, 0, 0), 25, self)
+                    let ov = scene.overlap_sphere(vec3(4, 1, 0), 1.5, self)
+                    self.add_impulse(vec3(0, 12, 0))
+                    hud(f"hits={len(hits)} ov={len(ov)} layer={self.layer}")
+                }
+                on touch_start(other) {
+                    other.destroy()
+                }
+                on touch_end(other) {
+                    ended += 1
+                }
+            }"#,
+        )
+        .unwrap();
+
+        let mut scene = Scene::empty();
+        scene.physics_engine = crate::scene::PhysicsEngine::Rapier;
+        let probe = scene.add_mesh(Shape::Sphere);
+        {
+            let e = scene.get_mut(probe).unwrap();
+            e.position = Vec3::new(0.0, 1.0, 0.0);
+            let mut p = Physics::new(BodyKind::Dynamic, ColliderShape::Sphere);
+            p.use_gravity = false;
+            e.physics = Some(p);
+            e.script = Some(ScriptRef { path: "scripts/Probe.cryo".into(), ..Default::default() });
+        }
+        // A trigger sitting right on the probe so `touch` destroys it on frame 1 and frame 2 tests `touch_end` safety
+        let pickup = scene.add_mesh(Shape::Sphere);
+        {
+            let e = scene.get_mut(pickup).unwrap();
+            e.position = Vec3::new(0.0, 1.0, 0.0);
+            let mut p = Physics::new(BodyKind::Static, ColliderShape::Sphere);
+            p.is_trigger = true;
+            e.physics = Some(p);
+        }
+        // Two solid targets along +X
+        for x in [4.0, 10.0] {
+            let t = scene.add_mesh(Shape::Cube);
+            let e = scene.get_mut(t).unwrap();
+            e.position = Vec3::new(x, 1.0, 0.0);
+            e.physics = Some(Physics::new(BodyKind::Static, ColliderShape::Box));
+        }
+
+        let mut logs = vec![];
+        let mut rt = Runtime::start(&mut scene, &dir, &mut logs);
+        rt.update(&mut scene, &InputState::default(), 1.0 / 60.0, &mut logs);
+        rt.update(&mut scene, &InputState::default(), 1.0 / 60.0, &mut logs);
+        let errs: Vec<_> = logs.iter().filter(|l| l.level == LogLevel::Error).map(|l| l.text.clone()).collect();
+        assert!(errs.is_empty(), "unexpected runtime errors: {errs:?}");
+        assert_eq!(rt.hud, "hits=2 ov=1 layer=2");
+        assert!(scene.get(pickup).is_none(), "pickup was destroyed on touch");
+        assert!(
+            scene.get(probe).unwrap().physics.as_ref().unwrap().velocity.y > 5.0,
+            "impulse should launch probe upward"
+        );
         std::fs::remove_dir_all(dir).ok();
     }
 }

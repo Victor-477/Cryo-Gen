@@ -4,10 +4,13 @@ use crate::ast::*;
 use crate::lexer::{lex, Tok, Token};
 use crate::CryoError;
 use std::collections::HashMap;
+use std::rc::Rc;
+
+const MAX_EXPR_DEPTH: usize = 128;
 
 pub fn parse(src: &str) -> Result<Script, CryoError> {
     let toks = lex(src)?;
-    let mut p = Parser { toks, pos: 0 };
+    let mut p = Parser { toks, pos: 0, loop_depth: 0, expr_depth: 0 };
     let script = p.script()?;
     if p.peek() != &Tok::Eof {
         return Err(p.err("expected end of file after the `script` block"));
@@ -15,9 +18,64 @@ pub fn parse(src: &str) -> Result<Script, CryoError> {
     Ok(script)
 }
 
+/// Static validation pass that can run before execution (e.g. in the editor):
+/// checks `goto` state targets and other script-level invariants.
+pub fn validate(script: &Script) -> Vec<CryoError> {
+    let mut errors = Vec::new();
+    let check_body = |stmts: &[Stmt], errors: &mut Vec<CryoError>| {
+        fn walk(stmts: &[Stmt], script: &Script, errors: &mut Vec<CryoError>) {
+            for s in stmts {
+                match &s.kind {
+                    StmtKind::Goto(name) => {
+                        if !script.states.iter().any(|st| st.name == *name) {
+                            errors.push(CryoError::new(
+                                s.line,
+                                format!("there is no state `{name}` in this script"),
+                            ));
+                        }
+                    }
+                    StmtKind::If { then, otherwise, .. } => {
+                        walk(then, script, errors);
+                        if let Some(o) = otherwise {
+                            walk(o, script, errors);
+                        }
+                    }
+                    StmtKind::While { body, .. }
+                    | StmtKind::ForRange { body, .. }
+                    | StmtKind::ForEach { body, .. } => walk(body, script, errors),
+                    StmtKind::Match { arms, otherwise, .. } => {
+                        for (_, body) in arms {
+                            walk(body, script, errors);
+                        }
+                        if let Some(o) = otherwise {
+                            walk(o, script, errors);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        walk(stmts, script, errors);
+    };
+    for f in script.handlers.values() {
+        check_body(&f.body, &mut errors);
+    }
+    for f in script.funcs.values() {
+        check_body(&f.body, &mut errors);
+    }
+    for st in &script.states {
+        for f in st.handlers.values() {
+            check_body(&f.body, &mut errors);
+        }
+    }
+    errors
+}
+
 struct Parser {
     toks: Vec<Token>,
     pos: usize,
+    loop_depth: usize,
+    expr_depth: usize,
 }
 
 impl Parser {
@@ -67,6 +125,7 @@ impl Parser {
     }
 
     fn ty(&mut self) -> Result<Type, CryoError> {
+        let line = self.line();
         let name = self.ident("a type")?;
         Ok(match name.as_str() {
             "num" => Type::Num,
@@ -78,9 +137,12 @@ impl Parser {
             "map" => Type::Map,
             "any" => Type::Any,
             _ => {
-                return Err(self.err(format!(
-                    "unknown type `{name}` (use num, bool, text, vec3, entity, list, map or any)"
-                )))
+                return Err(CryoError::new(
+                    line,
+                    format!(
+                        "unknown type `{name}` (use num, bool, text, vec3, entity, list, map or any)"
+                    ),
+                ))
             }
         })
     }
@@ -116,7 +178,7 @@ impl Parser {
                     let is_prop = self.next() == Tok::Prop;
                     let name = self.ident("the field name")?;
                     if s.fields.iter().any(|f| f.name == name) {
-                        return Err(self.err(format!("field `{name}` declared twice")));
+                        return Err(CryoError::new(line, format!("field `{name}` declared twice")));
                     }
                     let ty = self.opt_ty()?;
                     self.expect(Tok::Assign, "`=` with the initial value")?;
@@ -192,7 +254,14 @@ impl Parser {
         self.expect(Tok::LParen, "`(`")?;
         let mut params = vec![];
         while self.peek() != &Tok::RParen {
+            let pline = self.line();
             let name = self.ident("the parameter name")?;
+            if params.iter().any(|p: &Param| p.name == name) {
+                return Err(CryoError::new(
+                    pline,
+                    format!("parameter `{name}` declared twice"),
+                ));
+            }
             let ty = self.opt_ty()?;
             params.push(Param { name, ty });
             if !self.eat(&Tok::Comma) {
@@ -237,8 +306,10 @@ impl Parser {
             Tok::While => {
                 self.next();
                 let cond = self.expr()?;
-                let body = self.block()?;
-                StmtKind::While { cond, body }
+                self.loop_depth += 1;
+                let body = self.block();
+                self.loop_depth -= 1;
+                StmtKind::While { cond, body: body? }
             }
             Tok::For => {
                 self.next();
@@ -247,11 +318,15 @@ impl Parser {
                 let first = self.expr()?;
                 if self.eat(&Tok::DotDot) {
                     let to = self.expr()?;
-                    let body = self.block()?;
-                    StmtKind::ForRange { var, from: first, to, body }
+                    self.loop_depth += 1;
+                    let body = self.block();
+                    self.loop_depth -= 1;
+                    StmtKind::ForRange { var, from: first, to, body: body? }
                 } else {
-                    let body = self.block()?;
-                    StmtKind::ForEach { var, iter: first, body }
+                    self.loop_depth += 1;
+                    let body = self.block();
+                    self.loop_depth -= 1;
+                    StmtKind::ForEach { var, iter: first, body: body? }
                 }
             }
             Tok::Match => {
@@ -261,13 +336,26 @@ impl Parser {
                 let mut arms = vec![];
                 let mut otherwise = None;
                 while !self.eat(&Tok::RBrace) {
+                    let arm_line = self.line();
                     if self.peek() == &Tok::Eof {
                         return Err(self.err("missing `}` to close the `match`"));
                     }
                     if self.eat(&Tok::Else) {
+                        if otherwise.is_some() {
+                            return Err(CryoError::new(
+                                arm_line,
+                                "`match` already has an `else` arm",
+                            ));
+                        }
                         self.expect(Tok::FatArrow, "`=>`")?;
                         otherwise = Some(self.arm_body()?);
                     } else {
+                        if otherwise.is_some() {
+                            return Err(CryoError::new(
+                                arm_line,
+                                "`else` must be the last arm of a `match`",
+                            ));
+                        }
                         let mut values = vec![self.expr()?];
                         while self.eat(&Tok::Comma) {
                             values.push(self.expr()?);
@@ -290,10 +378,16 @@ impl Parser {
                 StmtKind::Return(if has_value { Some(self.expr()?) } else { None })
             }
             Tok::Break => {
+                if self.loop_depth == 0 {
+                    return Err(CryoError::new(line, "`break` can only be used inside a loop"));
+                }
                 self.next();
                 StmtKind::Break
             }
             Tok::Continue => {
+                if self.loop_depth == 0 {
+                    return Err(CryoError::new(line, "`continue` can only be used inside a loop"));
+                }
                 self.next();
                 StmtKind::Continue
             }
@@ -305,6 +399,7 @@ impl Parser {
                     Tok::MinusEq => Some(Some(BinOp::Sub)),
                     Tok::StarEq => Some(Some(BinOp::Mul)),
                     Tok::SlashEq => Some(Some(BinOp::Div)),
+                    Tok::PercentEq => Some(Some(BinOp::Mod)),
                     _ => None,
                 };
                 match op {
@@ -355,38 +450,70 @@ impl Parser {
     // ---------- expressions ----------
 
     fn expr(&mut self) -> Result<Expr, CryoError> {
-        self.binary(0)
+        self.expr_depth += 1;
+        if self.expr_depth > MAX_EXPR_DEPTH {
+            self.expr_depth -= 1;
+            return Err(self.err("expression is nested too deeply"));
+        }
+        let r = self.ternary();
+        self.expr_depth -= 1;
+        r
     }
 
-    fn binop(&self) -> Option<(BinOp, u8)> {
+    fn ternary(&mut self) -> Result<Expr, CryoError> {
+        let cond = self.binary(0)?;
+        if self.peek() == &Tok::Question && !self.newline_before() {
+            let line = self.line();
+            self.next();
+            let then_e = self.expr()?;
+            self.expect(Tok::Colon, "`:` in conditional expression")?;
+            let else_e = self.expr()?;
+            return Ok(Expr {
+                kind: ExprKind::Ternary(Box::new(cond), Box::new(then_e), Box::new(else_e)),
+                line,
+            });
+        }
+        Ok(cond)
+    }
+
+    fn binop(&self) -> Option<(BinOp, u8, bool)> {
+        // (op, precedence, right_associative)
         // A `-` at the start of a new line begins another statement.
         Some(match self.peek() {
-            Tok::Or => (BinOp::Or, 1),
-            Tok::And => (BinOp::And, 2),
-            Tok::Eq => (BinOp::Eq, 3),
-            Tok::Ne => (BinOp::Ne, 3),
-            Tok::Lt => (BinOp::Lt, 4),
-            Tok::Le => (BinOp::Le, 4),
-            Tok::Gt => (BinOp::Gt, 4),
-            Tok::Ge => (BinOp::Ge, 4),
-            Tok::Plus => (BinOp::Add, 5),
-            Tok::Minus if !self.newline_before() => (BinOp::Sub, 5),
-            Tok::Star => (BinOp::Mul, 6),
-            Tok::Slash => (BinOp::Div, 6),
-            Tok::Percent => (BinOp::Mod, 6),
+            Tok::QuestionQuestion => (BinOp::Coalesce, 1, false),
+            Tok::Or => (BinOp::Or, 2, false),
+            Tok::And => (BinOp::And, 3, false),
+            Tok::Pipe => (BinOp::BitOr, 4, false),
+            Tok::Caret => (BinOp::BitXor, 5, false),
+            Tok::Amp => (BinOp::BitAnd, 6, false),
+            Tok::Eq => (BinOp::Eq, 7, false),
+            Tok::Ne => (BinOp::Ne, 7, false),
+            Tok::Lt => (BinOp::Lt, 8, false),
+            Tok::Le => (BinOp::Le, 8, false),
+            Tok::Gt => (BinOp::Gt, 8, false),
+            Tok::Ge => (BinOp::Ge, 8, false),
+            Tok::Shl => (BinOp::Shl, 9, false),
+            Tok::Shr => (BinOp::Shr, 9, false),
+            Tok::Plus => (BinOp::Add, 10, false),
+            Tok::Minus if !self.newline_before() => (BinOp::Sub, 10, false),
+            Tok::Star => (BinOp::Mul, 11, false),
+            Tok::Slash => (BinOp::Div, 11, false),
+            Tok::Percent => (BinOp::Mod, 11, false),
+            Tok::StarStar => (BinOp::Pow, 12, true),
             _ => return None,
         })
     }
 
     fn binary(&mut self, min_prec: u8) -> Result<Expr, CryoError> {
         let mut lhs = self.unary()?;
-        while let Some((op, prec)) = self.binop() {
+        while let Some((op, prec, right_assoc)) = self.binop() {
             if prec < min_prec {
                 break;
             }
             let line = self.line();
             self.next();
-            let rhs = self.binary(prec + 1)?;
+            let next_min = if right_assoc { prec } else { prec + 1 };
+            let rhs = self.binary(next_min)?;
             lhs = Expr { kind: ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)), line };
         }
         Ok(lhs)
@@ -451,7 +578,8 @@ impl Parser {
         let line = self.line();
         let kind = match self.next() {
             Tok::Num(n) => ExprKind::Num(n),
-            Tok::Str(s) => ExprKind::Str(s),
+            Tok::Str(s) => ExprKind::Str(Rc::from(s)),
+            Tok::FStr(s) => parse_fstring(&s, line)?,
             Tok::True => ExprKind::Bool(true),
             Tok::False => ExprKind::Bool(false),
             Tok::Nil => ExprKind::Nil,
@@ -467,7 +595,9 @@ impl Parser {
                 while self.peek() != &Tok::RBrace {
                     let kline = self.line();
                     let key = match self.next() {
-                        Tok::Ident(s) | Tok::Str(s) => Expr { kind: ExprKind::Str(s), line: kline },
+                        Tok::Ident(s) | Tok::Str(s) => {
+                            Expr { kind: ExprKind::Str(Rc::from(s)), line: kline }
+                        }
                         Tok::Num(n) => Expr { kind: ExprKind::Num(n), line: kline },
                         t => {
                             return Err(CryoError::new(
@@ -496,17 +626,114 @@ impl Parser {
     }
 }
 
+/// Parses an `f"..."` interpolated string into `ExprKind::Interp`.
+fn parse_fstring(src: &str, line: usize) -> Result<ExprKind, CryoError> {
+    let chars: Vec<char> = src.chars().collect();
+    let mut parts: Vec<Expr> = vec![];
+    let mut lit = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '\\' if matches!(chars.get(i + 1), Some('{') | Some('}')) => {
+                lit.push(chars[i + 1]);
+                i += 2;
+            }
+            '{' => {
+                if !lit.is_empty() {
+                    parts.push(Expr { kind: ExprKind::Str(Rc::from(std::mem::take(&mut lit))), line });
+                }
+                i += 1;
+                let start = i;
+                let mut depth = 1usize;
+                let mut in_str = false;
+                while i < chars.len() && depth > 0 {
+                    let c = chars[i];
+                    if in_str {
+                        if c == '\\' {
+                            i += 2;
+                            continue;
+                        }
+                        if c == '"' {
+                            in_str = false;
+                        }
+                    } else {
+                        match c {
+                            '"' => in_str = true,
+                            '{' => depth += 1,
+                            '}' => depth -= 1,
+                            _ => {}
+                        }
+                    }
+                    if depth > 0 {
+                        i += 1;
+                    }
+                }
+                if depth != 0 {
+                    return Err(CryoError::new(line, "interpolated string has unclosed `{`"));
+                }
+                let inner: String = chars[start..i].iter().collect();
+                i += 1; // skip `}`
+                if inner.trim().is_empty() {
+                    return Err(CryoError::new(line, "empty `{}` inside interpolated string"));
+                }
+                let mut toks = lex(&inner).map_err(|e| CryoError::new(line, e.message))?;
+                for t in &mut toks {
+                    t.line = line;
+                }
+                let mut sub = Parser { toks, pos: 0, loop_depth: 0, expr_depth: 0 };
+                let e = sub.expr()?;
+                if sub.peek() != &Tok::Eof {
+                    return Err(CryoError::new(
+                        line,
+                        "unexpected token inside interpolated string `{...}`",
+                    ));
+                }
+                parts.push(e);
+            }
+            '}' => {
+                return Err(CryoError::new(line, "unmatched `}` in interpolated string (use `\\}` for a literal brace)"));
+            }
+            c => {
+                lit.push(c);
+                i += 1;
+            }
+        }
+    }
+    if !lit.is_empty() || parts.is_empty() {
+        parts.push(Expr { kind: ExprKind::Str(Rc::from(lit)), line });
+    }
+    if parts.len() == 1 {
+        if let ExprKind::Str(s) = &parts[0].kind {
+            return Ok(ExprKind::Str(s.clone()));
+        }
+    }
+    Ok(ExprKind::Interp(parts))
+}
+
 fn describe(t: &Tok) -> String {
     match t {
         Tok::Num(n) => format!("the number {n}"),
-        Tok::Str(_) => "a text".into(),
+        Tok::Str(_) | Tok::FStr(_) => "a text".into(),
         Tok::Ident(s) => format!("`{s}`"),
         Tok::Eof => "the end of the file".into(),
         Tok::LBrace => "`{`".into(),
         Tok::RBrace => "`}`".into(),
         Tok::LParen => "`(`".into(),
         Tok::RParen => "`)`".into(),
+        Tok::LBracket => "`[`".into(),
+        Tok::RBracket => "`]`".into(),
         Tok::Assign => "`=`".into(),
+        Tok::PlusEq => "`+=`".into(),
+        Tok::MinusEq => "`-=`".into(),
+        Tok::StarEq => "`*=`".into(),
+        Tok::SlashEq => "`/=`".into(),
+        Tok::PercentEq => "`%=`".into(),
+        Tok::FatArrow => "`=>`".into(),
+        Tok::Arrow => "`->`".into(),
+        Tok::DotDot => "`..`".into(),
+        Tok::Question => "`?`".into(),
+        Tok::QuestionQuestion => "`??`".into(),
+        Tok::StarStar => "`**`".into(),
         other => format!("{other:?}").to_lowercase(),
     }
 }

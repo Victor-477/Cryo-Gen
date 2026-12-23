@@ -1,9 +1,13 @@
 //! Cryo syntax highlighting for the script editor.
 
 use cryo_lang::lexer::{KEYWORDS, TYPES};
-use eframe::egui::{self, text::LayoutJob, Color32, FontId, TextFormat};
+use eframe::egui::{text::LayoutJob, Color32, FontId, TextFormat};
 
-const ENGINE: &[&str] = &["self", "input", "scene", "time", "audio", "anim", "qte", "global", "fx", "save", "hud", "bar", "banner", "crosshair", "emit", "after", "every", "cancel", "PI"];
+const ENGINE: &[&str] = &[
+    "self", "input", "scene", "time", "audio", "anim", "qte", "global", "fx", "save",
+    "hud", "bar", "banner", "crosshair", "emit", "after", "every", "cancel",
+    "video", "menu", "inventory", "level", "skills", "talents", "PI", "TAU", "E",
+];
 
 pub fn highlight(src: &str, font: FontId) -> LayoutJob {
     let mut job = LayoutJob::default();
@@ -34,24 +38,64 @@ pub fn highlight(src: &str, font: FontId) -> LayoutJob {
                 i += 1;
             }
             push(start, i, comment);
-        } else if c == '"' {
-            i += 1;
-            while i < n && chars[i].1 != '"' && chars[i].1 != '\n' {
-                if chars[i].1 == '\\' {
+        } else if c == '/' && i + 1 < n && chars[i + 1].1 == '*' {
+            i += 2;
+            while i + 1 < n && !(chars[i].1 == '*' && chars[i + 1].1 == '/') {
+                i += 1;
+            }
+            i = (i + 2).min(n);
+            push(start, i, comment);
+        } else if c == '"' || (c == 'f' && i + 1 < n && chars[i + 1].1 == '"') {
+            let is_f = c == 'f';
+            i += if is_f { 2 } else { 1 };
+            let mut brace = 0usize;
+            let mut inner_str = false;
+            while i < n && chars[i].1 != '\n' {
+                let ch = chars[i].1;
+                if ch == '\\' {
+                    i += 2;
+                    continue;
+                }
+                if is_f && brace > 0 {
+                    if ch == '"' {
+                        inner_str = !inner_str;
+                    } else if !inner_str {
+                        if ch == '{' {
+                            brace += 1;
+                        } else if ch == '}' {
+                            brace -= 1;
+                        }
+                    }
                     i += 1;
+                    continue;
+                }
+                if is_f && ch == '{' {
+                    brace += 1;
+                    i += 1;
+                    continue;
+                }
+                if ch == '"' {
+                    i += 1;
+                    break;
                 }
                 i += 1;
             }
-            i = (i + 1).min(n);
-            push(start, i, string);
+            push(start, i.min(n), string);
         } else if c.is_ascii_digit() {
-            while i < n && (chars[i].1.is_ascii_digit()) {
-                i += 1;
-            }
-            if i + 1 < n && chars[i].1 == '.' && chars[i + 1].1.is_ascii_digit() {
-                i += 1;
-                while i < n && chars[i].1.is_ascii_digit() {
+            if c == '0' && i + 1 < n && matches!(chars[i + 1].1, 'x' | 'X') {
+                i += 2;
+                while i < n && (chars[i].1.is_ascii_hexdigit() || chars[i].1 == '_') {
                     i += 1;
+                }
+            } else {
+                while i < n && (chars[i].1.is_ascii_digit() || chars[i].1 == '_') {
+                    i += 1;
+                }
+                if i + 1 < n && chars[i].1 == '.' && chars[i + 1].1.is_ascii_digit() {
+                    i += 1;
+                    while i < n && (chars[i].1.is_ascii_digit() || chars[i].1 == '_') {
+                        i += 1;
+                    }
                 }
             }
             push(start, i, number);
@@ -86,6 +130,5 @@ pub fn highlight(src: &str, font: FontId) -> LayoutJob {
             push(start, i, plain);
         }
     }
-    let _ = egui::Color32::WHITE;
     job
 }
