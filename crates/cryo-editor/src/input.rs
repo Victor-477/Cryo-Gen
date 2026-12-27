@@ -62,6 +62,9 @@ pub fn click_modifiers(ctx: &egui::Context) -> egui::Modifiers {
     })
 }
 
+/// The names of `input.axis(...)`.
+pub const AXES: [&str; 6] = ["horizontal", "vertical", "look_x", "look_y", "pad_lt", "pad_rt"];
+
 /// One name a game reads (`input.down("space")`), with what the player can press for it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Binding {

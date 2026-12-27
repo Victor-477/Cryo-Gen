@@ -1,5 +1,8 @@
 //! Syntax tree of the Cryo language.
 
+use crate::code::Program;
+use crate::CryoError;
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -52,6 +55,33 @@ pub enum BinOp {
     And,
     Or,
     Coalesce,
+}
+
+impl BinOp {
+    pub fn symbol(self) -> &'static str {
+        match self {
+            BinOp::Add => "+",
+            BinOp::Sub => "-",
+            BinOp::Mul => "*",
+            BinOp::Div => "/",
+            BinOp::Mod => "%",
+            BinOp::Pow => "**",
+            BinOp::BitAnd => "&",
+            BinOp::BitOr => "|",
+            BinOp::BitXor => "^",
+            BinOp::Shl => "<<",
+            BinOp::Shr => ">>",
+            BinOp::Eq => "==",
+            BinOp::Ne => "!=",
+            BinOp::Lt => "<",
+            BinOp::Le => "<=",
+            BinOp::Gt => ">",
+            BinOp::Ge => ">=",
+            BinOp::And => "and",
+            BinOp::Or => "or",
+            BinOp::Coalesce => "??",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -160,13 +190,42 @@ pub struct StateDecl {
     pub line: usize,
 }
 
+/// `use "scripts/util.cryo"`: the functions, fields and events of another file, as if they were
+/// written in this one.
+#[derive(Debug, Clone)]
+pub struct Use {
+    /// From the project's folder.
+    pub path: String,
+    pub line: usize,
+    /// Read by [`crate::load`].
+    pub script: Option<Rc<Script>>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Script {
     pub name: String,
+    pub uses: Vec<Use>,
     pub fields: Vec<FieldDecl>,
     /// Events: `on start()`, `on update(dt)`, `on collide(other)`, ...
     pub handlers: HashMap<String, Func>,
     pub funcs: HashMap<String, Func>,
     /// State machine; the first state declared is the initial one.
     pub states: Vec<StateDecl>,
+    /// The script prepared to run, and what is wrong in it (see [`crate::validate`]).
+    pub(crate) program: OnceCell<Result<Ready, CryoError>>,
+}
+
+pub(crate) type Ready = (Rc<Program>, Vec<CryoError>);
+
+impl Script {
+    /// Prepared the first time it is needed.
+    pub(crate) fn ready(&self) -> &Result<Ready, CryoError> {
+        self.program.get_or_init(|| crate::code::compile(self).map(|(p, errors)| (Rc::new(p), errors)))
+    }
+    pub(crate) fn program(&self) -> Result<Rc<Program>, CryoError> {
+        match self.ready() {
+            Ok((p, _)) => Ok(p.clone()),
+            Err(e) => Err(e.clone()),
+        }
+    }
 }

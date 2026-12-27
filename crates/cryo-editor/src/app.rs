@@ -183,7 +183,7 @@ pub struct State {
     pub nav_preview: Option<std::sync::Arc<crate::navmesh::NavMesh>>,
     pub show_nav: bool,
     /// Breakpoints of the scripts (lines from 1), by file.
-    pub breakpoints: HashMap<String, std::collections::BTreeSet<usize>>,
+    pub breakpoints: crate::runtime::Breakpoints,
     /// The debugger window is showing a breakpoint, and which recorded step.
     pub debug_open: bool,
     pub debug_step: usize,
@@ -191,6 +191,8 @@ pub struct State {
     pub scroll_to_line: Option<usize>,
     /// The debugger step the editor last scrolled to.
     pub debug_scrolled: Option<usize>,
+    /// When the running game last looked for new versions of its scripts.
+    pub reloaded: Option<Instant>,
     pub show_profiler: bool,
     /// Prefabs as the scene's copies were last updated from them.
     pub prefabs: crate::prefab_ui::PrefabCache,
@@ -295,6 +297,7 @@ impl State {
             debug_step: 0,
             scroll_to_line: None,
             debug_scrolled: None,
+            reloaded: None,
             show_profiler: false,
             prefabs: Default::default(),
             draw_stats: (0, 0),
@@ -548,8 +551,10 @@ impl State {
 
     /// Looks for mistakes in the open script.
     pub fn check_script(&mut self) {
-        self.editor.error = match cryo_lang::parse(&self.editor.text) {
-            Ok(script) => cryo_lang::validate(&script).into_iter().next(),
+        let dir = &self.project_dir;
+        let path = self.editor.path.as_deref().unwrap_or_default();
+        self.editor.error = match cryo_lang::load_text(path, &self.editor.text, &mut |file| crate::runtime::read_file(dir, file)) {
+            Ok(script) => crate::api::mistakes(&script).into_iter().next(),
             Err(e) => Some(e),
         };
     }
@@ -559,7 +564,12 @@ impl State {
         match project::write_atomic(&self.project_dir.join(&rel), &self.editor.text) {
             Ok(()) => {
                 self.editor.saved = self.editor.text.clone();
-                self.prop_cache.remove(&rel);
+                self.prop_cache.clear(); // (other scripts may use this one)
+                // the running game takes it right away
+                if let Some(play) = &mut self.play {
+                    play.rt.script_saved(&rel);
+                    self.reloaded = None;
+                }
                 match &self.editor.error {
                     None => self.info(tr!("Script saved: {rel}", "Script salvo: {rel}")),
                     Some(e) => {
@@ -3648,6 +3658,7 @@ impl App {
         let mut next_scene = None;
         let mut menu_request = None;
         let menu_open = self.st.menu_screen.is_some();
+        self.st.reload_tick();
         self.st.debug_sync();
         if let Some(play) = &mut self.st.play {
             play.rt.set_menu_open(menu_open);

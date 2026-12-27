@@ -2,7 +2,7 @@
 
 use crate::ast::*;
 use crate::lexer::{lex, Tok, Token};
-use crate::CryoError;
+use crate::{pick, CryoError};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -12,67 +12,23 @@ const MAX_NESTED: usize = 200;
 const MAX_HEIGHT: u32 = 400;
 
 pub fn parse(src: &str) -> Result<Script, CryoError> {
-    let toks = lex(src)?;
-    let mut p = Parser { toks, pos: 0, loop_depth: 0, nested: 0 };
+    let mut p = Parser { toks: lex(src)?, pos: 0, loop_depth: 0, nested: 0 };
     let script = p.script()?;
     if p.peek() != &Tok::Eof {
-        return Err(p.err("expected end of file after the `script` block"));
+        return Err(p.err(tr!("expected end of file after the `script` block", "o arquivo devia acabar depois do bloco `script`")));
     }
     Ok(script)
 }
 
-/// Static validation pass that can run before execution (e.g. in the editor):
-/// checks `goto` state targets and other script-level invariants.
-pub fn validate(script: &Script) -> Vec<CryoError> {
-    let mut errors = Vec::new();
-    let check_body = |stmts: &[Stmt], errors: &mut Vec<CryoError>| {
-        fn walk(stmts: &[Stmt], script: &Script, errors: &mut Vec<CryoError>) {
-            for s in stmts {
-                match &s.kind {
-                    StmtKind::Goto(name) => {
-                        if !script.states.iter().any(|st| st.name == *name) {
-                            errors.push(CryoError::new(
-                                s.line,
-                                format!("there is no state `{name}` in this script"),
-                            ));
-                        }
-                    }
-                    StmtKind::If { then, otherwise, .. } => {
-                        walk(then, script, errors);
-                        if let Some(o) = otherwise {
-                            walk(o, script, errors);
-                        }
-                    }
-                    StmtKind::While { body, .. }
-                    | StmtKind::ForRange { body, .. }
-                    | StmtKind::ForEach { body, .. } => walk(body, script, errors),
-                    StmtKind::Match { arms, otherwise, .. } => {
-                        for (_, body) in arms {
-                            walk(body, script, errors);
-                        }
-                        if let Some(o) = otherwise {
-                            walk(o, script, errors);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        walk(stmts, script, errors);
-    };
-    for f in script.handlers.values() {
-        check_body(&f.body, &mut errors);
+/// An expression by itself: the condition of a breakpoint.
+pub fn parse_expr(src: &str) -> Result<Expr, CryoError> {
+    let mut p = Parser { toks: lex(src)?, pos: 0, loop_depth: 0, nested: 0 };
+    let e = p.expr()?;
+    if p.peek() != &Tok::Eof {
+        let found = describe(p.peek());
+        return Err(p.err(tr!("expected only an expression, found {found}", "era para ser só uma expressão, mas há {found}")));
     }
-    for f in script.funcs.values() {
-        check_body(&f.body, &mut errors);
-    }
-    for st in &script.states {
-        for f in st.handlers.values() {
-            check_body(&f.body, &mut errors);
-        }
-    }
-    errors.sort_by_key(|e| e.line);
-    errors
+    Ok(e)
 }
 
 struct Parser {
@@ -105,7 +61,7 @@ impl Parser {
     /// Runs a rule that may contain itself, up to a limit.
     fn deeper<T>(&mut self, rule: impl FnOnce(&mut Self) -> Result<T, CryoError>) -> Result<T, CryoError> {
         if self.nested >= MAX_NESTED {
-            return Err(self.err("nested too deeply"));
+            return Err(self.err(tr!("nested too deeply", "aninhado demais")));
         }
         self.nested += 1;
         let r = rule(self);
@@ -115,7 +71,7 @@ impl Parser {
     fn node(&self, kind: ExprKind, line: usize) -> Result<Expr, CryoError> {
         let e = Expr::new(kind, line);
         if e.height > MAX_HEIGHT {
-            return Err(CryoError::new(line, "this expression is too long; use variables for its parts"));
+            return Err(CryoError::new(line, tr!("this expression is too long; use variables for its parts", "esta expressão é longa demais; use variáveis para as partes dela")));
         }
         Ok(e)
     }
@@ -127,12 +83,16 @@ impl Parser {
             false
         }
     }
+    fn expected(&self, what: &str) -> CryoError {
+        let found = describe(self.peek());
+        self.err(tr!("expected {what}, found {found}", "era para vir {what}, mas veio {found}"))
+    }
     fn expect(&mut self, t: Tok, what: &str) -> Result<(), CryoError> {
         if self.peek() == &t {
             self.next();
             Ok(())
         } else {
-            Err(self.err(format!("expected {what}, found {}", describe(self.peek()))))
+            Err(self.expected(what))
         }
     }
     fn ident(&mut self, what: &str) -> Result<String, CryoError> {
@@ -141,13 +101,13 @@ impl Parser {
                 self.next();
                 Ok(s)
             }
-            t => Err(self.err(format!("expected {what}, found {}", describe(&t)))),
+            _ => Err(self.expected(what)),
         }
     }
 
     fn ty(&mut self) -> Result<Type, CryoError> {
         let line = self.line();
-        let name = self.ident("a type")?;
+        let name = self.ident(pick("a type", "um tipo"))?;
         Ok(match name.as_str() {
             "num" => Type::Num,
             "bool" => Type::Bool,
@@ -160,8 +120,9 @@ impl Parser {
             _ => {
                 return Err(CryoError::new(
                     line,
-                    format!(
-                        "unknown type `{name}` (use num, bool, text, vec3, entity, list, map or any)"
+                    tr!(
+                        "unknown type `{name}` (use num, bool, text, vec3, entity, list, map or any)",
+                        "tipo desconhecido `{name}` (use num, bool, text, vec3, entity, list, map ou any)"
                     ),
                 ))
             }
@@ -177,16 +138,34 @@ impl Parser {
     }
 
     fn script(&mut self) -> Result<Script, CryoError> {
+        let mut uses: Vec<Use> = vec![];
+        // `use` is only a keyword here, so scripts may still use it as a name
+        while matches!(self.peek(), Tok::Ident(w) if w == "use") {
+            let line = self.line();
+            self.next();
+            let Tok::Str(path) = self.peek().clone() else {
+                return Err(self.expected(pick("the file to use, as in `\"scripts/util.cryo\"`", "o arquivo a usar, como em `\"scripts/util.cryo\"`")));
+            };
+            self.next();
+            self.eat(&Tok::Semi);
+            let path = crate::load::file_path(&path).map_err(|e| CryoError::new(line, e))?;
+            if uses.iter().any(|u| u.path == path) {
+                return Err(CryoError::new(line, tr!("`{path}` is used twice", "`{path}` já está em uso")));
+            }
+            uses.push(Use { path, line, script: None });
+        }
         self.expect(Tok::Script, "`script`")?;
-        let name = self.ident("the script name")?;
+        let name = self.ident(pick("the script name", "o nome do script"))?;
         self.expect(Tok::LBrace, "`{`")?;
         let mut s =
             Script {
             name,
+            uses,
             fields: vec![],
             handlers: HashMap::new(),
             funcs: HashMap::new(),
             states: vec![],
+            program: Default::default(),
         };
         loop {
             let line = self.line();
@@ -197,12 +176,12 @@ impl Parser {
                 }
                 Tok::Prop | Tok::Var => {
                     let is_prop = self.next() == Tok::Prop;
-                    let name = self.ident("the field name")?;
+                    let name = self.ident(pick("the field name", "o nome do campo"))?;
                     if s.fields.iter().any(|f| f.name == name) {
-                        return Err(CryoError::new(line, format!("field `{name}` declared twice")));
+                        return Err(CryoError::new(line, tr!("field `{name}` declared twice", "campo `{name}` declarado duas vezes")));
                     }
                     let ty = self.opt_ty()?;
-                    self.expect(Tok::Assign, "`=` with the initial value")?;
+                    self.expect(Tok::Assign, pick("`=` with the initial value", "`=` com o valor inicial"))?;
                     let default = self.expr()?;
                     self.eat(&Tok::Semi);
                     s.fields.push(FieldDecl { name, ty, default, is_prop, line });
@@ -211,10 +190,8 @@ impl Parser {
                     self.next();
                     let f = self.func()?;
                     if s.handlers.contains_key(&f.name) {
-                        return Err(CryoError::new(
-                            line,
-                            format!("event `{}` declared twice", f.name),
-                        ));
+                        let name = f.name;
+                        return Err(CryoError::new(line, tr!("event `{name}` declared twice", "evento `{name}` declarado duas vezes")));
                     }
                     s.handlers.insert(f.name.clone(), f);
                 }
@@ -222,46 +199,47 @@ impl Parser {
                     self.next();
                     let f = self.func()?;
                     if s.funcs.contains_key(&f.name) {
-                        return Err(CryoError::new(
-                            line,
-                            format!("function `{}` declared twice", f.name),
-                        ));
+                        let name = f.name;
+                        return Err(CryoError::new(line, tr!("function `{name}` declared twice", "função `{name}` declarada duas vezes")));
                     }
                     s.funcs.insert(f.name.clone(), f);
                 }
                 // `state` is only a keyword here, so scripts may still use it as a name
                 Tok::Ident(w) if w == "state" => {
                     self.next();
-                    let name = self.ident("the state name")?;
+                    let name = self.ident(pick("the state name", "o nome do estado"))?;
                     if s.states.iter().any(|st| st.name == name) {
-                        return Err(CryoError::new(line, format!("state `{name}` declared twice")));
+                        return Err(CryoError::new(line, tr!("state `{name}` declared twice", "estado `{name}` declarado duas vezes")));
                     }
                     self.expect(Tok::LBrace, "`{`")?;
                     let mut handlers = HashMap::new();
                     while !self.eat(&Tok::RBrace) {
                         let l = self.line();
                         if !self.eat(&Tok::On) {
-                            return Err(self.err(format!(
-                                "only `on` events are allowed inside a state; found {}",
-                                describe(self.peek())
+                            let found = describe(self.peek());
+                            return Err(self.err(tr!(
+                                "only `on` events are allowed inside a state; found {found}",
+                                "dentro de um estado só cabem eventos `on`; veio {found}"
                             )));
                         }
                         let f = self.func()?;
                         if handlers.contains_key(&f.name) {
+                            let event = f.name;
                             return Err(CryoError::new(
                                 l,
-                                format!("event `{}` declared twice in state `{name}`", f.name),
+                                tr!("event `{event}` declared twice in state `{name}`", "evento `{event}` declarado duas vezes no estado `{name}`"),
                             ));
                         }
                         handlers.insert(f.name.clone(), f);
                     }
                     s.states.push(StateDecl { name, handlers, line });
                 }
-                Tok::Eof => return Err(self.err("missing `}` to close the script")),
+                Tok::Eof => return Err(self.err(tr!("missing `}}` to close the script", "falta `}}` para fechar o script"))),
                 t => {
-                    return Err(self.err(format!(
-                        "only `prop`, `var`, `on`, `fn` and `state` are allowed inside a script; found {}",
-                        describe(&t)
+                    let found = describe(&t);
+                    return Err(self.err(tr!(
+                        "only `prop`, `var`, `on`, `fn` and `state` are allowed inside a script; found {found}",
+                        "dentro de um script só cabem `prop`, `var`, `on`, `fn` e `state`; veio {found}"
                     )))
                 }
             }
@@ -271,17 +249,14 @@ impl Parser {
 
     fn func(&mut self) -> Result<Func, CryoError> {
         let line = self.line();
-        let name = self.ident("a name")?;
+        let name = self.ident(pick("a name", "um nome"))?;
         self.expect(Tok::LParen, "`(`")?;
         let mut params = vec![];
         while self.peek() != &Tok::RParen {
             let pline = self.line();
-            let name = self.ident("the parameter name")?;
+            let name = self.ident(pick("the parameter name", "o nome do parâmetro"))?;
             if params.iter().any(|p: &Param| p.name == name) {
-                return Err(CryoError::new(
-                    pline,
-                    format!("parameter `{name}` declared twice"),
-                ));
+                return Err(CryoError::new(pline, tr!("parameter `{name}` declared twice", "parâmetro `{name}` declarado duas vezes")));
             }
             let ty = self.opt_ty()?;
             params.push(Param { name, ty });
@@ -300,7 +275,7 @@ impl Parser {
         let mut out = vec![];
         while self.peek() != &Tok::RBrace {
             if self.peek() == &Tok::Eof {
-                return Err(self.err("missing `}` to close the block"));
+                return Err(self.err(tr!("missing `}}` to close the block", "falta `}}` para fechar o bloco")));
             }
             out.push(self.stmt()?);
             while self.eat(&Tok::Semi) {}
@@ -318,7 +293,7 @@ impl Parser {
         let kind = match self.peek().clone() {
             Tok::Let | Tok::Var => {
                 let mutable = self.next() == Tok::Var;
-                let name = self.ident("the variable name")?;
+                let name = self.ident(pick("the variable name", "o nome da variável"))?;
                 let ty = self.opt_ty()?;
                 self.expect(Tok::Assign, "`=`")?;
                 let value = self.expr()?;
@@ -338,7 +313,7 @@ impl Parser {
             }
             Tok::For => {
                 self.next();
-                let var = self.ident("the `for` variable")?;
+                let var = self.ident(pick("the `for` variable", "a variável do `for`"))?;
                 self.expect(Tok::In, "`in`")?;
                 let first = self.expr()?;
                 if self.eat(&Tok::DotDot) {
@@ -363,13 +338,13 @@ impl Parser {
                 while !self.eat(&Tok::RBrace) {
                     let arm_line = self.line();
                     if self.peek() == &Tok::Eof {
-                        return Err(self.err("missing `}` to close the `match`"));
+                        return Err(self.err(tr!("missing `}}` to close the `match`", "falta `}}` para fechar o `match`")));
                     }
                     if self.eat(&Tok::Else) {
                         if otherwise.is_some() {
                             return Err(CryoError::new(
                                 arm_line,
-                                "`match` already has an `else` arm",
+                                tr!("`match` already has an `else` arm", "este `match` já tem um `else`"),
                             ));
                         }
                         self.expect(Tok::FatArrow, "`=>`")?;
@@ -378,7 +353,7 @@ impl Parser {
                         if otherwise.is_some() {
                             return Err(CryoError::new(
                                 arm_line,
-                                "`else` must be the last arm of a `match`",
+                                tr!("`else` must be the last arm of a `match`", "`else` deve ser o último caso de um `match`"),
                             ));
                         }
                         let mut values = vec![self.expr()?];
@@ -394,7 +369,7 @@ impl Parser {
             }
             Tok::Goto => {
                 self.next();
-                StmtKind::Goto(self.ident("the state name")?)
+                StmtKind::Goto(self.ident(pick("the state name", "o nome do estado"))?)
             }
             Tok::Return => {
                 self.next();
@@ -404,14 +379,14 @@ impl Parser {
             }
             Tok::Break => {
                 if self.loop_depth == 0 {
-                    return Err(CryoError::new(line, "`break` can only be used inside a loop"));
+                    return Err(CryoError::new(line, tr!("`break` can only be used inside a loop", "`break` só pode ser usado dentro de uma repetição")));
                 }
                 self.next();
                 StmtKind::Break
             }
             Tok::Continue => {
                 if self.loop_depth == 0 {
-                    return Err(CryoError::new(line, "`continue` can only be used inside a loop"));
+                    return Err(CryoError::new(line, tr!("`continue` can only be used inside a loop", "`continue` só pode ser usado dentro de uma repetição")));
                 }
                 self.next();
                 StmtKind::Continue
@@ -433,7 +408,7 @@ impl Parser {
                             target.kind,
                             ExprKind::Ident(_) | ExprKind::Member(..) | ExprKind::Index(..)
                         ) {
-                            return Err(self.err("the left-hand side of `=` cannot be assigned to"));
+                            return Err(self.err(tr!("the left-hand side of `=` cannot be assigned to", "não dá para mudar o que está à esquerda do `=`")));
                         }
                         self.next();
                         let value = self.expr()?;
@@ -484,7 +459,7 @@ impl Parser {
             let line = self.line();
             self.next();
             let then_e = self.expr()?;
-            self.expect(Tok::Colon, "`:` in conditional expression")?;
+            self.expect(Tok::Colon, pick("`:` in conditional expression", "`:` da expressão condicional"))?;
             let else_e = self.expr()?;
             return self.node(ExprKind::Ternary(Box::new(cond), Box::new(then_e), Box::new(else_e)), line);
         }
@@ -566,7 +541,7 @@ impl Parser {
                             let t = self.next();
                             keyword_name(&t).unwrap_or_default().to_string()
                         }
-                        _ => self.ident("the member name after `.`")?,
+                        _ => self.ident(pick("the member name after `.`", "um nome depois do `.`"))?,
                     };
                     e = self.node(ExprKind::Member(Box::new(e), name), line)?;
                 }
@@ -631,24 +606,25 @@ impl Parser {
                         t => {
                             return Err(CryoError::new(
                                 kline,
-                                format!("expected a map key (a name or a text), found {}", describe(&t)),
+                                {
+                                    let found = describe(&t);
+                                    tr!("expected a map key (a name or a text), found {found}", "era para vir uma chave do mapa (um nome ou um texto), mas veio {found}")
+                                },
                             ))
                         }
                     };
-                    self.expect(Tok::Colon, "`:` after the map key")?;
+                    self.expect(Tok::Colon, pick("`:` after the map key", "`:` depois da chave do mapa"))?;
                     pairs.push((key, self.expr()?));
                     if !self.eat(&Tok::Comma) {
                         break;
                     }
                 }
-                self.expect(Tok::RBrace, "`}` to close the map")?;
+                self.expect(Tok::RBrace, pick("`}` to close the map", "`}` para fechar o mapa"))?;
                 ExprKind::Map(pairs)
             }
             t => {
-                return Err(CryoError::new(
-                    line,
-                    format!("expected an expression, found {}", describe(&t)),
-                ))
+                let found = describe(&t);
+                return Err(CryoError::new(line, tr!("expected an expression, found {found}", "era para vir uma expressão, mas veio {found}")));
             }
         };
         self.node(kind, line)
@@ -702,12 +678,12 @@ fn parse_fstring(src: &str, line: usize, nested: usize) -> Result<ExprKind, Cryo
                     }
                 }
                 if depth != 0 {
-                    return Err(CryoError::new(line, "interpolated string has unclosed `{`"));
+                    return Err(CryoError::new(line, tr!("interpolated string has unclosed `{{`", "falta fechar um `{{` dentro do texto")));
                 }
                 let inner: String = chars[start..i].iter().collect();
                 i += 1; // skip `}`
                 if inner.trim().is_empty() {
-                    return Err(CryoError::new(line, "empty `{}` inside interpolated string"));
+                    return Err(CryoError::new(line, tr!("empty `{{}}` inside interpolated string", "`{{}}` vazio dentro do texto")));
                 }
                 let mut toks = lex(&inner).map_err(|e| CryoError::new(line, e.message))?;
                 for t in &mut toks {
@@ -718,13 +694,13 @@ fn parse_fstring(src: &str, line: usize, nested: usize) -> Result<ExprKind, Cryo
                 if sub.peek() != &Tok::Eof {
                     return Err(CryoError::new(
                         line,
-                        "unexpected token inside interpolated string `{...}`",
+                        tr!("unexpected token inside interpolated string `{{...}}`", "há algo a mais dentro do `{{...}}` do texto"),
                     ));
                 }
                 parts.push(e);
             }
             '}' => {
-                return Err(CryoError::new(line, "unmatched `}` in interpolated string (use `\\}` for a literal brace)"));
+                return Err(CryoError::new(line, tr!("unmatched `}}` in interpolated string (use `\\}}` for a literal brace)", "`}}` sem par dentro do texto (use `\\}}` para escrever uma chave)")));
             }
             c => {
                 lit.push(c);
@@ -750,13 +726,13 @@ fn keyword_name(t: &Tok) -> Option<&'static str> {
 
 fn describe(t: &Tok) -> String {
     if let Some(k) = keyword_name(t) {
-        return format!("the word `{k}`, which has a meaning in the language");
+        return tr!("the word `{k}`, which has a meaning in the language", "a palavra `{k}`, que tem um sentido na linguagem");
     }
     match t {
-        Tok::Num(n) => format!("the number {n}"),
-        Tok::Str(_) | Tok::FStr(_) => "a text".into(),
+        Tok::Num(n) => tr!("the number {n}", "o número {n}"),
+        Tok::Str(_) | Tok::FStr(_) => pick("a text", "um texto").into(),
         Tok::Ident(s) => format!("`{s}`"),
-        Tok::Eof => "the end of the file".into(),
+        Tok::Eof => pick("the end of the file", "o fim do arquivo").into(),
         Tok::LBrace => "`{`".into(),
         Tok::RBrace => "`}`".into(),
         Tok::LParen => "`(`".into(),

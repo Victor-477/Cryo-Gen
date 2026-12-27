@@ -7,6 +7,7 @@
 
 #[macro_use]
 mod i18n;
+mod api;
 mod anim;
 mod app;
 mod ashen;

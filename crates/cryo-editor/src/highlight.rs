@@ -110,7 +110,7 @@ pub fn highlight(src: &str, font: FontId) -> LayoutJob {
                 ty
             } else if ENGINE.contains(&word) {
                 engine
-            } else if cryo_lang::BUILTINS.contains(&word) {
+            } else if cryo_lang::is_builtin(word) {
                 builtin
             } else {
                 plain

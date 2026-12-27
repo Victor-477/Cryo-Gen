@@ -7,7 +7,6 @@ use crate::runtime::{value_to_prop, LogLevel};
 use crate::scene::*;
 use eframe::egui::{self, Color32, RichText, ScrollArea, Sense};
 use glam::Vec3;
-use std::rc::Rc;
 use std::time::Instant;
 
 fn entity_icon(e: &Entity) -> &'static str {
@@ -372,10 +371,7 @@ impl State {
     fn script_props(&mut self, rel: &str) -> Result<Vec<(String, Option<cryo_lang::Type>, cryo_lang::Value)>, String> {
         let fresh = self.prop_cache.get(rel).map(|c| c.at.elapsed().as_secs_f32() < 1.0).unwrap_or(false);
         if !fresh {
-            let props = std::fs::read_to_string(self.project_dir.join(rel))
-                .map_err(|e| tr!("file not found ({e})", "arquivo não encontrado ({e})"))
-                .and_then(|src| cryo_lang::parse(&src).map_err(|e| e.to_string()))
-                .map(|s| cryo_lang::default_props(&Rc::new(s)));
+            let props = crate::runtime::read_script(&self.project_dir, rel).map(|s| cryo_lang::default_props(&s)).map_err(|e| e.to_string());
             self.prop_cache.insert(rel.to_string(), PropCache { at: Instant::now(), props });
         }
         self.prop_cache[rel].props.clone()
@@ -1293,7 +1289,7 @@ impl State {
                         };
                         let mark = if Some(n) == here {
                             ("▶", Color32::from_rgb(250, 210, 100))
-                        } else if marks.contains(&n) {
+                        } else if marks.contains_key(&n) {
                             ("●", Color32::from_rgb(235, 70, 70))
                         } else {
                             (" ", color)

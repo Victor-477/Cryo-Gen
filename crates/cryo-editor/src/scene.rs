@@ -904,11 +904,21 @@ impl Scene {
     }
 
     /// Removes the entity and all its children.
-    pub fn remove(&mut self, id: u64) {
-        for c in self.children(Some(id)) {
-            self.remove(c);
+    /// An object and everything inside it, each one before what it holds.
+    pub fn subtree(&self, id: u64) -> Vec<u64> {
+        let mut out: Vec<u64> = self.get(id).map(|e| e.id).into_iter().collect();
+        let mut i = 0;
+        while i < out.len() {
+            let inside = self.children(Some(out[i]));
+            out.extend(inside);
+            i += 1;
         }
-        self.entities.retain(|e| e.id != id);
+        out
+    }
+
+    pub fn remove(&mut self, id: u64) {
+        let gone: std::collections::HashSet<u64> = self.subtree(id).into_iter().collect();
+        self.entities.retain(|e| !gone.contains(&e.id));
     }
 
     pub fn duplicate(&mut self, id: u64) -> Option<u64> {

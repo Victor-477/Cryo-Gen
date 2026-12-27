@@ -22,22 +22,12 @@ impl State {
     /// to the script when one is reached.
     pub fn debug_sync(&mut self) {
         let Some(play) = &mut self.play else { return };
-        if play.rt.breakpoints != self.breakpoints {
-            play.rt.breakpoints = self.breakpoints.clone();
-        }
-        let hit_script = play.rt.debug_hit.as_ref().map(|h| h.script.clone());
-        match hit_script {
-            Some(script) if !self.debug_open => {
+        play.rt.set_breakpoints(&self.breakpoints);
+        match &play.rt.debug_hit {
+            Some(_) if !self.debug_open => {
                 self.debug_open = true;
                 self.debug_step = 0;
                 self.debug_scrolled = None;
-                if self.editor.path.as_deref() != Some(script.as_str()) {
-                    // as when the game starts, a script being edited is saved, never dropped
-                    if self.editor.dirty() {
-                        self.save_script();
-                    }
-                    self.open_script(&script);
-                }
                 self.focus_tab = Some(crate::app::Tab::Script);
             }
             None => self.debug_open = false,
@@ -45,10 +35,20 @@ impl State {
         }
     }
 
+    /// While the game runs in the editor, scripts saved here or in another program go into it.
+    pub fn reload_tick(&mut self) {
+        let Some(play) = &mut self.play else { return };
+        if self.game_only || self.reloaded.is_some_and(|t| t.elapsed().as_secs_f32() < 0.5) {
+            return;
+        }
+        self.reloaded = Some(std::time::Instant::now());
+        play.rt.reload_scripts(&mut self.scene, &mut self.logs);
+    }
+
     /// The line the debugger is showing in the given script, if stopped in it.
     pub fn debug_line(&self, script: &str) -> Option<usize> {
-        let hit = self.play.as_ref()?.rt.debug_hit.as_ref()?;
-        (hit.script == script).then(|| hit.trace.get(self.debug_step).map(|s| s.line)).flatten()
+        let (file, line) = self.play.as_ref()?.rt.debug_hit.as_ref()?.place(self.debug_step)?;
+        (file == script).then_some(line)
     }
 
     /// The debugger window, while the game is stopped at a breakpoint.
@@ -57,7 +57,6 @@ impl State {
         let mut go_on = false;
         let mut clear = false;
         let n = hit.trace.len();
-        let step_before = self.debug_step;
         egui::Window::new(tr!("🐞 Debugger", "🐞 Depurador"))
             .id(egui::Id::new("debugger"))
             .default_pos([760.0, 110.0])
@@ -69,6 +68,9 @@ impl State {
                     "Parado em {} · `on {}` de {}",
                     hit.script, hit.event, hit.entity_name
                 )).strong());
+                if let Some(note) = &hit.note {
+                    ui.label(RichText::new(format!("⚠ {note}")).color(Color32::from_rgb(240, 180, 80)));
+                }
                 ui.label(RichText::new(tr!(
                     "The game waits. Every statement from the breakpoint to the end of this event was recorded: step through them.",
                     "O jogo espera. Cada instrução do ponto de parada até o fim deste evento foi gravada: avance por elas."
@@ -100,6 +102,9 @@ impl State {
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(tr!("Line {}", "Linha {}", snap.line)).color(ACCENT).strong());
+                    if let Some(file) = &snap.file {
+                        ui.label(RichText::new(file.as_ref()).weak()); // (a file the script uses)
+                    }
                     if !snap.state.is_empty() {
                         ui.label(RichText::new(tr!("state {}", "estado {}", snap.state)).weak());
                     }
@@ -136,9 +141,17 @@ impl State {
                     go_on = true;
                 }
             });
-        let _ = step_before;
         if !go_on && self.debug_scrolled != Some(self.debug_step) {
-            self.scroll_to_line = hit.trace.get(self.debug_step).map(|s| s.line);
+            if let Some((file, line)) = hit.place(self.debug_step) {
+                if self.editor.path.as_deref() != Some(file) {
+                    // as when the game starts, a script being edited is saved, never dropped
+                    if self.editor.dirty() {
+                        self.save_script();
+                    }
+                    self.open_script(file);
+                }
+                self.scroll_to_line = Some(line);
+            }
             self.debug_scrolled = Some(self.debug_step);
         }
         if clear {
@@ -148,7 +161,7 @@ impl State {
             if let Some(p) = &mut self.play {
                 p.rt.debug_continue();
                 if clear {
-                    p.rt.breakpoints.clear();
+                    p.rt.set_breakpoints(&self.breakpoints);
                 }
             }
             self.debug_step = 0;
@@ -160,8 +173,8 @@ impl State {
     /// Toggles a breakpoint on a line of a script.
     pub fn toggle_breakpoint(&mut self, script: &str, line: usize) {
         let set = self.breakpoints.entry(script.to_string()).or_default();
-        if !set.remove(&line) {
-            set.insert(line);
+        if set.remove(&line).is_none() {
+            set.insert(line, String::new());
         }
         if set.is_empty() {
             self.breakpoints.remove(script);

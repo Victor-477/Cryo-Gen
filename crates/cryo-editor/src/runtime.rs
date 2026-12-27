@@ -1,6 +1,11 @@
 //! Play mode: connects Cryo scripts to the scene (`self`, `input`, `scene`, `time` API).
 
+mod live;
+
+pub use live::{read_file, read_script, Breakpoints};
+
 use crate::anim::{Action, Playing};
+use crate::api;
 use crate::audio::Audio;
 use crate::physics;
 use crate::qte::{Outcome, Qte, QteKind};
@@ -88,11 +93,11 @@ fn from_v(v: &Value, what: &str) -> Result<Vec3, String> {
             let v = Vec3::new(a[0] as f32, a[1] as f32, a[2] as f32);
             // an object placed there would vanish, and take what touches it along
             if !v.is_finite() {
-                return Err(format!("`{what}` got ({}, {}, {}), which is not a place (a division by zero?)", a[0], a[1], a[2]));
+                return Err(tr!("`{what}` got ({}, {}, {}), which is not a place (a division by zero?)", "`{what}` recebeu ({}, {}, {}), que não é um lugar (uma divisão por zero?)", a[0], a[1], a[2]));
             }
             Ok(v)
         }
-        other => Err(format!("`{what}` expects `vec3`, but got `{}`", other.type_name())),
+        other => Err(wrong_type(what, "vec3", other)),
     }
 }
 
@@ -214,16 +219,16 @@ impl Queues {
     fn rpg_parts(&mut self) -> Result<(Rc<crate::rpg::Rpg>, &mut crate::rpg::RpgState), String> {
         match &self.rpg_def {
             Some(d) => Ok((d.clone(), &mut self.rpg)),
-            None => Err("this game has no RPG systems: switch them on in Game > RPG".into()),
+            None => Err(tr!("this game has no RPG systems: switch them on in File > RPG", "este jogo não tem os sistemas de RPG: ligue em Arquivo > RPG")),
         }
     }
 }
 
-fn qte_from_args(method: &str, args: &[Value], me: u64) -> Result<Qte, String> {
+fn qte_from_args(method: &str, all: &[Value], me: u64) -> Result<Qte, String> {
     // an optional last text names the event, so one script can tell several apart
-    let (args, id) = match args {
+    let (args, id) = match all {
         [rest @ .., Value::Text(id)] if rest.len() >= 2 => (rest, id.to_string()),
-        _ => (args, method.to_string()),
+        _ => (all, method.to_string()),
     };
     let one = |k: &Rc<str>| vec![k.to_string()];
     let mut q = match (method, args) {
@@ -243,16 +248,11 @@ fn qte_from_args(method: &str, args: &[Value], me: u64) -> Result<Qte, String> {
             Qte::new(&id, QteKind::Sequence, keys, *s as f32)
         }
         _ => {
-            return Err(match method {
-                "press" => "`qte.press` expects (key, seconds)".to_string(),
-                "mash" => "`qte.mash` expects (key, presses, seconds)".to_string(),
-                "hold" => "`qte.hold` expects (key, hold_seconds, seconds)".to_string(),
-                _ => "`qte.sequence` expects (list of keys, seconds)".to_string(),
-            })
+            return Err(api::wrong_call("qte", method, all));
         }
     };
     if q.keys.is_empty() {
-        return Err(format!("`qte.{method}` needs at least one key"));
+        return Err(tr!("`qte.{method}` needs at least one key", "`qte.{method}` precisa de pelo menos uma tecla"));
     }
     q.owner = Some(me);
     Ok(q)
@@ -279,11 +279,11 @@ impl Saves {
     fn write(&self) -> Result<(), String> {
         let Some(p) = &self.path else { return Ok(()) };
         if let Some(dir) = p.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("could not save: {e}"))?;
+            std::fs::create_dir_all(dir).map_err(|e| tr!("could not save: {e}", "não foi possível salvar: {e}"))?;
         }
         let mut file = self.data.clone();
         file.insert(Self::VERSION.into(), crate::format::current(crate::format::SAVE).into());
-        crate::project::write_atomic(p, serde_json::to_string_pretty(&file).unwrap_or_default()).map_err(|e| format!("could not save: {e}"))
+        crate::project::write_atomic(p, serde_json::to_string_pretty(&file).unwrap_or_default()).map_err(|e| tr!("could not save: {e}", "não foi possível salvar: {e}"))
     }
 }
 
@@ -293,21 +293,21 @@ fn to_json(v: &Value) -> Result<serde_json::Value, String> {
 
 fn to_json_at(v: &Value, depth: usize) -> Result<serde_json::Value, String> {
     if depth > 64 {
-        return Err("lists and maps nested too deep to be saved (does one contain itself?)".into());
+        return Err(tr!("lists and maps nested too deep to be saved (does one contain itself?)", "listas e mapas uns dentro dos outros demais para salvar (algum contém a si mesmo?)"));
     }
     let to_json = |v: &Value| to_json_at(v, depth + 1);
     Ok(match v {
         Value::Nil => serde_json::Value::Null,
-        Value::Num(n) if !n.is_finite() => return Err(format!("the number `{n}` cannot be saved")),
+        Value::Num(n) if !n.is_finite() => return Err(tr!("the number `{n}` cannot be saved", "o número `{n}` não pode ser salvo")),
         Value::Num(n) => serde_json::json!(n),
         Value::Bool(b) => serde_json::json!(b),
         Value::Text(s) => serde_json::json!(&**s),
         Value::Vec3(a) => serde_json::json!({ "vec3": a }),
         Value::List(l) => serde_json::Value::Array(l.borrow().iter().map(to_json).collect::<Result<_, _>>()?),
         Value::Map(m) => serde_json::Value::Object(
-            m.borrow().iter().map(|(k, v)| Ok((k.clone(), to_json(v)?))).collect::<Result<_, String>>()?,
+            m.borrow().iter().map(|(k, v)| Ok((k.to_string(), to_json(v)?))).collect::<Result<_, String>>()?,
         ),
-        Value::Entity(_) | Value::Object(_) => return Err(format!("`{}` values cannot be saved", v.type_name())),
+        Value::Entity(_) | Value::Object(_) => return Err(tr!("`{}` values cannot be saved", "valores `{}` não podem ser salvos", v.type_name())),
     })
 }
 
@@ -324,7 +324,7 @@ fn from_json(j: &serde_json::Value) -> Value {
                     return Value::Vec3([0, 1, 2].map(|i| a[i].as_f64().unwrap_or(0.0)));
                 }
             }
-            Value::map(o.iter().map(|(k, v)| (k.clone(), from_json(v))).collect())
+            Value::map(o.iter().map(|(k, v)| (k.as_str(), from_json(v))))
         }
     }
 }
@@ -332,9 +332,8 @@ fn from_json(j: &serde_json::Value) -> Value {
 struct EngineHost<'a> {
     fx: &'a mut crate::fx::Particles,
     saves: &'a mut Saves,
-    /// Where the player hears from: the active camera.
-    listener: Vec3,
-    listener_right: Vec3,
+    /// The camera looked through, which is where the player hears from.
+    camera: Option<u64>,
     scene: &'a mut Scene,
     rapier: &'a mut Option<crate::physics_rapier::RapierWorld>,
     me: u64,
@@ -350,9 +349,67 @@ struct EngineHost<'a> {
     project_dir: &'a std::path::Path,
 }
 
+/// A thing of the engine a script asked for that the object does not have.
+fn needs(what: &str, component: &str, component_pt: &str) -> String {
+    tr!(
+        "`{what}` needs the {component} component (add it in the Inspector)",
+        "`{what}` precisa do componente {component_pt} (adicione no Inspetor)"
+    )
+}
+
+fn needs_physics(what: &str) -> String {
+    needs(what, "Physics", "Física")
+}
+
+fn needs_animator(what: &str) -> String {
+    needs(what, "Animator", "Animator")
+}
+
+fn needs_rig(what: &str) -> String {
+    tr!("`{what}` needs an object with a rigged model", "`{what}` precisa de um objeto com um modelo com esqueleto")
+}
+
+fn only_cameras() -> String {
+    tr!("only objects with a Camera component have `fov`", "só objetos com o componente Câmera têm `fov`")
+}
+
+fn no_color() -> String {
+    tr!("this object has no mesh, so it has no `color`", "este objeto não tem malha, então não tem `color`")
+}
+
+fn wrong_type(what: &str, wanted: &str, got: &Value) -> String {
+    let got = got.type_name();
+    tr!("`{what}` expects `{wanted}`, not `{got}`", "`{what}` espera `{wanted}`, não `{got}`")
+}
+
+/// What a ray found, for scripts.
+fn hit_value(id: u64, point: Vec3, normal: Vec3, distance: f32) -> Value {
+    Value::map([
+        ("entity", Value::Entity(id)),
+        ("distance", Value::Num(distance as f64)),
+        ("point", to_v(point)),
+        ("normal", to_v(normal)),
+    ])
+}
+
+/// The last arguments of the questions about what is around: an object to ignore and the layers.
+fn ignore_and_mask(rest: &[Value]) -> Option<(Option<u64>, u32)> {
+    let ignore = match rest.first() {
+        None | Some(Value::Nil) => None,
+        Some(Value::Entity(e)) => Some(*e),
+        _ => return None,
+    };
+    let mask = match rest.get(1) {
+        None => 0xFFFF,
+        Some(Value::Num(m)) => (*m as u32) & 0xFFFF,
+        _ => return None,
+    };
+    (rest.len() <= 2).then_some((ignore, mask))
+}
+
 impl EngineHost<'_> {
     fn entity(&mut self, id: u64) -> Result<&mut crate::scene::Entity, String> {
-        self.scene.get_mut(id).ok_or_else(|| "the entity no longer exists (it was destroyed)".to_string())
+        self.scene.get_mut(id).ok_or_else(|| tr!("the object no longer exists (it was destroyed)", "o objeto não existe mais (foi destruído)"))
     }
 }
 
@@ -364,10 +421,10 @@ impl Queues {
 }
 
 impl Host for EngineHost<'_> {
-    fn global(&mut self, name: &str) -> Option<Value> {
-        match name {
+    fn global(&mut self, name: &Rc<str>) -> Option<Value> {
+        match &**name {
             "self" => Some(Value::Entity(self.me)),
-            "input" | "scene" | "time" | "audio" | "anim" | "qte" | "global" | "fx" | "save" | "video" | "menu" | "hud" | "inventory" | "level" | "skills" | "talents" => Some(Value::Object(Rc::from(name))),
+            "input" | "scene" | "time" | "audio" | "anim" | "qte" | "global" | "fx" | "save" | "video" | "menu" | "hud" | "inventory" | "level" | "skills" | "talents" => Some(Value::Object(name.clone())),
             _ => None,
         }
     }
@@ -377,6 +434,17 @@ impl Host for EngineHost<'_> {
             Value::Entity(id) => {
                 let e = self.entity(*id)?;
                 Ok(match name {
+                    // (these three look at the objects it is inside of)
+                    "world_position" => to_v(self.scene.world_matrix(*id).w_axis.truncate()),
+                    "world_forward" | "world_right" | "world_up" => {
+                        let m = self.scene.world_matrix(*id);
+                        let axis = match name {
+                            "world_forward" => -m.z_axis,
+                            "world_right" => m.x_axis,
+                            _ => m.y_axis,
+                        };
+                        to_v(axis.truncate().normalize_or_zero())
+                    }
                     "name" => Value::text(&e.name),
                     "tag" => Value::text(&e.tag),
                     "animation" => Value::text(e.mesh.as_ref().map(|m| m.animation.as_str()).unwrap_or("")),
@@ -394,7 +462,7 @@ impl Host for EngineHost<'_> {
                     "up" => to_v(e.up()),
                     "color" => match &e.mesh {
                         Some(m) => Value::Vec3(m.color.map(|c| c as f64)),
-                        None => return Err("this entity has no mesh, so it has no `color`".into()),
+                        None => return Err(no_color()),
                     },
                     "velocity" => to_v(e.physics.as_ref().map(|p| p.velocity).unwrap_or_default()),
                     "emitting" => Value::Bool(e.emitter.as_ref().map(|m| m.playing).unwrap_or(false)),
@@ -404,9 +472,9 @@ impl Host for EngineHost<'_> {
                     "mask" => Value::Num(e.physics.as_ref().map(|p| p.mask as f64).unwrap_or(0xFFFF as f64)),
                     "fov" => match &e.camera {
                         Some(c) => Value::Num(c.fov as f64),
-                        None => return Err("`fov` only exists on entities with a Camera component".into()),
+                        None => return Err(only_cameras()),
                     },
-                    _ => return Err(format!("entity has no member `{name}`")),
+                    _ => return Err(api::no_member("entity", name)),
                 })
             }
             Value::Object(o) => match (&**o, name) {
@@ -440,11 +508,11 @@ impl Host for EngineHost<'_> {
                         .iter()
                         .flatten()
                         .map(|s| {
-                            let mut m = std::collections::BTreeMap::new();
-                            m.insert("id".to_string(), Value::text(&s.id));
-                            m.insert("name".to_string(), Value::text(def.item(&s.id).map(|i| i.name.as_str()).unwrap_or(&s.id)));
-                            m.insert("count".to_string(), Value::Num(s.count as f64));
-                            Value::map(m.into_iter().collect())
+                            Value::map([
+                                ("id", Value::text(&s.id)),
+                                ("name", Value::text(def.item(&s.id).map(|i| i.name.as_str()).unwrap_or(&s.id))),
+                                ("count", Value::Num(s.count as f64)),
+                            ])
                         })
                         .collect();
                     Ok(Value::list(list))
@@ -453,9 +521,9 @@ impl Host for EngineHost<'_> {
                     let (_, st) = self.queues.rpg_parts()?;
                     Ok(Value::list(st.bar.iter().map(|b| if b.is_empty() { Value::Nil } else { Value::text(b) }).collect()))
                 }
-                _ => Err(format!("`{o}` has no member `{name}`")),
+                _ => Err(api::no_member(o, name)),
             },
-            other => Err(format!("`{}` has no member `{name}`", other.type_name())),
+            other => Err(api::no_member(other.type_name(), name)),
         }
     }
 
@@ -470,7 +538,7 @@ impl Host for EngineHost<'_> {
             match (&**o, name, &value) {
                 ("global", _, _) => {
                     if self.queues.globals.len() >= 10_000 && !self.queues.globals.contains_key(name) {
-                        return Err("too many globals (10000)".into());
+                        return Err(tr!("too many globals (10000)", "globais demais (10000)"));
                     }
                     self.queues.globals.insert(name.to_string(), value);
                     return Ok(());
@@ -482,9 +550,23 @@ impl Host for EngineHost<'_> {
                 _ => {}
             }
         }
-        let Value::Entity(id) = target else {
-            return Err(format!("cannot set `{name}` here"));
-        };
+        let of = if let Value::Object(o) = target { &**o } else { target.type_name() };
+        match api::member(of, name) {
+            None => return Err(api::no_member(of, name)),
+            Some(m) if m.read_only => {
+                return Err(tr!("`{name}` can be read, not changed", "`{name}` pode ser lido, não mudado"));
+            }
+            Some(m) if !matches!(target, Value::Entity(_)) => return Err(wrong_type(name, m.ty, &value)),
+            Some(_) => {}
+        }
+        let Value::Entity(id) = target else { return Err(api::no_member(of, name)) };
+        if name == "world_position" {
+            let place = from_v(&value, name)?;
+            // (inside something flattened to nothing there is no way back from the world)
+            let inside = self.scene.parent_inverse(*id).map(|inv| inv.transform_point3(place));
+            self.entity(*id)?.position = inside.unwrap_or(place);
+            return Ok(());
+        }
         let e = self.entity(*id)?;
         match name {
             "position" => e.position = from_v(&value, name)?,
@@ -494,56 +576,49 @@ impl Host for EngineHost<'_> {
             "tag" => e.tag = value.to_string(),
             "visible" => match value {
                 Value::Bool(b) => e.visible = b,
-                _ => return Err("`visible` expects `bool`".into()),
+                v => return Err(wrong_type(name, "bool", &v)),
             },
             "color" => {
                 let c = from_v(&value, name)?;
                 match &mut e.mesh {
                     Some(m) => m.color = [c.x, c.y, c.z],
-                    None => return Err("this entity has no mesh, so it has no `color`".into()),
+                    None => return Err(no_color()),
                 }
             }
             "velocity" => {
                 let v = from_v(&value, name)?;
                 match &mut e.physics {
                     Some(p) => p.velocity = v,
-                    None => {
-                        return Err(
-                            "`velocity` needs the Physics component (add it in the Inspector or call add_physics)".into(),
-                        )
-                    }
+                    None => return Err(needs_physics(name)),
                 }
             }
             // self.emitting = false stops the entity's particles (Inspector > Particles)
             "emitting" => match (&mut e.emitter, value) {
                 (Some(m), Value::Bool(b)) => m.playing = b,
-                (None, _) => return Err("`emitting` needs the Particles component".into()),
-                _ => return Err("`emitting` expects `bool`".into()),
+                (None, _) => return Err(needs(name, "Particles", "Partículas")),
+                (_, v) => return Err(wrong_type(name, "bool", &v)),
             },
             "fov" => match (&mut e.camera, value) {
                 (Some(c), Value::Num(v)) => c.fov = (v as f32).clamp(5.0, 170.0),
-                (None, _) => return Err("`fov` only exists on entities with a Camera component".into()),
-                _ => return Err("`fov` expects `num`".into()),
+                (None, _) => return Err(only_cameras()),
+                (_, v) => return Err(wrong_type(name, "num", &v)),
             },
             "trigger" => match (&mut e.physics, value) {
                 (Some(p), Value::Bool(b)) => p.is_trigger = b,
-                (None, _) => return Err("`trigger` needs the Physics component".into()),
-                _ => return Err("`trigger` expects `bool`".into()),
+                (None, _) => return Err(needs_physics(name)),
+                (_, v) => return Err(wrong_type(name, "bool", &v)),
             },
             "layer" => match (&mut e.physics, value) {
                 (Some(p), Value::Num(v)) => p.layer = (v.round() as i64).clamp(0, 15) as u8,
-                (None, _) => return Err("`layer` needs the Physics component".into()),
-                _ => return Err("`layer` expects `num`".into()),
+                (None, _) => return Err(needs_physics(name)),
+                (_, v) => return Err(wrong_type(name, "num", &v)),
             },
             "mask" => match (&mut e.physics, value) {
                 (Some(p), Value::Num(v)) => p.mask = (v.round() as i64).clamp(0, 0xFFFF) as u32,
-                (None, _) => return Err("`mask` needs the Physics component".into()),
-                _ => return Err("`mask` expects `num`".into()),
+                (None, _) => return Err(needs_physics(name)),
+                (_, v) => return Err(wrong_type(name, "num", &v)),
             },
-            "forward" | "right" | "up" | "grounded" => {
-                return Err(format!("`{name}` is read-only"))
-            }
-            _ => return Err(format!("entity has no member `{name}`")),
+            _ => return Err(api::no_member("entity", name)),
         }
         Ok(())
     }
@@ -577,7 +652,7 @@ impl Host for EngineHost<'_> {
                         }
                         Ok(Value::Nil)
                     }
-                    _ => Err("`bar` expects (name, value) or (name, value, colour)".into()),
+                    _ => Err(api::wrong_call("functions", name, args)),
                 },
                 // crosshair(true) draws an aiming mark in the middle of the screen
                 "crosshair" => match args {
@@ -585,17 +660,17 @@ impl Host for EngineHost<'_> {
                         self.queues.crosshair = *on;
                         Ok(Value::Nil)
                     }
-                    _ => Err("`crosshair` expects (true or false)".into()),
+                    _ => Err(api::wrong_call("functions", name, args)),
                 },
                 // option("difficulty"): a setting of the game the player chose in Options
                 // option("difficulty", "Normal"): the second value is used when the option is not set
                 "option" => match args {
                     [Value::Text(id)] => match self.queues.options.get(&**id) {
                         Some(v) => Ok(v.clone()),
-                        None => Err(format!("there is no game option `{id}` (File > Game menus > Options)")),
+                        None => Err(tr!("there is no game option `{id}` (File > Game menus > Options)", "não existe a opção de jogo `{id}` (Arquivo > Menus do jogo > Opções)")),
                     },
                     [Value::Text(id), fallback] => Ok(self.queues.options.get(&**id).cloned().unwrap_or_else(|| fallback.clone())),
-                    _ => Err("`option` expects (id) or (id, value if not set)".into()),
+                    _ => Err(api::wrong_call("functions", name, args)),
                 },
                 // subtitle("text", seconds): a line of dialogue at the bottom of the screen
                 "subtitle" => match args {
@@ -603,7 +678,7 @@ impl Host for EngineHost<'_> {
                         self.queues.subtitle = (text.to_string(), self.queues.real_time + seconds.max(0.0));
                         Ok(Value::Nil)
                     }
-                    _ => Err("`subtitle` expects (text, seconds)".into()),
+                    _ => Err(api::wrong_call("functions", name, args)),
                 },
                 // fade(1, 0.5) goes to black in half a second; fade(0, 1) comes back
                 "fade" => match args {
@@ -611,14 +686,14 @@ impl Host for EngineHost<'_> {
                         self.queues.fade = Some((to.clamp(0.0, 1.0) as f32, seconds.max(0.0) as f32));
                         Ok(Value::Nil)
                     }
-                    _ => Err("`fade` expects (amount from 0 to 1, seconds)".into()),
+                    _ => Err(api::wrong_call("functions", name, args)),
                 },
                 "banner" => match args {
                     [Value::Text(text), Value::Num(seconds)] => {
                         self.queues.banner = (text.to_string(), self.queues.real_time + seconds.max(0.0));
                         Ok(Value::Nil)
                     }
-                    _ => Err("`banner` expects (text, seconds)".into()),
+                    _ => Err(api::wrong_call("functions", name, args)),
                 },
                 "hud" => {
                     let parts: Vec<String> = args.iter().map(|a| a.to_string()).collect();
@@ -630,10 +705,10 @@ impl Host for EngineHost<'_> {
                 "after" | "every" => match args {
                     [Value::Num(seconds), Value::Text(event), rest @ ..] => {
                         if name == "every" && *seconds < 0.02 {
-                            return Err("`every` needs an interval of at least 0.02 seconds".into());
+                            return Err(tr!("`every` needs an interval of at least 0.02 seconds", "`every` precisa de um intervalo de pelo menos 0.02 segundos"));
                         }
                         if self.queues.timers.len() > 5000 {
-                            return Err("too many timers pending (5000)".into());
+                            return Err(tr!("too many timers pending (5000)", "temporizadores demais esperando (5000)"));
                         }
                         self.queues.timers.push(Timer {
                             at: self.time + seconds.max(0.0),
@@ -644,27 +719,27 @@ impl Host for EngineHost<'_> {
                         });
                         Ok(Value::Nil)
                     }
-                    _ => Err(format!("`{name}` expects (seconds, \"event\", args...)")),
+                    _ => Err(api::wrong_call("functions", name, args)),
                 },
                 // emit("event", args...): runs `on event(...)` in every script of the scene
                 "emit" => match args {
                     [Value::Text(event), rest @ ..] => {
                         if self.queues.broadcast.len() > 2000 {
-                            return Err("too many events emitted in one frame (2000)".into());
+                            return Err(tr!("too many events emitted in one frame (2000)", "eventos demais emitidos em um quadro (2000)"));
                         }
                         self.queues.broadcast.push((event.to_string(), rest.to_vec()));
                         Ok(Value::Nil)
                     }
-                    _ => Err("`emit` expects (\"event\", args...)".into()),
+                    _ => Err(api::wrong_call("functions", name, args)),
                 },
                 "cancel" => match args {
                     [Value::Text(event)] => {
                         self.queues.cancel.push((self.me, event.to_string()));
                         Ok(Value::Nil)
                     }
-                    _ => Err("`cancel` expects (\"event\")".into()),
+                    _ => Err(api::wrong_call("functions", name, args)),
                 },
-                _ => Err(format!("unknown function `{name}`")),
+                _ => Err(api::no_method("functions", name)),
             },
             Some(Value::Entity(id)) => {
                 let id = *id;
@@ -692,7 +767,7 @@ impl Host for EngineHost<'_> {
                     ("add_impulse", [v]) => {
                         let imp = from_v(v, name)?;
                         if self.entity(id)?.physics.is_none() {
-                            return Err("`add_impulse` needs the Physics component".to_string());
+                            return Err(needs_physics(name));
                         }
                         if self.scene.physics_engine == crate::scene::PhysicsEngine::Rapier {
                             self.rapier.get_or_insert_with(Default::default).apply_impulse(self.scene, id, imp);
@@ -706,15 +781,13 @@ impl Host for EngineHost<'_> {
                     ("add_force", [v]) => {
                         let f = from_v(v, name)?;
                         let dt = self.dt as f32;
-                        let p = self.entity(id)?.physics.as_mut().ok_or_else(|| {
-                            "`add_force` needs the Physics component".to_string()
-                        })?;
+                        let p = self.entity(id)?.physics.as_mut().ok_or_else(|| needs_physics(name))?;
                         p.velocity += f * dt;
                     }
                     ("add_torque", [v]) => {
                         let tq = from_v(v, name)?;
                         if self.entity(id)?.physics.is_none() {
-                            return Err("`add_torque` needs the Physics component".to_string());
+                            return Err(needs_physics(name));
                         }
                         if self.scene.physics_engine == crate::scene::PhysicsEngine::Rapier {
                             self.rapier.get_or_insert_with(Default::default).apply_torque_impulse(self.scene, id, tq);
@@ -730,10 +803,10 @@ impl Host for EngineHost<'_> {
                             [] => (None, None),
                             [Value::Num(s)] => (Some(*s as f32), None),
                             [Value::Num(s), Value::Bool(l)] => (Some(*s as f32), Some(*l)),
-                            _ => return Err("`animate` expects (clip), (clip, speed) or (clip, speed, loop)".into()),
+                            _ => return Err(api::wrong_call("entity", name, args)),
                         };
                         let Some(m) = &mut self.entity(id)?.mesh else {
-                            return Err("`animate` needs an entity with a Mesh (a rigged model)".into());
+                            return Err(needs_rig(name));
                         };
                         if m.animation == **clip && looping == Some(false) {
                             m.anim.time = 0.0; // asking again for a one-shot clip restarts it
@@ -749,7 +822,7 @@ impl Host for EngineHost<'_> {
                     // blend_with("Run", 0.5): mixes a second clip into the one playing
                     ("blend_with", [Value::Text(clip), Value::Num(amount)]) => {
                         let Some(m) = &mut self.entity(id)?.mesh else {
-                            return Err("`blend_with` needs an entity with a Mesh (a rigged model)".into());
+                            return Err(needs_rig(name));
                         };
                         m.blend_clip = clip.to_string();
                         m.blend = (*amount as f32).clamp(0.0, 1.0);
@@ -760,10 +833,10 @@ impl Host for EngineHost<'_> {
                         let mask = match rest {
                             [] => None,
                             [Value::Text(b)] => Some(b.to_string()),
-                            _ => return Err("`layer` expects (clip, weight) or (clip, weight, bone)".into()),
+                            _ => return Err(api::wrong_call("entity", name, args)),
                         };
                         let Some(m) = &mut self.entity(id)?.mesh else {
-                            return Err("`layer` needs an entity with a Mesh (a rigged model)".into());
+                            return Err(needs_rig(name));
                         };
                         let restart = !m.layers.iter().any(|l| l.clip == **clip);
                         m.set_layer(clip, *weight as f32, mask.as_deref());
@@ -778,20 +851,20 @@ impl Host for EngineHost<'_> {
                         let value = match v {
                             Value::Num(n) => *n as f32,
                             Value::Bool(b) => *b as i32 as f32,
-                            _ => return Err("`set_param` expects (name, number) or (name, true/false)".into()),
+                            _ => return Err(api::wrong_call("entity", name, args)),
                         };
-                        let Some(m) = &mut self.entity(id)?.mesh else { return Err("`set_param` needs a Mesh with an Animator".into()) };
+                        let Some(m) = &mut self.entity(id)?.mesh else { return Err(needs_animator(name)) };
                         crate::animator::set_param(m, p, value)?;
                     }
                     ("trigger", [Value::Text(p)]) => {
-                        let Some(m) = &mut self.entity(id)?.mesh else { return Err("`trigger` needs a Mesh with an Animator".into()) };
+                        let Some(m) = &mut self.entity(id)?.mesh else { return Err(needs_animator(name)) };
                         crate::animator::set_param(m, p, 1.0)?;
                     }
                     ("param", [Value::Text(p)]) => {
                         let e = self.entity(id)?;
                         let v = match e.mesh.as_ref().and_then(|m| m.animator.as_ref().map(|a| m.anim.machine.value(a, p))) {
                             Some(v) => v,
-                            None => return Err("`param` needs a Mesh with an Animator".into()),
+                            None => return Err(needs_animator(name)),
                         };
                         return Ok(Value::Num(v as f64));
                     }
@@ -802,7 +875,7 @@ impl Host for EngineHost<'_> {
                             Value::Entity(o) => Some(self.scene.world_matrix(*o).transform_point3(Vec3::ZERO) + Vec3::Y * 1.5),
                             v => Some(from_v(v, "ik_look")?),
                         };
-                        let Some(m) = &mut self.entity(id)?.mesh else { return Err("`ik_look` needs a rigged model".into()) };
+                        let Some(m) = &mut self.entity(id)?.mesh else { return Err(needs_rig(name)) };
                         m.ik.look = true;
                         m.anim.look = point;
                     }
@@ -810,14 +883,14 @@ impl Host for EngineHost<'_> {
                         let i = match &**side {
                             "left" => 0,
                             "right" => 1,
-                            _ => return Err("`ik_reach` expects \"left\" or \"right\"".into()),
+                            _ => return Err(tr!("`ik_reach` moves the \"left\" or the \"right\" hand, not `{side}`", "`ik_reach` move a mão \"left\" ou \"right\", não `{side}`")),
                         };
                         let point = match target {
                             Value::Nil => None,
                             Value::Entity(o) => Some(self.scene.world_matrix(*o).transform_point3(Vec3::ZERO)),
                             v => Some(from_v(v, "ik_reach")?),
                         };
-                        let Some(m) = &mut self.entity(id)?.mesh else { return Err("`ik_reach` needs a rigged model".into()) };
+                        let Some(m) = &mut self.entity(id)?.mesh else { return Err(needs_rig(name)) };
                         m.anim.hands[i] = point;
                     }
                     // navigation: walk to a point or keep following an entity over the baked
@@ -828,7 +901,7 @@ impl Host for EngineHost<'_> {
                             v => (from_v(v, name)?, None),
                         };
                         if name == "chase" && follow.is_none() {
-                            return Err("`chase` expects an entity".into());
+                            return Err(api::wrong_call("entity", name, args));
                         }
                         self.queues.navmesh(self.scene);
                         let e = self.entity(id)?;
@@ -843,7 +916,7 @@ impl Host for EngineHost<'_> {
                         }
                     }
                     ("foot_ik", [Value::Bool(on)]) => {
-                        let Some(m) = &mut self.entity(id)?.mesh else { return Err("`foot_ik` needs a rigged model".into()) };
+                        let Some(m) = &mut self.entity(id)?.mesh else { return Err(needs_rig(name)) };
                         m.ik.feet = *on;
                     }
                     ("child", [Value::Text(n)]) => {
@@ -867,16 +940,16 @@ impl Host for EngineHost<'_> {
                         let kind = match &**kind {
                             "dynamic" => BodyKind::Dynamic,
                             "static" => BodyKind::Static,
-                            k => return Err(format!("invalid body type `{k}` (dynamic or static)")),
+                            k => return Err(tr!("there is no kind of body `{k}`: use \"dynamic\" or \"static\"", "não existe o tipo de corpo `{k}`: use \"dynamic\" ou \"static\"")),
                         };
                         let shape = match &**shape {
                             "box" => ColliderShape::Box,
                             "sphere" => ColliderShape::Sphere,
-                            s => return Err(format!("invalid collider `{s}` (box or sphere)")),
+                            s => return Err(tr!("there is no body shape `{s}`: use \"box\" or \"sphere\"", "não existe a forma de corpo `{s}`: use \"box\" ou \"sphere\"")),
                         };
                         self.entity(id)?.physics = Some(Physics::new(kind, shape));
                     }
-                    _ => return Err(format!("entity has no method `{name}` with these arguments")),
+                    _ => return Err(api::wrong_call("entity", name, args)),
                 }
                 Ok(Value::Nil)
             }
@@ -885,7 +958,10 @@ impl Host for EngineHost<'_> {
                     .input
                     .axis(n)
                     .map(Value::Num)
-                    .ok_or_else(|| format!("unknown axis `{n}` (horizontal or vertical)")),
+                    .ok_or_else(|| {
+                        let names = crate::input::AXES.join(", ");
+                        tr!("there is no axis `{n}` (there are: {names})", "não existe o eixo `{n}` (existem: {names})")
+                    }),
                 ("input", "down", [Value::Text(k)]) => Ok(Value::Bool(self.input.down.contains(&**k))),
                 ("input", "pressed", [Value::Text(k)]) => {
                     Ok(Value::Bool(self.input.pressed.contains(&**k)))
@@ -909,80 +985,42 @@ impl Host for EngineHost<'_> {
                 // scene.raycast(origin, direction, max_distance[, ignore_entity[, layer_mask]]):
                 // the first solid thing in that direction, as { entity, point, normal, distance }, or nil
                 ("scene", "raycast", [origin, dir, Value::Num(max), rest @ ..]) => {
-                    let (ignore, mask) = match rest {
-                        [] => (None, 0xFFFFu32),
-                        [Value::Entity(e)] => (Some(*e), 0xFFFFu32),
-                        [Value::Nil] => (None, 0xFFFFu32),
-                        [Value::Entity(e), Value::Num(m)] => (Some(*e), (*m as u32) & 0xFFFF),
-                        [Value::Nil, Value::Num(m)] => (None, (*m as u32) & 0xFFFF),
-                        _ => return Err("`scene.raycast` expects (origin, direction, distance[, ignore[, mask]])".into()),
-                    };
-                    let (o, d) = (from_v(origin, "raycast")?, from_v(dir, "raycast")?);
+                    let Some((ignore, mask)) = ignore_and_mask(rest) else { return Err(api::wrong_call(o, name, args)) };
+                    let (from, d) = (from_v(origin, "raycast")?, from_v(dir, "raycast")?);
                     let hit = if self.scene.physics_engine == crate::scene::PhysicsEngine::Rapier {
                         self.rapier
                             .get_or_insert_with(Default::default)
-                            .raycast(self.scene, o, d, *max as f32, ignore, mask)
+                            .raycast(self.scene, from, d, *max as f32, ignore, mask)
                     } else if mask == 0xFFFF {
-                        physics::raycast(self.scene, o, d, *max as f32, ignore)
+                        physics::raycast(self.scene, from, d, *max as f32, ignore)
                     } else {
-                        physics::raycast_all(self.scene, o, d, *max as f32, ignore, mask).into_iter().next()
+                        physics::raycast_all(self.scene, from, d, *max as f32, ignore, mask).into_iter().next()
                     };
                     Ok(match hit {
-                        Some((id, t, n)) => {
-                            let mut m = std::collections::BTreeMap::new();
-                            m.insert("entity".to_string(), Value::Entity(id));
-                            m.insert("distance".to_string(), Value::Num(t as f64));
-                            m.insert("point".to_string(), to_v(o + d.normalize_or_zero() * t));
-                            m.insert("normal".to_string(), to_v(n));
-                            Value::map(m)
-                        }
+                        Some((id, t, n)) => hit_value(id, from + d.normalize_or_zero() * t, n, t),
                         None => Value::Nil,
                     })
                 }
                 // scene.raycast_all(origin, direction, max_distance[, ignore[, mask]]):
                 // all solid hits sorted nearest first
                 ("scene", "raycast_all", [origin, dir, Value::Num(max), rest @ ..]) => {
-                    let (ignore, mask) = match rest {
-                        [] => (None, 0xFFFFu32),
-                        [Value::Entity(e)] => (Some(*e), 0xFFFFu32),
-                        [Value::Nil] => (None, 0xFFFFu32),
-                        [Value::Entity(e), Value::Num(m)] => (Some(*e), (*m as u32) & 0xFFFF),
-                        [Value::Nil, Value::Num(m)] => (None, (*m as u32) & 0xFFFF),
-                        _ => return Err("`scene.raycast_all` expects (origin, direction, distance[, ignore[, mask]])".into()),
-                    };
-                    let (o, d) = (from_v(origin, "raycast_all")?, from_v(dir, "raycast_all")?);
+                    let Some((ignore, mask)) = ignore_and_mask(rest) else { return Err(api::wrong_call(o, name, args)) };
+                    let (from, d) = (from_v(origin, "raycast_all")?, from_v(dir, "raycast_all")?);
                     let hits = if self.scene.physics_engine == crate::scene::PhysicsEngine::Rapier {
                         self.rapier
                             .get_or_insert_with(Default::default)
-                            .raycast_all(self.scene, o, d, *max as f32, ignore, mask)
+                            .raycast_all(self.scene, from, d, *max as f32, ignore, mask)
                     } else {
-                        physics::raycast_all(self.scene, o, d, *max as f32, ignore, mask)
+                        physics::raycast_all(self.scene, from, d, *max as f32, ignore, mask)
                     };
                     let dn = d.normalize_or_zero();
-                    let list = hits
-                        .into_iter()
-                        .map(|(id, t, n)| {
-                            let mut m = std::collections::BTreeMap::new();
-                            m.insert("entity".to_string(), Value::Entity(id));
-                            m.insert("distance".to_string(), Value::Num(t as f64));
-                            m.insert("point".to_string(), to_v(o + dn * t));
-                            m.insert("normal".to_string(), to_v(n));
-                            Value::map(m)
-                        })
-                        .collect();
+                    let list = hits.into_iter().map(|(id, t, n)| hit_value(id, from + dn * t, n, t)).collect();
                     Ok(Value::list(list))
                 }
                 // scene.overlap_sphere(center, radius[, ignore[, mask]]):
                 // all solid entities overlapping the sphere (AoE, explosions, AI awareness)
                 ("scene", "overlap_sphere", [center, Value::Num(radius), rest @ ..]) => {
-                    let (ignore, mask) = match rest {
-                        [] => (None, 0xFFFFu32),
-                        [Value::Entity(e)] => (Some(*e), 0xFFFFu32),
-                        [Value::Nil] => (None, 0xFFFFu32),
-                        [Value::Entity(e), Value::Num(m)] => (Some(*e), (*m as u32) & 0xFFFF),
-                        [Value::Nil, Value::Num(m)] => (None, (*m as u32) & 0xFFFF),
-                        _ => return Err("`scene.overlap_sphere` expects (center, radius[, ignore[, mask]])".into()),
-                    };
+                    let Some((ignore, mask)) = ignore_and_mask(rest) else { return Err(api::wrong_call(o, name, args)) };
                     let c = from_v(center, "overlap_sphere")?;
                     let ids = if self.scene.physics_engine == crate::scene::PhysicsEngine::Rapier {
                         self.rapier
@@ -1000,7 +1038,7 @@ impl Host for EngineHost<'_> {
                     let volume = match rest {
                         [] => 1.0,
                         [Value::Num(v)] => *v as f32,
-                        _ => return Err(format!("`audio.{name}` expects (file) or (file, volume)")),
+                        _ => return Err(api::wrong_call(o, name, args)),
                     };
                     let warn = if name == "play" {
                         self.audio.play(file, volume)?
@@ -1017,13 +1055,20 @@ impl Host for EngineHost<'_> {
                     let volume = match rest {
                         [] => 1.0,
                         [Value::Num(v)] => *v as f32,
-                        _ => return Err("`audio.play_at` expects (file, position) or (file, position, volume)".into()),
+                        _ => return Err(api::wrong_call(o, name, args)),
                     };
-                    let delta = from_v(pos, "play_at")? - self.listener;
+                    let ear = self
+                        .camera
+                        .filter(|c| self.scene.get(*c).is_some())
+                        .or(self.scene.main_camera())
+                        .map(|c| self.scene.world_matrix(c))
+                        .unwrap_or_default();
+                    let delta = from_v(pos, "play_at")? - ear.w_axis.truncate();
                     let d = delta.length();
                     let fall = 1.0 / (1.0 + (d / 7.0).powi(2));
                     if fall > 0.01 {
-                        let pan = if d > 1e-4 { (delta / d).dot(self.listener_right) } else { 0.0 };
+                        let right = ear.x_axis.truncate().normalize_or(Vec3::X);
+                        let pan = if d > 1e-4 { (delta / d).dot(right) } else { 0.0 };
                         if let Some(w) = self.audio.play_panned(file, volume * fall, pan)? {
                             log(self.logs, LogLevel::Warn, w);
                         }
@@ -1042,7 +1087,7 @@ impl Host for EngineHost<'_> {
                             if matches!(c, Value::Nil) { None } else { Some(from_v(c, "fx.burst")?.to_array()) },
                             from_v(dir, "fx.burst")?.normalize_or_zero(),
                         ),
-                        _ => return Err("`fx.burst` expects (position, preset), (..., count), (..., count, colour) or (..., count, colour, direction)".into()),
+                        _ => return Err(api::wrong_call(o, name, args)),
                     };
                     self.fx.burst(p, preset, count, tint, toward)?;
                     Ok(Value::Nil)
@@ -1068,7 +1113,7 @@ impl Host for EngineHost<'_> {
                     match rest {
                         [] => {}
                         [Value::Num(secs)] => e.duration = (*secs as f32).max(0.05),
-                        _ => return Err("`fx.play` expects (effect, position) or (effect, position, seconds)".into()),
+                        _ => return Err(api::wrong_call(o, name, args)),
                     }
                     self.fx.play(e, glam::Mat4::from_translation(p));
                     Ok(Value::Nil)
@@ -1098,7 +1143,7 @@ impl Host for EngineHost<'_> {
                     let radius = match rest {
                         [] => 0.45,
                         [Value::Num(r)] => (*r as f32).clamp(0.05, 3.0),
-                        _ => return Err("`scene.path` expects (from, to) or (from, to, radius)".into()),
+                        _ => return Err(api::wrong_call(o, name, args)),
                     };
                     let me = self.me;
                     let (from, to) = (from_v(a, "path")?, from_v(b, "path")?);
@@ -1128,13 +1173,14 @@ impl Host for EngineHost<'_> {
                 }
                 ("scene", "spawn", [Value::Text(shape), pos]) => {
                     let Some(shape) = Shape::from_script_name(shape) else {
-                        return Err(format!(
-                            "unknown shape `{shape}` (cube, sphere, plane, cylinder, cone, capsule)"
+                        return Err(tr!(
+                            "there is no shape `{shape}` (there are: cube, sphere, plane, cylinder, cone, capsule)",
+                            "não existe a forma `{shape}` (existem: cube, sphere, plane, cylinder, cone, capsule)"
                         ));
                     };
                     let p = from_v(pos, "spawn")?;
                     if self.scene.entities.len() > 5000 {
-                        return Err("reached the limit of 5000 entities in the scene".into());
+                        return Err(tr!("the scene has reached the limit of 5000 objects", "a cena chegou ao limite de 5000 objetos"));
                     }
                     let id = self.scene.add_mesh(shape);
                     self.scene.get_mut(id).unwrap().position = p;
@@ -1146,10 +1192,10 @@ impl Host for EngineHost<'_> {
                     let pos = match rest {
                         [] => None,
                         [p] => Some(from_v(p, "spawn_prefab")?),
-                        _ => return Err("`spawn_prefab` expects (file, position)".into()),
+                        _ => return Err(api::wrong_call(o, name, args)),
                     };
                     if self.scene.entities.len() > 5000 {
-                        return Err("reached the limit of 5000 entities in the scene".into());
+                        return Err(tr!("the scene has reached the limit of 5000 objects", "a cena chegou ao limite de 5000 objetos"));
                     }
                     // nested prefabs and variants come up to date with their own files
                     let ents = match self.queues.prefabs.get(&**file) {
@@ -1170,7 +1216,7 @@ impl Host for EngineHost<'_> {
                 // scene.load("scenes/Level2.cryoscene"): switches level at the end of the frame
                 ("scene", "load", [Value::Text(file)]) => {
                     if !self.project_dir.join(&**file).is_file() {
-                        return Err(format!("there is no scene `{file}`"));
+                        return Err(tr!("there is no scene `{file}`", "não existe a cena `{file}`"));
                     }
                     self.queues.load_scene = Some(file.to_string());
                     Ok(Value::Nil)
@@ -1189,10 +1235,10 @@ impl Host for EngineHost<'_> {
                     let max = match rest {
                         [] => 1.0,
                         [Value::Num(m)] => *m,
-                        _ => return Err("`hud.set` expects (key, value) or (key, value, max)".into()),
+                        _ => return Err(api::wrong_call(o, name, args)),
                     };
                     if self.queues.hud_values.len() > 500 && !self.queues.hud_values.contains_key(&**k) {
-                        return Err("too many HUD values (500)".into());
+                        return Err(tr!("too many HUD values (500)", "valores demais no HUD (500)"));
                     }
                     self.queues.hud_values.insert(k.to_string(), (*v, max));
                     Ok(Value::Nil)
@@ -1215,11 +1261,11 @@ impl Host for EngineHost<'_> {
                     let n = match rest {
                         [] => 1,
                         [Value::Num(n)] => n.max(0.0) as u32,
-                        _ => return Err("`inventory.add` expects (item) or (item, count)".into()),
+                        _ => return Err(api::wrong_call(o, name, args)),
                     };
                     let (def, st) = self.queues.rpg_parts()?;
                     if def.item(id).is_none() {
-                        return Err(format!("there is no item `{id}` (Game > RPG > Items)"));
+                        return Err(tr!("there is no item `{id}` (File > RPG > Items)", "não existe o item `{id}` (Arquivo > RPG > Itens)"));
                     }
                     let added = st.add_item(&def, id, n);
                     if added > 0 {
@@ -1231,7 +1277,7 @@ impl Host for EngineHost<'_> {
                     let n = match rest {
                         [] => 1,
                         [Value::Num(n)] => n.max(0.0) as u32,
-                        _ => return Err("`inventory.remove` expects (item) or (item, count)".into()),
+                        _ => return Err(api::wrong_call(o, name, args)),
                     };
                     let (_, st) = self.queues.rpg_parts()?;
                     Ok(Value::Num(st.remove_item(id, n) as f64))
@@ -1316,7 +1362,7 @@ impl Host for EngineHost<'_> {
                 ("skills", "learn", [Value::Text(id)]) => {
                     let (def, st) = self.queues.rpg_parts()?;
                     if def.skill(id).is_none() {
-                        return Err(format!("there is no skill `{id}` (Game > RPG > Skills)"));
+                        return Err(tr!("there is no skill `{id}` (File > RPG > Skills)", "não existe a habilidade `{id}` (Arquivo > RPG > Habilidades)"));
                     }
                     let ev = st.learn_skill(&def, id);
                     self.queues.rpg_happened(ev);
@@ -1341,14 +1387,14 @@ impl Host for EngineHost<'_> {
                 }
                 ("scene", "set_camera", [Value::Entity(id)]) => {
                     if self.scene.get(*id).map(|e| e.camera.is_none()).unwrap_or(true) {
-                        return Err("`scene.set_camera` expects an entity with a Camera component".into());
+                        return Err(tr!("`scene.set_camera` expects an object with a Camera component", "`scene.set_camera` espera um objeto com o componente Câmera"));
                     }
                     self.queues.camera = Some(*id);
                     Ok(Value::Nil)
                 }
                 ("anim", "play" | "stop", [Value::Text(clip)]) => {
                     if !self.scene.animations.iter().any(|c| c.name == **clip) {
-                        return Err(format!("there is no animation named `{clip}` in this scene"));
+                        return Err(tr!("there is no animation named `{clip}` in this scene", "não existe uma animação chamada `{clip}` nesta cena"));
                     }
                     self.queues.anim.push(if name == "play" {
                         AnimCmd::Play(clip.to_string())
@@ -1363,9 +1409,9 @@ impl Host for EngineHost<'_> {
                 ("scene", "all", []) => Ok(Value::list(
                     self.scene.entities.iter().map(|e| Value::Entity(e.id)).collect(),
                 )),
-                _ => Err(format!("`{o}` has no method `{name}` with these arguments")),
+                _ => Err(api::wrong_call(o, name, args)),
             },
-            Some(other) => Err(format!("`{}` has no method `{name}`", other.type_name())),
+            Some(other) => Err(api::no_method(other.type_name(), name)),
         }
     }
 }
@@ -1386,6 +1432,16 @@ pub struct DebugHit {
     pub script: String,
     pub event: String,
     pub trace: Vec<cryo_lang::Snapshot>,
+    /// Why the condition of the breakpoint could not be checked.
+    pub note: Option<String>,
+}
+
+impl DebugHit {
+    /// The file and the line of a step.
+    pub fn place(&self, step: usize) -> Option<(&str, usize)> {
+        let s = self.trace.get(step)?;
+        Some((s.file.as_deref().unwrap_or(&self.script), s.line))
+    }
 }
 
 /// Time spent by each part of the game in one frame, in milliseconds.
@@ -1482,7 +1538,7 @@ pub struct Runtime {
     contacts: HashSet<(u64, u64)>,
     project_dir: std::path::PathBuf,
     /// Scripts already read and parsed, by path.
-    scripts: HashMap<String, Option<Rc<cryo_lang::Script>>>,
+    scripts: HashMap<String, live::Loaded>,
     /// The video cutscene on screen.
     pub film: Option<Film>,
     /// Black over the picture, 0 to 1, and the fade under way: (from, to, start, seconds).
@@ -1490,8 +1546,8 @@ pub struct Runtime {
     fading: Option<(f32, f32, f64, f32)>,
     /// The Rapier world, for scenes that use it.
     rapier: Option<crate::physics_rapier::RapierWorld>,
-    /// Breakpoints set in the editor, by script file (line numbers from 1).
-    pub breakpoints: HashMap<String, std::collections::BTreeSet<usize>>,
+    /// Set in the script editor (`set_breakpoints`).
+    breakpoints: Breakpoints,
     /// The breakpoint the game is stopped at (the editor pauses while it is set).
     pub debug_hit: Option<DebugHit>,
     pub prof: Profiler,
@@ -1674,59 +1730,15 @@ impl Runtime {
 
     /// Creates the script instances of these entities (scripts are read once and kept).
     fn create_instances(&mut self, scene: &mut Scene, ids: &[u64], logs: &mut Vec<LogLine>) {
-        let rt = self;
-        let time = rt.time;
         let input = InputState::default();
-        let project_dir = rt.project_dir.clone();
         let with_scripts: Vec<(u64, crate::scene::ScriptRef)> = ids
             .iter()
             .filter_map(|id| scene.get(*id).and_then(|e| e.script.clone()).filter(|s| !s.path.is_empty()).map(|s| (*id, s)))
             .collect();
-
         for (id, sref) in with_scripts {
-            let script = rt.scripts
-                .entry(sref.path.clone())
-                .or_insert_with(|| {
-                    let src = match std::fs::read_to_string(rt.project_dir.join(&sref.path)) {
-                        Ok(s) => s,
-                        Err(e) => {
-                            log(logs, LogLevel::Error, format!("{}: could not read ({e})", sref.path));
-                            return None;
-                        }
-                    };
-                    match cryo_lang::parse(&src) {
-                        Ok(s) => Some(Rc::new(s)),
-                        Err(e) => {
-                            log(logs, LogLevel::Error, format!("{}: {e}", sref.path));
-                            None
-                        }
-                    }
-                })
-                .clone();
-            let Some(script) = script else { continue };
+            let Some(script) = self.script(&sref.path, logs) else { continue };
             let name = script.name.clone();
-            let created = {
-                let mut host = EngineHost {
-                    fx: &mut rt.fx,
-                    saves: &mut rt.saves,
-                    listener: Vec3::ZERO,
-                    listener_right: Vec3::X,
-                    scene,
-                    rapier: &mut rt.rapier,
-                    me: id,
-                    input: &input,
-                    time,
-                    dt: 0.0,
-                    logs,
-                    queues: &mut rt.queues,
-                    hud: &mut rt.hud,
-                    audio: &mut rt.audio,
-                    playing: &rt.playing,
-                    script_name: &name,
-                    project_dir: &project_dir,
-                };
-                Instance::new(script, &mut host)
-            };
+            let created = Instance::new(script, &mut self.host(scene, &input, 0.0, logs, id, &name));
             match created {
                 Ok(mut inst) => {
                     for (k, v) in &sref.props {
@@ -1734,12 +1746,43 @@ impl Runtime {
                             log(logs, LogLevel::Warn, format!("{}: {e}", sref.path));
                         }
                     }
-                    rt.instances.insert(id, Running { inst, name, path: sref.path.clone() });
+                    let mut running = Running { inst, name, path: sref.path };
+                    self.put_breakpoints(&mut running);
+                    self.instances.insert(id, running);
                 }
                 Err(e) => log(logs, LogLevel::Error, format!("{}: {e}", sref.path)),
             }
         }
+    }
 
+    /// The engine as the script of an object sees it.
+    fn host<'a>(
+        &'a mut self,
+        scene: &'a mut Scene,
+        input: &'a InputState,
+        dt: f64,
+        logs: &'a mut Vec<LogLine>,
+        me: u64,
+        script_name: &'a str,
+    ) -> EngineHost<'a> {
+        EngineHost {
+            fx: &mut self.fx,
+            saves: &mut self.saves,
+            camera: self.active_camera,
+            scene,
+            rapier: &mut self.rapier,
+            me,
+            input,
+            time: self.time,
+            dt,
+            logs,
+            queues: &mut self.queues,
+            hud: &mut self.hud,
+            audio: &mut self.audio,
+            playing: &self.playing,
+            script_name,
+            project_dir: &self.project_dir,
+        }
     }
 
     fn dispatch(
@@ -1761,48 +1804,8 @@ impl Runtime {
             self.instances.insert(id, running);
             return;
         }
-        let (listener, listener_right) = self
-            .active_camera
-            .filter(|c| scene.get(*c).is_some())
-            .or(scene.main_camera())
-            .map(|c| {
-                let m = scene.world_matrix(c);
-                (m.w_axis.truncate(), m.x_axis.truncate().normalize_or(Vec3::X))
-            })
-            .unwrap_or((Vec3::ZERO, Vec3::X));
-        // breakpoints of this script (none: no recording at all)
-        match self.breakpoints.get(&running.path).filter(|b| !b.is_empty()) {
-            Some(bps) => {
-                let hook = running.inst.debug.get_or_insert_with(Default::default);
-                if hook.breakpoints != *bps {
-                    hook.breakpoints = bps.clone();
-                }
-            }
-            None => running.inst.debug = None,
-        }
         let started = std::time::Instant::now();
-        let result = {
-            let mut host = EngineHost {
-                fx: &mut self.fx,
-                saves: &mut self.saves,
-                listener,
-                listener_right,
-                scene,
-                rapier: &mut self.rapier,
-                me: id,
-                input,
-                time: self.time,
-                dt,
-                logs,
-                queues: &mut self.queues,
-                hud: &mut self.hud,
-                audio: &mut self.audio,
-                playing: &self.playing,
-                script_name: &running.name,
-                project_dir: &self.project_dir,
-            };
-            running.inst.call_event(event, args, &mut host)
-        };
+        let result = running.inst.call_event(event, args, &mut self.host(scene, input, dt, logs, id, &running.name));
         let ms = started.elapsed().as_secs_f32() * 1000.0;
         self.prof.cur.scripts += ms;
         *self.prof.script_frame.entry(running.path.clone()).or_insert(0.0) += ms;
@@ -1814,6 +1817,7 @@ impl Runtime {
                     script: running.path.clone(),
                     event: event.to_string(),
                     trace: std::mem::take(&mut hook.trace),
+                    note: hook.note.take(),
                 });
             }
             hook.hit = false;
@@ -1825,12 +1829,13 @@ impl Runtime {
             }
             Err(e) => {
                 let who = scene.get(id).map(|e| e.name.clone()).unwrap_or_default();
+                let name = &running.name;
                 log(
                     logs,
                     LogLevel::Error,
-                    format!(
-                        "[{}] error in `{event}` ({who}), {e} — script disabled on this entity",
-                        running.name
+                    tr!(
+                        "[{name}] error in `{event}` ({who}), {e}: this script has stopped on this object",
+                        "[{name}] erro em `{event}` ({who}), {e}: este script parou neste objeto"
                     ),
                 );
             }
@@ -1870,7 +1875,7 @@ impl Runtime {
         // multiply are stopped before they take all the memory
         let waiting = self.queues.messages.len() + self.queues.broadcast.len();
         if waiting > 20_000 {
-            log(logs, LogLevel::Error, format!("{waiting} messages waiting (events that send events without end?): dropped"));
+            log(logs, LogLevel::Error, tr!("{waiting} messages waiting (events that send events without end?): dropped", "{waiting} mensagens esperando (eventos que enviam eventos sem fim?): descartadas"));
             self.queues.messages.clear();
             self.queues.broadcast.clear();
         }
@@ -1896,10 +1901,27 @@ impl Runtime {
         if let Some(cam) = self.queues.camera.take() {
             self.active_camera = Some(cam);
         }
-        for id in std::mem::take(&mut self.queues.destroy) {
-            scene.remove(id);
-        }
+        self.destroy_asked(scene, input, dt, logs);
         self.instances.retain(|id, _| scene.get(*id).is_some());
+    }
+
+    /// Removes the objects destroyed by scripts. Each one, and what is inside it, gets
+    /// `on destroy()` while it is still there; that may destroy others, which go too.
+    fn destroy_asked(&mut self, scene: &mut Scene, input: &InputState, dt: f64, logs: &mut Vec<LogLine>) {
+        let mut told = HashSet::new();
+        while !self.queues.destroy.is_empty() {
+            let asked = std::mem::take(&mut self.queues.destroy);
+            for id in &asked {
+                for one in scene.subtree(*id) {
+                    if told.insert(one) {
+                        self.dispatch(scene, input, dt, logs, one, "destroy", &[]);
+                    }
+                }
+            }
+            for id in asked {
+                scene.remove(id);
+            }
+        }
     }
 
     /// A cutscene is playing: the player's input is blocked.
@@ -1932,7 +1954,7 @@ impl Runtime {
                 q.hold = hold.max(0.05);
                 q.freeze = true;
                 if q.keys.is_empty() {
-                    log(logs, LogLevel::Warn, format!("quick time event `{id}` has no key; skipped"));
+                    log(logs, LogLevel::Warn, tr!("quick time event `{id}` has no key; skipped", "o evento de reação `{id}` não tem tecla; pulado"));
                 } else {
                     self.queues.qte = Some(q);
                 }
@@ -1979,7 +2001,7 @@ impl Runtime {
                     self.film = Some(Film { file, video: std::sync::Arc::new(video), started: self.real_time });
                 }
                 Err(e) => {
-                    log(logs, LogLevel::Error, format!("video `{file}`: {e}"));
+                    log(logs, LogLevel::Error, tr!("video `{file}`: {e}", "vídeo `{file}`: {e}"));
                     // scripts waiting for the end must not wait for ever
                     self.queues.broadcast.push(("video_end".into(), vec![Value::text(&file)]));
                 }
@@ -2536,7 +2558,7 @@ mod tests {
         assert!(g.rt.prof.frames.len() >= 10);
         assert!(g.rt.prof.scripts.contains_key("scripts/Player.cryo"), "{:?}", g.rt.prof.scripts.keys().collect::<Vec<_>>());
         // line 113 of Player.cryo: the first statement of `on update`
-        g.rt.breakpoints.insert("scripts/Player.cryo".into(), [113].into_iter().collect());
+        g.rt.set_breakpoints(&[("scripts/Player.cryo".to_string(), [(113, String::new())].into())].into());
         g.frame();
         let hit = g.rt.debug_hit.clone().expect("stopped at the breakpoint");
         assert_eq!(hit.script, "scripts/Player.cryo");
@@ -2550,7 +2572,7 @@ mod tests {
         assert!(g.rt.debug_hit.is_none());
         g.frame();
         assert!(g.rt.debug_hit.is_some());
-        g.rt.breakpoints.clear();
+        g.rt.set_breakpoints(&Default::default());
         g.rt.debug_continue();
         g.frames(3);
         assert!(g.rt.debug_hit.is_none());

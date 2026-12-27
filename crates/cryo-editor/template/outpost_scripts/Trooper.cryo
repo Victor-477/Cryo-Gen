@@ -165,7 +165,7 @@ script Trooper {
         if not dead and input.mouse_locked {
             // Options > Mouse sensitivity and Invert look (File > Game menus > Options)
             let sens = sensitivity * option("sensitivity", 1)
-            let flip = 1
+            var flip = 1
             if option("invert_y", false) {
                 flip = -1
             }

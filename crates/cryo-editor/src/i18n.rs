@@ -60,6 +60,7 @@ pub fn lang() -> Lang {
 }
 
 pub fn set_lang(lang: Lang) {
+    cryo_lang::set_portuguese(lang == Lang::Pt);
     with(|l| l.store(matches!(lang, Lang::Pt) as u8, Ordering::Relaxed));
 }
 

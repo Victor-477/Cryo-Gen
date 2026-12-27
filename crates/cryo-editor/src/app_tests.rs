@@ -1170,3 +1170,56 @@ fn the_exported_game_is_the_same_whatever_scene_is_open() {
     assert_eq!(project::ensure_project(&b.dir).unwrap(), "scenes/Platformer.cryoscene");
     std::fs::remove_dir_all(out).ok();
 }
+
+#[test]
+fn a_script_saved_during_play_changes_the_game() {
+    let mut b = Bot::new("live");
+    b.st().start_play();
+    b.frames(10);
+    let said = |b: &mut Bot, part: &str| b.st().logs.iter().any(|l| l.text.contains(part));
+    b.st().open_script("scripts/Player.cryo");
+    b.frames(2);
+    let text = b.st().editor.text.clone();
+    b.st().editor.text = text.replacen("on update(dt) {", "on update(dt) {\n        global.tried = 7", 1);
+    b.st().check_script();
+    b.cmd(Key::S);
+    b.frames(3);
+    assert!(b.st().playing(), "the game goes on");
+    assert!(said(&mut b, "scripts/Player.cryo: new version in the game (objects: 1)"));
+    assert_eq!(b.errors(), Vec::<String>::new());
+    // one with a mistake is told, and the game keeps the one it had
+    b.st().editor.text = text.replacen("on update(dt) {", "on update(dt) {{", 1);
+    b.st().check_script();
+    b.st().save_script();
+    b.frames(3);
+    assert!(b.st().playing() && said(&mut b, "the game goes on with the version it had"));
+}
+
+#[test]
+fn the_debugger_follows_the_steps_into_a_shared_file() {
+    let dir = folder("steps");
+    let mut b = Bot::on(dir.clone(), None);
+    std::fs::write(dir.join("scripts/util.cryo"), "script Util {\n    fn half(x) {\n        return x / 2\n    }\n}\n").unwrap();
+    std::fs::write(dir.join("scripts/A.cryo"), "use \"scripts/util.cryo\"\nscript A {\n    on update(dt) {\n        let h = half(8)\n        let g = h + 1\n    }\n}\n").unwrap();
+    let id = b.st().scene.entities[0].id;
+    b.st().scene.get_mut(id).unwrap().script = Some(crate::scene::ScriptRef { path: "scripts/A.cryo".into(), props: Default::default() });
+    b.st().toggle_breakpoint("scripts/A.cryo", 4);
+    b.st().start_play();
+    b.frames(4);
+    assert!(b.st().debug_open && b.sees("Debugger"));
+    assert_eq!(b.st().editor.path.as_deref(), Some("scripts/A.cryo"));
+    assert_eq!(b.st().debug_line("scripts/A.cryo"), Some(4));
+    b.key(Key::F10);
+    b.frames(2);
+    assert_eq!(b.st().editor.path.as_deref(), Some("scripts/util.cryo"), "the step is in the other file");
+    assert_eq!(b.st().debug_line("scripts/util.cryo"), Some(3));
+    b.key(Key::F10);
+    b.frames(2);
+    assert_eq!(b.st().editor.path.as_deref(), Some("scripts/A.cryo"));
+    assert_eq!(b.st().debug_line("scripts/A.cryo"), Some(5));
+    // a condition that makes no sense is told where the game stopped
+    b.st().breakpoints = [("scripts/A.cryo".to_string(), [(5, "hh > 1".to_string())].into())].into();
+    b.key(Key::F5);
+    b.frames(4);
+    assert!(b.st().debug_open && b.sees("hh"));
+}

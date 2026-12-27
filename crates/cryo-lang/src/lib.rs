@@ -14,33 +14,84 @@
 //! }
 //! ```
 
+use std::cell::Cell;
+use std::fmt;
+use std::rc::Rc;
+
+thread_local! {
+    static PORTUGUESE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Errors are written in English or, from now on, in Portuguese (in this thread).
+pub fn set_portuguese(on: bool) {
+    PORTUGUESE.set(on);
+}
+
+pub(crate) fn portuguese() -> bool {
+    PORTUGUESE.get()
+}
+
+/// One of two texts, by the language.
+pub(crate) fn pick<'a>(en: &'a str, pt: &'a str) -> &'a str {
+    if portuguese() { pt } else { en }
+}
+
+/// `tr!("English {x}", "Português {x}")`
+macro_rules! tr {
+    ($en:literal, $pt:literal $(,)?) => {
+        if crate::portuguese() { format!($pt) } else { format!($en) }
+    };
+}
+
 pub mod ast;
+mod builtins;
+mod code;
 pub mod interp;
 pub mod lexer;
+mod load;
 pub mod parser;
+mod value;
 
 pub use ast::{Script, Type};
-pub use interp::{default_props, DebugHook, Host, Instance, NullHost, Shared, Snapshot, Value, BUILTINS};
-pub use parser::{parse, validate};
-
-use std::fmt;
+pub use code::{asked, Ask, Asked};
+pub use interp::{builtins, default_props, is_builtin, methods, Breakpoint, DebugHook, Host, Instance, NullHost, Snapshot};
+pub use load::{load, load_text, ReadFile};
+pub use parser::{parse, parse_expr};
+pub use value::{Map, Shared, Value};
 
 /// Compile-time or runtime error, always with the script line.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CryoError {
     pub line: usize,
     pub message: String,
+    /// The file used by the script this is in (`None`: the script's own).
+    pub file: Option<Rc<str>>,
 }
 
 impl CryoError {
     pub fn new(line: usize, message: impl Into<String>) -> Self {
-        CryoError { line, message: message.into() }
+        CryoError { line, message: message.into(), file: None }
     }
 }
 
 impl fmt::Display for CryoError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "line {}: {}", self.line, self.message)
+        if let Some(file) = &self.file {
+            write!(f, "{file}, ")?;
+        }
+        if self.line > 0 {
+            write!(f, "{} {}: ", pick("line", "linha"), self.line)?;
+        }
+        write!(f, "{}", self.message)
+    }
+}
+
+/// What is certainly wrong in a script, though it only matters if the game gets there:
+/// a `goto` to a state that does not exist, a change to a `let`...
+pub fn validate(script: &Script) -> Vec<CryoError> {
+    match script.ready() {
+        Ok((_, errors)) => errors.clone(),
+        Err(e) => vec![e.clone()],
     }
 }
 
@@ -49,7 +100,6 @@ impl std::error::Error for CryoError {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::rc::Rc;
 
     fn run(body: &str) -> Result<Vec<String>, CryoError> {
         let src = format!("script T {{\n{body}\n}}");
@@ -62,6 +112,10 @@ mod tests {
 
     fn ok(body: &str) -> Vec<String> {
         run(body).unwrap_or_else(|e| panic!("unexpected error: {e}"))
+    }
+
+    fn at(line: usize) -> Breakpoint {
+        Breakpoint { file: None, line, condition: String::new() }
     }
 
     fn fail(body: &str) -> String {
@@ -230,9 +284,7 @@ mod tests {
         let script = std::rc::Rc::new(parse(src).unwrap());
         let mut host = NullHost::new();
         let mut inst = Instance::new(script, &mut host).unwrap();
-        let mut hook = DebugHook::default();
-        hook.breakpoints.insert(5); // `var b = a * 3`
-        inst.debug = Some(Box::new(hook));
+        inst.set_breakpoints(&[at(5)]); // `var b = a * 3`
         inst.call_event("update", &[Value::Num(0.016)], &mut host).unwrap();
         let d = inst.debug.as_ref().unwrap();
         assert!(d.hit);
@@ -404,8 +456,7 @@ mod tests {
         let script = Rc::new(parse("script S {\n on start() {\n let a = 1\n let b = nil\n b.x()\n }\n}").unwrap());
         let mut host = NullHost::new();
         let mut inst = Instance::new(script, &mut host).unwrap();
-        inst.debug = Some(Default::default());
-        inst.debug.as_mut().unwrap().breakpoints.insert(3);
+        inst.set_breakpoints(&[at(3)]);
         assert!(inst.call_event("start", &[], &mut host).is_err());
         let d = inst.debug.unwrap();
         assert!(d.hit);
@@ -549,5 +600,186 @@ mod tests {
         let body: String = (0..12).map(|i| format!("on e{i}() {{ goto nowhere{i} }}\n")).collect();
         let lines: Vec<usize> = validate(&parse(&format!("script S {{\n{body}}}")).unwrap()).iter().map(|e| e.line).collect();
         assert_eq!(lines, (2..14).collect::<Vec<_>>());
+    }
+
+    /// A project of a few files, by path.
+    fn project<'a>(files: &'a [(&'a str, &'a str)]) -> impl FnMut(&str) -> Result<String, String> + 'a {
+        move |path| files.iter().find(|f| f.0 == path).map(|f| f.1.to_string()).ok_or_else(|| "no such file".to_string())
+    }
+
+    fn start(files: &[(&str, &str)]) -> Result<(Instance, NullHost), CryoError> {
+        let script = load(files[0].0, &mut project(files))?;
+        let mut host = NullHost::new();
+        let mut inst = Instance::new(script, &mut host)?;
+        inst.call_event("start", &[], &mut host)?;
+        Ok((inst, host))
+    }
+
+    #[test]
+    fn a_script_uses_the_code_of_other_files() {
+        let util = "use \"scripts/more.cryo\"\nscript Util {\n prop gravity = 9\n fn fall(t) { return half(gravity) * t }\n on start() { log(\"util\") }\n on hit() { log(\"util hit\") }\n}";
+        let more = "script More { fn half(x) { return x / 2 } }";
+        let main = "use \"scripts/util.cryo\"\nuse \"scripts/more.cryo\"\nscript Main {\n var y = fall(2)\n on start() { log(y, half(8), gravity) }\n}";
+        let files = [("scripts/main.cryo", main), ("scripts/util.cryo", util), ("scripts/more.cryo", more)];
+        let (mut inst, mut host) = start(&files).unwrap();
+        // the events of the file used run first, then the script's own
+        assert_eq!(host.logs, ["util", "9 4 9"]);
+        inst.call_event("hit", &[], &mut host).unwrap();
+        assert_eq!(host.logs.last().unwrap(), "util hit");
+        assert!(inst.has_handler("hit") && !inst.has_handler("update"));
+        let mut uses: Vec<&str> = inst.uses().collect();
+        uses.sort_unstable();
+        assert_eq!(uses, ["scripts/more.cryo", "scripts/util.cryo"]);
+        // its fields are fields of the script: the Inspector shows them
+        let props: Vec<String> = default_props(&inst.script).into_iter().map(|p| p.0).collect();
+        assert_eq!(props, ["gravity"]);
+        inst.set_prop("gravity", Value::Num(1.0)).unwrap();
+        assert_eq!(inst.call_fn("fall", &[Value::Num(4.0)], &mut host).unwrap(), Value::Num(2.0));
+    }
+
+    #[test]
+    fn mistakes_with_other_files_are_told() {
+        let error = |files: &[(&str, &str)]| start(files).err().expect("should fail").to_string();
+        let one = "use \"b.cryo\"\nscript A { fn go() {} }";
+        assert_eq!(error(&[("a.cryo", one)]), "line 1: could not read `b.cryo` (no such file)");
+        assert_eq!(error(&[("a.cryo", one), ("b.cryo", "script B {\n var = 1 }")]).split(':').next().unwrap(), "b.cryo, line 2");
+        assert_eq!(error(&[("a.cryo", one), ("b.cryo", "use \"a.cryo\"\nscript B {}")]), "b.cryo, line 1: `a.cryo` ends up using itself");
+        assert_eq!(error(&[("a.cryo", one), ("b.cryo", "script B {\n\n fn go() {} }")]), "line 2: `go` is also declared in `b.cryo`");
+        assert!(error(&[("a.cryo", one), ("b.cryo", "script B { state s {} }")]).contains("state"));
+        assert!(error(&[("a.cryo", "use \"../b.cryo\"\nscript A {}")]).contains("not a file of the project"));
+        assert!(error(&[("a.cryo", "use \"/etc/b.cryo\"\nscript A {}")]).contains("not a file of the project"));
+        // what goes wrong while it runs says the file too
+        let bad = [("a.cryo", "use \"b.cryo\"\nscript A { on start() { crash() } }"), ("b.cryo", "script B {\n fn crash() { return 1 / 0 }\n}")];
+        assert_eq!(error(&bad), "b.cryo, line 2: division by zero");
+        // a file does not see the names of who uses it: it must work by itself
+        let up = [("a.cryo", "use \"b.cryo\"\nscript A { var x = 1\n on start() { f() } }"), ("b.cryo", "script B { fn f() { x = 2 } }")];
+        assert!(error(&up).starts_with("b.cryo, line 1: "), "{}", error(&up));
+    }
+
+    #[test]
+    fn a_breakpoint_can_have_a_condition() {
+        let src = "script T {\n var life = 5\n on update(dt) {\n  let left = life - 1\n  life = left\n }\n}";
+        let mut host = NullHost::new();
+        let mut inst = Instance::new(Rc::new(parse(src).unwrap()), &mut host).unwrap();
+        let run = |inst: &mut Instance, host: &mut NullHost, condition: &str| {
+            inst.set_breakpoints(&[Breakpoint { file: None, line: 5, condition: condition.into() }]);
+            inst.call_event("update", &[Value::Num(0.1)], host).unwrap();
+            inst.debug.as_mut().map(|d| (std::mem::take(&mut d.hit), d.note.take(), std::mem::take(&mut d.trace).len())).unwrap()
+        };
+        // locals and fields can be asked for
+        assert_eq!(run(&mut inst, &mut host, "left < 3"), (false, None, 0));
+        assert_eq!(run(&mut inst, &mut host, "left < 3"), (false, None, 0));
+        assert_eq!(run(&mut inst, &mut host, "left < 3"), (true, None, 1));
+        assert_eq!(run(&mut inst, &mut host, "life == 2 and dt > 0"), (true, None, 1));
+        // one that cannot be checked stops there and says why
+        let (hit, note, _) = run(&mut inst, &mut host, "nothing > 1");
+        assert!(hit && note.as_deref().unwrap().contains("nothing"), "{note:?}");
+        let (hit, note, _) = run(&mut inst, &mut host, "left <");
+        assert!(hit && note.is_some());
+        let (hit, note, _) = run(&mut inst, &mut host, "left");
+        assert!(hit && note.is_some(), "not a yes or no: {note:?}");
+        // asking changes nothing in the game
+        inst.set_breakpoints(&[]);
+        assert!(inst.debug.is_none());
+    }
+
+    #[test]
+    fn a_breakpoint_stops_in_a_file_that_is_used() {
+        let files = [("a.cryo", "use \"b.cryo\"\nscript A {\n on hit() {\n  go()\n }\n}"), ("b.cryo", "script B {\n fn go() {\n  log(1)\n }\n}")];
+        let (mut inst, mut host) = start(&files).unwrap();
+        inst.set_breakpoints(&[Breakpoint { file: Some("b.cryo".into()), line: 3, condition: String::new() }]);
+        inst.call_event("hit", &[], &mut host).unwrap();
+        let d = inst.debug.as_mut().unwrap();
+        assert!(d.hit);
+        assert_eq!((d.trace[0].file.as_deref(), d.trace[0].line), (Some("b.cryo"), 3));
+        assert_eq!(d.trace[0].stack, ["hit", "go"]);
+        // the same line of the script's own file is another place
+        d.hit = false;
+        d.trace.clear();
+        inst.set_breakpoints(&[at(3)]);
+        inst.call_event("hit", &[], &mut host).unwrap();
+        assert!(inst.debug.is_none_or(|d| !d.hit));
+    }
+
+    #[test]
+    fn a_new_version_goes_on_with_the_values_of_the_old() {
+        let version = |speed: &str, step: &str, extra: &str| {
+            let src = format!(
+                "script T {{\n prop speed = {speed}\n prop size = 1\n var points = 0\n var bag = [0]\n {extra}\n\
+                 on add() {{ points += {step}; bag.push(points) }}\n\
+                 state calm {{ on add() {{ goto angry }} }}\n state angry {{ on enter() {{ log(\"angry\") }} }}\n}}"
+            );
+            Rc::new(parse(&src).unwrap())
+        };
+        let mut host = NullHost::new();
+        let mut inst = Instance::new(version("5", "1", ""), &mut host).unwrap();
+        inst.set_prop("size", Value::Num(3.0)).unwrap();
+        inst.call_event("start", &[], &mut host).unwrap();
+        inst.call_event("add", &[], &mut host).unwrap();
+        assert_eq!(inst.state_name(), "angry");
+        inst.reload(version("8", "10", "var fresh = 7"), &mut host, |f| f == "size").unwrap();
+        inst.call_event("add", &[], &mut host).unwrap();
+        let get = |inst: &Instance, f: &str| inst.field(f).unwrap().to_string();
+        assert_eq!(get(&inst, "points"), "11", "the value stays, the code is new");
+        assert_eq!(get(&inst, "bag"), "[0, 1, 11]");
+        assert_eq!(get(&inst, "speed"), "8", "a number changed in the script is taken");
+        assert_eq!(get(&inst, "size"), "3", "the Inspector's value stays");
+        assert_eq!(get(&inst, "fresh"), "7");
+        assert_eq!(inst.state_name(), "angry");
+        assert_eq!(host.logs, ["angry"], "the state goes on, it does not begin again");
+        // a field that changed in the game does not go back when its first value changes
+        inst.reload(version("8", "10", "var fresh = 9"), &mut host, |_| false).unwrap();
+        inst.set_prop("speed", Value::Num(1.0)).unwrap();
+        inst.reload(version("20", "10", "var fresh = 9"), &mut host, |_| false).unwrap();
+        assert_eq!((get(&inst, "speed").as_str(), get(&inst, "fresh").as_str()), ("1", "9"));
+        // the state is gone: it begins at the first one
+        inst.reload(Rc::new(parse("script T { state other { on enter() { log(\"other\") } } }").unwrap()), &mut host, |_| false).unwrap();
+        assert_eq!((inst.state_name(), host.logs.last().unwrap().as_str()), ("other", "other"));
+        // a version that cannot start leaves the old one as it was
+        let bad = Rc::new(parse("script T { var x = 1 / 0 }").unwrap());
+        assert!(inst.reload(bad, &mut host, |_| false).is_err());
+        assert_eq!(inst.state_name(), "other");
+    }
+
+    #[test]
+    fn mistakes_are_found_without_running() {
+        let wrong = |body: &str| -> Vec<String> {
+            validate(&parse(&format!("script T {{\n{body}\n}}")).unwrap()).into_iter().map(|e| e.to_string()).collect()
+        };
+        assert_eq!(wrong("var x = 1\nfn f(a) { return a }\non start() { let y = f(1); x = y }"), Vec::<String>::new());
+        assert_eq!(wrong("on start() {\n let y = 1\n y = 2\n}"), ["line 4: `y` is immutable (`let`); declare it with `var` to change it"]);
+        assert_eq!(wrong("on start() { z = 2 }").len(), 1);
+        assert!(wrong("fn f(a, b) {}\non start() { f(1) }")[0].starts_with("line 3: `f`"));
+        assert!(wrong("state a { on enter() { goto b } }")[0].contains("no state `b`"));
+    }
+
+    #[test]
+    fn what_is_asked_of_the_engine_is_listed() {
+        let src = "script T {\n var own = 1\n fn mine(a) { return a }\n on start() {\n  let self_made = own + mine(PI)\n  self.position.x = input.axis(\"x\")\n  self.tag = lgo\n  if time.dt > min(1, 2) { bar(\"a\", 1) }\n }\n}";
+        let list: Vec<(String, Ask, usize)> = asked(&parse(src).unwrap()).into_iter().map(|a| (a.name.to_string(), a.what, a.line)).collect();
+        let member = |m: &str| Rc::<str>::from(m);
+        for (name, what, line) in [
+            ("input", Ask::Method(member("axis"), 1), 6),
+            ("self", Ask::Change(member("position")), 6),
+            ("self", Ask::Change(member("tag")), 7),
+            ("lgo", Ask::Value, 7),
+            ("time", Ask::Member(member("dt")), 8),
+            ("min", Ask::Call(2), 8),
+            ("bar", Ask::Call(2), 8),
+        ] {
+            assert!(list.contains(&(name.to_string(), what.clone(), line)), "{name} {what:?}: {list:?}");
+        }
+        assert!(!list.iter().any(|a| ["own", "mine", "self_made", "PI"].contains(&a.0.as_str())), "{list:?}");
+    }
+
+    #[test]
+    fn errors_are_told_in_portuguese() {
+        set_portuguese(true);
+        assert_eq!(run("on start() {\n log(1 / 0) }").unwrap_err().to_string(), "linha 3: divisão por zero");
+        assert!(fail("on start() { let x = 1; x = 2 }").contains("declare com `var`"));
+        assert!(run("on start() { if 1 { } }").unwrap_err().to_string().contains("condição"));
+        assert!(parse("script {").unwrap_err().to_string().starts_with("linha 1: "));
+        set_portuguese(false);
+        assert_eq!(fail("on start() { log(1 / 0) }"), "division by zero");
     }
 }

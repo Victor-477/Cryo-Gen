@@ -83,7 +83,7 @@ pub struct Token {
 
 pub const KEYWORDS: &[&str] = &[
     "script", "prop", "var", "let", "on", "fn", "if", "else", "while", "for", "in", "return",
-    "break", "continue", "true", "false", "nil", "and", "or", "not", "match", "goto", "state",
+    "break", "continue", "true", "false", "nil", "and", "or", "not", "match", "goto", "state", "use",
 ];
 
 pub const TYPES: &[&str] = &["num", "bool", "text", "vec3", "entity", "list", "map", "any"];
@@ -114,6 +114,11 @@ pub fn keyword(s: &str) -> Option<Tok> {
         "goto" => Tok::Goto,
         _ => return None,
     })
+}
+
+#[cold]
+fn no_quote(line: usize) -> CryoError {
+    CryoError::new(line, tr!("text is missing its closing quote", "falta fechar as aspas do texto"))
 }
 
 pub fn lex(src: &str) -> Result<Vec<Token>, CryoError> {
@@ -163,7 +168,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CryoError> {
                     }
                 }
                 if !closed {
-                    return Err(CryoError::new(start_line, "block comment is missing closing `*/`"));
+                    return Err(CryoError::new(start_line, tr!("block comment is missing closing `*/`", "falta fechar o comentário com `*/`")));
                 }
             }
             '0'..='9' => {
@@ -178,11 +183,11 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CryoError> {
                         i += 1;
                     }
                     if hex.is_empty() {
-                        return Err(CryoError::new(line, "invalid hex number after `0x`"));
+                        return Err(CryoError::new(line, tr!("invalid hex number after `0x`", "número hexadecimal inválido depois de `0x`")));
                     }
                     let _ = start;
                     let n = u64::from_str_radix(&hex, 16)
-                        .map_err(|_| CryoError::new(line, format!("invalid hex number: 0x{hex}")))?;
+                        .map_err(|_| CryoError::new(line, tr!("invalid hex number: 0x{hex}", "número hexadecimal inválido: 0x{hex}")))?;
                     push!(Tok::Num(n as f64));
                 } else {
                     let mut s = String::new();
@@ -221,7 +226,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CryoError> {
                     }
                     let n = s
                         .parse::<f64>()
-                        .map_err(|_| CryoError::new(line, format!("invalid number: {s}")))?;
+                        .map_err(|_| CryoError::new(line, tr!("invalid number: {s}", "número inválido: {s}")))?;
                     push!(Tok::Num(n));
                 }
             }
@@ -232,7 +237,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CryoError> {
                 let mut in_inner_str = false;
                 loop {
                     if i >= chars.len() || chars[i] == '\n' {
-                        return Err(CryoError::new(line, "text is missing its closing quote"));
+                        return Err(no_quote(line));
                     }
                     if brace_depth > 0 {
                         let ch = chars[i];
@@ -241,7 +246,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CryoError> {
                                 s.push(ch);
                                 i += 1;
                                 if i >= chars.len() {
-                                    return Err(CryoError::new(line, "text is missing its closing quote"));
+                                    return Err(no_quote(line));
                                 }
                                 if chars[i] == '\n' {
                                     line += 1;
@@ -300,10 +305,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CryoError> {
                                 Some('\\') => s.push_str("\\\\"),
                                 Some(&c) => s.push(c),
                                 None => {
-                                    return Err(CryoError::new(
-                                        line,
-                                        "text is missing its closing quote",
-                                    ));
+                                    return Err(no_quote(line));
                                 }
                             }
                             i += 1;
@@ -321,7 +323,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CryoError> {
                 let mut s = String::new();
                 loop {
                     if i >= chars.len() || chars[i] == '\n' {
-                        return Err(CryoError::new(line, "text is missing its closing quote"));
+                        return Err(no_quote(line));
                     }
                     match chars[i] {
                         '"' => {
@@ -341,10 +343,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CryoError> {
                                 }
                                 Some(&c) => s.push(c),
                                 None => {
-                                    return Err(CryoError::new(
-                                        line,
-                                        "text is missing its closing quote",
-                                    ));
+                                    return Err(no_quote(line));
                                 }
                             }
                             i += 1;
@@ -369,10 +368,10 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CryoError> {
                 let (tok, len) = match (c, next) {
                     ('.', '.') => (Tok::DotDot, 2),
                     // what other languages write
-                    ('&', '&') => return Err(CryoError::new(line, "use `and` instead of `&&`")),
-                    ('|', '|') => return Err(CryoError::new(line, "use `or` instead of `||`")),
+                    ('&', '&') => return Err(CryoError::new(line, tr!("use `and` instead of `&&`", "use `and` em vez de `&&`"))),
+                    ('|', '|') => return Err(CryoError::new(line, tr!("use `or` instead of `||`", "use `or` em vez de `||`"))),
                     ('+', '+') if out.last().is_some_and(|t: &Token| matches!(t.tok, Tok::Ident(_) | Tok::RBracket)) => {
-                        return Err(CryoError::new(line, "there is no `++`; use `+= 1`"))
+                        return Err(CryoError::new(line, tr!("there is no `++`; use `+= 1`", "não existe `++`; use `+= 1`")))
                     }
                     ('-', '>') => (Tok::Arrow, 2),
                     ('+', '=') => (Tok::PlusEq, 2),
@@ -387,7 +386,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CryoError> {
                     ('=', '=') => (Tok::Eq, 2),
                     ('=', '>') => (Tok::FatArrow, 2),
                     ('!', '=') => (Tok::Ne, 2),
-                    ('!', _) => return Err(CryoError::new(line, "use `not` instead of `!`")),
+                    ('!', _) => return Err(CryoError::new(line, tr!("use `not` instead of `!`", "use `not` em vez de `!`"))),
                     ('<', '=') => (Tok::Le, 2),
                     ('>', '=') => (Tok::Ge, 2),
                     ('(', _) => (Tok::LParen, 1),
@@ -413,7 +412,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CryoError> {
                     ('<', _) => (Tok::Lt, 1),
                     ('>', _) => (Tok::Gt, 1),
                     _ => {
-                        return Err(CryoError::new(line, format!("unexpected character: '{c}'")))
+                        return Err(CryoError::new(line, tr!("unexpected character: '{c}'", "caractere inesperado: '{c}'")))
                     }
                 };
                 push!(tok);
