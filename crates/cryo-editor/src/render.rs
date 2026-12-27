@@ -1,7 +1,7 @@
 //! OpenGL 3D renderer (through glow): primitives and imported models, textures,
 //! directional/point/spot lights, shadows, sky, grid and selection outline.
 
-use crate::assets::{Assets, ModelData, TextureData};
+use crate::assets::{Assets, Material, ModelData, PastEdge, TextureData};
 use crate::scene::{LightKind, Scene, Shape};
 use eframe::glow::{self, HasContext};
 use glam::{Mat3, Mat4, Vec3};
@@ -351,14 +351,7 @@ struct GpuMesh {
     vao: glow::VertexArray,
     buffers: [glow::Buffer; 2],
     count: i32,
-    color: [f32; 3],
-    texture: Option<Arc<TextureData>>,
-    normal: Option<Arc<TextureData>>,
-    rough: f32,
-    metal: f32,
-    emissive: [f32; 3],
-    opacity: f32,
-    blend: Option<Arc<crate::assets::Blend>>,
+    material: Material,
     /// Index of the skin whose joints move this mesh on the graphics card.
     skin: Option<usize>,
 }
@@ -514,9 +507,15 @@ uniform sampler2D u_normal_tex2;
 uniform int u_has_normal2;
 uniform float u_blend_steep;
 uniform float u_blend_scale;
+uniform float u_normal_scale;
 uniform float u_rough;
 uniform float u_metal;
+// red: how much of the light of the surroundings gets there; green and blue: roughness and metal
+uniform sampler2D u_finish;
+uniform int u_has_finish;
 uniform vec3 u_emissive;
+uniform sampler2D u_glow;
+uniform int u_has_glow;
 uniform float u_opacity;
 uniform float u_indirect;
 
@@ -581,7 +580,7 @@ vec3 shade(vec3 n, vec3 v, vec3 l, vec3 lc, vec3 base) {
 vec3 perturb(sampler2D map, vec3 N, vec3 p, vec2 uv) {
     // only red and green are read (blue is rebuilt), so two-channel BC5 normal maps work too
     vec2 xy = texture(map, uv).xy * 2.0 - 1.0;
-    vec3 m = vec3(xy, sqrt(max(0.0, 1.0 - dot(xy, xy))));
+    vec3 m = vec3(xy * u_normal_scale, sqrt(max(0.0, 1.0 - dot(xy, xy))));
     vec3 dp1 = dFdx(p);
     vec3 dp2 = dFdy(p);
     vec2 duv1 = dFdx(uv);
@@ -665,11 +664,18 @@ void main() {
         float bright = dot(albedo, vec3(0.333)) / max(dot(u_color, vec3(0.333)), 0.05);
         g_rough = clamp(g_rough + (0.6 - bright) * 0.35, 0.05, 1.0);
     }
+    g_metal = clamp(u_metal, 0.0, 1.0);
+    float open = 1.0;
+    if (u_has_finish == 1) {
+        vec3 finish = texture(u_finish, v_uv).rgb;
+        open = finish.r;
+        g_rough *= finish.g;
+        g_metal *= finish.b;
+    }
     // a perfect mirror would divide zero by zero in the highlight
     g_rough = max(g_rough, 0.03);
-    g_metal = clamp(u_metal, 0.0, 1.0);
     g_f0 = mix(vec3(0.04), base, g_metal);
-    vec3 amb = mix(u_ambient * 0.45, u_ambient, n.y * 0.5 + 0.5);
+    vec3 amb = mix(u_ambient * 0.45, u_ambient, n.y * 0.5 + 0.5) * open;
     vec3 col = base * (1.0 - g_metal) * amb;
     for (int i = 0; i < 4; i++) {
         if (i >= u_ndir) break;
@@ -693,7 +699,7 @@ void main() {
         if (u_indirect > 0.0) {
             // light bounced off the surroundings: a soft fill around each lamp, from all sides
             float soft = clamp(1.0 - dist / (u_prange[i] * 1.4), 0.0, 1.0);
-            col += base * (1.0 - g_metal) * u_pcolor[i] * soft * soft * u_indirect * 0.18;
+            col += base * (1.0 - g_metal) * u_pcolor[i] * soft * soft * u_indirect * 0.18 * open;
         }
     }
     // the surroundings mirrored in the surface: sharp on smooth materials, a soft
@@ -704,9 +710,11 @@ void main() {
     vec3 env_lin = mix(pow(env, vec3(2.2)), pow(mix(u_fog_color, u_sky_top, 0.5), vec3(2.2)) * 0.6, g_rough);
     float ndv = clamp(dot(n, v), 0.0, 1.0);
     vec3 fr = g_f0 + (max(vec3(1.0 - g_rough), g_f0) - g_f0) * pow(1.0 - ndv, 5.0);
-    col += env_lin * fr * mix(1.6, 0.5, g_rough);
-    float reflectivity = max(fr.r, max(fr.g, fr.b)) * (1.0 - g_rough) * (1.0 - g_rough);
-    col += u_emissive;
+    col += env_lin * fr * mix(1.6, 0.5, g_rough) * open;
+    float reflectivity = max(fr.r, max(fr.g, fr.b)) * (1.0 - g_rough) * (1.0 - g_rough) * open;
+    vec3 own = u_emissive;
+    if (u_has_glow == 1) own *= pow(texture(u_glow, v_uv).rgb, vec3(2.2));
+    col += own;
     // see-through materials turn more opaque at grazing angles, like real glass
     float alpha = see_through ? mix(u_opacity, 1.0, pow(1.0 - ndv, 4.0)) * tex_alpha : 1.0;
     if (u_post == 1) {
@@ -968,7 +976,7 @@ impl Renderer {
             for shape in Shape::ALL {
                 let (verts, idx) = build_mesh(shape);
                 let (vao, buffers, count) = upload_mesh(gl, &verts, &idx)?;
-                shapes.insert(shape, GpuMesh { vao, buffers, count, color: [1.0; 3], texture: None, skin: None, normal: None, rough: -1.0, metal: 0.0, emissive: [0.0; 3], opacity: 1.0, blend: None });
+                shapes.insert(shape, GpuMesh { vao, buffers, count, skin: None, material: Material::default() });
             }
 
             let line_vao = gl.create_vertex_array()?;
@@ -1179,8 +1187,14 @@ impl Renderer {
             gl.tex_parameter_f32(glow::TEXTURE_2D, 0x84FE, self.anisotropy);
         }
         gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
-        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::REPEAT as i32);
-        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::REPEAT as i32);
+        for (axis, past) in [glow::TEXTURE_WRAP_S, glow::TEXTURE_WRAP_T].into_iter().zip(t.past_edge) {
+            let mode = match past {
+                PastEdge::Repeat => glow::REPEAT,
+                PastEdge::Mirror => glow::MIRRORED_REPEAT,
+                PastEdge::Stretch => glow::CLAMP_TO_EDGE,
+            };
+            gl.tex_parameter_i32(glow::TEXTURE_2D, axis, mode as i32);
+        }
         gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
         self.textures.insert(t.id, tex);
         self.tex_used.insert(t.id, (self.frame_no, plain_bytes, comp_bytes));
@@ -1220,20 +1234,7 @@ impl Renderer {
                 _ => upload_mesh(gl, &s.vertices, &s.indices).map(|r| (r, None)),
             };
             if let Ok(((vao, buffers, count), skin)) = uploaded {
-                parts.push(GpuMesh {
-                    vao,
-                    buffers,
-                    count,
-                    color: s.color,
-                    texture: s.texture.clone(),
-                    skin,
-                    normal: s.normal.clone(),
-                    rough: s.rough,
-                    metal: s.metal,
-                    emissive: s.emissive,
-                    opacity: s.opacity,
-                    blend: s.blend.clone(),
-                });
+                parts.push(GpuMesh { vao, buffers, count, skin, material: s.material.clone() });
             }
         }
         self.models.insert(m.id, parts);
@@ -1279,19 +1280,12 @@ impl Renderer {
                     self.ensure_model(gl, m);
                     for s in &m.subs {
                         use crate::texcomp::Kind;
-                        if let Some(t) = &s.texture {
+                        let (m, b) = (&s.material, s.material.blend.as_deref());
+                        for t in [&m.texture, &m.finish, &m.glow].into_iter().chain(b.map(|b| &b.texture)).flatten() {
                             self.ensure_texture(gl, t, Kind::Color);
                         }
-                        if let Some(t) = &s.normal {
+                        for t in [&m.normal].into_iter().chain(b.map(|b| &b.normal)).flatten() {
                             self.ensure_texture(gl, t, Kind::Normal);
-                        }
-                        if let Some(b) = &s.blend {
-                            if let Some(t) = &b.texture {
-                                self.ensure_texture(gl, t, Kind::Color);
-                            }
-                            if let Some(t) = &b.normal {
-                                self.ensure_texture(gl, t, Kind::Normal);
-                            }
                         }
                     }
                 }
@@ -1610,6 +1604,11 @@ impl Renderer {
             let u_rough = loc(p, "u_rough");
             let u_metal = loc(p, "u_metal");
             gl.uniform_1_i32(loc(p, "u_normal_tex").as_ref(), 4);
+            gl.uniform_1_i32(loc(p, "u_finish").as_ref(), 7);
+            gl.uniform_1_i32(loc(p, "u_glow").as_ref(), 8);
+            let u_has_finish = loc(p, "u_has_finish");
+            let u_has_glow = loc(p, "u_has_glow");
+            let u_normal_scale = loc(p, "u_normal_scale");
             gl.uniform_1_i32(loc(p, "u_tex2").as_ref(), 5);
             gl.uniform_1_i32(loc(p, "u_normal_tex2").as_ref(), 6);
             let u_blend = loc(p, "u_blend");
@@ -1664,13 +1663,13 @@ impl Renderer {
                     MeshRef::Model(m) => self.models.get(&m.id).map(|v| v.as_slice()).unwrap_or(&[]),
                 };
                 if pass == 0 {
-                    if !has_transparent && parts.iter().any(|m| m.opacity < 0.999) {
+                    if !has_transparent && parts.iter().any(|m| m.material.opacity < 0.999) {
                         has_transparent = true;
                     }
-                    if !item.selected && !parts.iter().any(|m| m.opacity >= 0.999) {
+                    if !item.selected && !parts.iter().any(|m| m.material.opacity >= 0.999) {
                         continue;
                     }
-                } else if !parts.iter().any(|m| m.opacity < 0.999) {
+                } else if !parts.iter().any(|m| m.material.opacity < 0.999) {
                     continue;
                 }
                 gl.uniform_matrix_4_f32_slice(u_model.as_ref(), false, &item.model.to_cols_array());
@@ -1713,31 +1712,34 @@ impl Renderer {
                     gl.enable(glow::CULL_FACE);
                     gl.cull_face(if flipped { glow::FRONT } else { glow::BACK });
                 }
-                gl.uniform_1_i32(u_mode.as_ref(), if item.unlit { 1 } else { 0 });
                 gl.uniform_1_f32(u_outline.as_ref(), 0.0);
                 gl.uniform_1_f32(u_shine.as_ref(), item.shininess.clamp(0.0, 1.0));
-                for m in parts {
+                for part in parts {
+                    let m = &part.material;
                     if (m.opacity < 0.999) != (pass == 1) {
                         continue;
                     }
+                    gl.uniform_1_i32(u_mode.as_ref(), (item.unlit || m.unlit) as i32);
                     gl.uniform_3_f32_slice(u_emissive.as_ref(), &m.emissive);
                     gl.uniform_1_f32(u_opacity.as_ref(), m.opacity);
                     let c = [item.color[0] * m.color[0], item.color[1] * m.color[1], item.color[2] * m.color[2]];
                     gl.uniform_3_f32_slice(u_color.as_ref(), &c);
-                    // the texture chosen in the Inspector takes priority over the model's
-                    let tex = item
-                        .texture
-                        .as_ref()
-                        .or(m.texture.as_ref())
-                        .and_then(|t| self.textures.get(&t.id).copied());
-                    gl.uniform_1_i32(u_has_tex.as_ref(), tex.is_some() as i32);
-                    gl.bind_texture(glow::TEXTURE_2D, tex.or(white));
-                    let normal = m.normal.as_ref().and_then(|t| self.textures.get(&t.id).copied());
-                    gl.uniform_1_i32(u_has_normal.as_ref(), normal.is_some() as i32);
                     gl.uniform_1_f32(u_rough.as_ref(), m.rough);
                     gl.uniform_1_f32(u_metal.as_ref(), m.metal);
-                    gl.active_texture(glow::TEXTURE4);
-                    gl.bind_texture(glow::TEXTURE_2D, normal.or(white));
+                    gl.uniform_1_f32(u_normal_scale.as_ref(), m.normal_scale);
+                    // the texture chosen in the Inspector takes priority over the model's
+                    let maps = [
+                        (0, &u_has_tex, item.texture.as_ref().or(m.texture.as_ref())),
+                        (4, &u_has_normal, m.normal.as_ref()),
+                        (7, &u_has_finish, m.finish.as_ref()),
+                        (8, &u_has_glow, m.glow.as_ref()),
+                    ];
+                    for (unit, flag, map) in maps {
+                        let tex = map.and_then(|t| self.textures.get(&t.id).copied());
+                        gl.uniform_1_i32(flag.as_ref(), tex.is_some() as i32);
+                        gl.active_texture(glow::TEXTURE0 + unit);
+                        gl.bind_texture(glow::TEXTURE_2D, tex.or(white));
+                    }
                     let second = m.blend.as_ref().and_then(|b| b.texture.as_ref().and_then(|t| self.textures.get(&t.id).copied()).map(|t| (b, t)));
                     gl.uniform_1_i32(u_blend.as_ref(), second.is_some() as i32);
                     if let Some((b, t)) = second {
@@ -1751,9 +1753,9 @@ impl Renderer {
                         gl.uniform_1_f32(u_blend_scale.as_ref(), b.uv_scale);
                     }
                     gl.active_texture(glow::TEXTURE0);
-                    bind_skin(gl, &u_flag, &u_mats, m, &item.joints);
-                    gl.bind_vertex_array(Some(m.vao));
-                    gl.draw_elements(glow::TRIANGLES, m.count, glow::UNSIGNED_INT, 0);
+                    bind_skin(gl, &u_flag, &u_mats, part, &item.joints);
+                    gl.bind_vertex_array(Some(part.vao));
+                    gl.draw_elements(glow::TRIANGLES, part.count, glow::UNSIGNED_INT, 0);
                 }
             }
             }
@@ -1827,9 +1829,10 @@ impl Renderer {
             gl.bind_texture(glow::TEXTURE_2D, None);
             gl.active_texture(glow::TEXTURE2);
             gl.bind_texture(glow::TEXTURE_2D, None);
-            gl.active_texture(glow::TEXTURE4);
-            gl.bind_texture(glow::TEXTURE_2D, None);
-            gl.active_texture(glow::TEXTURE0);
+            for unit in [8, 7, 6, 5, 4, 0] {
+                gl.active_texture(glow::TEXTURE0 + unit);
+                gl.bind_texture(glow::TEXTURE_2D, None);
+            }
 
             // --- post-processing: occlusion, bloom, reflections, tone curve ---
             if let (Some(post), Some(ti)) = (&self.post, target) {

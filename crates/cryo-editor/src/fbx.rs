@@ -4,7 +4,7 @@
 //! The file is converted to the engine's space when loaded (Y up, right-handed, metres), so a
 //! model from Blender, Maya, 3ds Max or Mixamo comes in standing up and at its real size.
 
-use crate::assets::{SubMesh, TextureData};
+use crate::assets::{finish_map, FinishPart, Material, SubMesh, TextureData};
 use crate::skel::{Channel, SkClip, Skeleton, Skin, SkinData, Target};
 use glam::{Mat3, Mat4, Quat, Vec2, Vec3};
 use std::collections::HashMap;
@@ -39,6 +39,8 @@ pub fn load(path: &Path) -> Result<(Vec<SubMesh>, Option<Skeleton>), String> {
         load_external_files: true,
         ignore_missing_external_files: true,
         clean_skin_weights: true,
+        // files made by Blender carry roughness and metal in fields of the old format
+        use_blender_pbr_material: true,
         ..Default::default()
     };
     let name = path.to_str().ok_or_else(|| tr!("invalid file name", "nome de arquivo inválido"))?;
@@ -50,6 +52,7 @@ pub fn load(path: &Path) -> Result<(Vec<SubMesh>, Option<Skeleton>), String> {
     let mut skeleton = rigged.then(|| skeleton_of(&scene, &stem));
     let rest_mats: Vec<Vec<Mat4>> = Vec::new();
     let mut textures = TextureCache { dir, loaded: HashMap::new() };
+    let mut looks: HashMap<Option<u32>, Material> = HashMap::new();
     let mut subs = vec![];
     let mut skins: Vec<Skin> = vec![];
 
@@ -133,13 +136,12 @@ pub fn load(path: &Path) -> Result<(Vec<SubMesh>, Option<Skeleton>), String> {
                     t.swap(1, 2);
                 }
             }
-            let mut sub = material_of(material, &mut textures);
-            sub.vertices = vertices;
-            sub.indices = indices;
-            if let Some(skin) = skin_index {
-                sub.skin = Some(Arc::new(SkinData { skin, positions: raw_pos, normals: raw_nrm, joints, weights }));
-            }
-            subs.push(sub);
+            let skin = skin_index.map(|skin| Arc::new(SkinData { skin, positions: raw_pos, normals: raw_nrm, joints, weights }));
+            let material = looks
+                .entry(material.map(|m| m.element.element_id))
+                .or_insert_with(|| material_of(material, &mut textures))
+                .clone();
+            subs.push(SubMesh { vertices, indices, skin, material });
         }
     }
     drop(rest_mats);
@@ -323,57 +325,60 @@ impl TextureCache {
     }
 }
 
-fn material_of(m: Option<&ufbx::Material>, textures: &mut TextureCache) -> SubMesh {
-    let mut sub = SubMesh {
-        vertices: vec![],
-        indices: vec![],
-        color: [0.8, 0.8, 0.8],
-        texture: None,
-        skin: None,
-        normal: None,
-        rough: 0.7,
-        metal: 0.0,
-        emissive: [0.0; 3],
-        opacity: 1.0,
-        blend: None,
-    };
-    let Some(m) = m else { return sub };
-    let base = &m.pbr.base_color;
-    let factor = if m.pbr.base_factor.has_value { m.pbr.base_factor.value_vec4.x as f32 } else { 1.0 };
-    if base.has_value {
-        let c = base.value_vec4;
-        sub.color = [c.x as f32 * factor, c.y as f32 * factor, c.z as f32 * factor];
+fn material_of(m: Option<&ufbx::Material>, textures: &mut TextureCache) -> Material {
+    let mut look = Material { color: [0.8; 3], rough: 0.7, ..Default::default() };
+    let Some(m) = m else { return look };
+    let rgb = |map: &ufbx::MaterialMap| [map.value_vec4.x, map.value_vec4.y, map.value_vec4.z].map(|c| c as f32);
+    let number = |map: &ufbx::MaterialMap| map.value_vec4.x as f32;
+    let factor = |map: &ufbx::MaterialMap| if map.has_value { number(map) } else { 1.0 };
+    let mut picture = |maps: &[&ufbx::MaterialMap]| maps.iter().find_map(|map| map.texture.as_ref()).and_then(|t| textures.get(t));
+
+    if m.pbr.base_color.has_value {
+        look.color = rgb(&m.pbr.base_color).map(|c| c * factor(&m.pbr.base_factor));
     } else if m.fbx.diffuse_color.has_value {
-        let c = m.fbx.diffuse_color.value_vec4;
-        sub.color = [c.x as f32, c.y as f32, c.z as f32];
+        look.color = rgb(&m.fbx.diffuse_color);
     }
-    let tex = base.texture.as_ref().or(m.fbx.diffuse_color.texture.as_ref());
-    sub.texture = tex.and_then(|t| textures.get(t));
-    if sub.texture.is_some() && sub.color.iter().all(|c| *c < 0.05) {
+    look.texture = picture(&[&m.pbr.base_color, &m.fbx.diffuse_color]);
+    if look.texture.is_some() && look.color.iter().all(|c| *c < 0.05) {
         // some exporters write black next to a texture: the texture alone is meant
-        sub.color = [1.0; 3];
+        look.color = [1.0; 3];
     }
-    let normal = m.pbr.normal_map.texture.as_ref().or(m.fbx.normal_map.texture.as_ref());
-    sub.normal = normal.and_then(|t| textures.get(t));
+    look.normal = picture(&[&m.pbr.normal_map, &m.fbx.normal_map]);
+
     if m.pbr.roughness.has_value {
-        sub.rough = (m.pbr.roughness.value_vec4.x as f32).clamp(0.02, 1.0);
+        look.rough = number(&m.pbr.roughness).clamp(0.02, 1.0);
     } else if m.fbx.specular_exponent.has_value {
         // Phong shininess to roughness
-        let e = m.fbx.specular_exponent.value_vec4.x as f32;
-        sub.rough = (2.0 / (e + 2.0)).sqrt().clamp(0.05, 1.0);
+        look.rough = (2.0 / (number(&m.fbx.specular_exponent) + 2.0)).sqrt().clamp(0.05, 1.0);
     }
     if m.pbr.metalness.has_value {
-        sub.metal = (m.pbr.metalness.value_vec4.x as f32).clamp(0.0, 1.0);
+        look.metal = number(&m.pbr.metalness).clamp(0.0, 1.0);
     }
-    let e = m.pbr.emission_color.value_vec4;
-    let ef = if m.pbr.emission_factor.has_value { m.pbr.emission_factor.value_vec4.x as f32 } else { 1.0 };
-    if m.pbr.emission_color.has_value && ef > 0.0 {
-        sub.emissive = [e.x as f32 * ef, e.y as f32 * ef, e.z as f32 * ef];
+    // in this format a picture takes the place of the number. Grey pictures are the same in any
+    // channel; these are the channels of the packed ones
+    let occlusion = picture(&[&m.pbr.ambient_occlusion]).map(|p| FinishPart::new(p, 0));
+    let rough = picture(&[&m.pbr.roughness]).map(|p| FinishPart::new(p, 1));
+    let gloss = picture(&[&m.pbr.glossiness]).map(|p| FinishPart { inverted: true, ..FinishPart::new(p, 1) });
+    let rough = rough.or(gloss);
+    let metal = picture(&[&m.pbr.metalness]).map(|p| FinishPart::new(p, 2));
+    if rough.is_some() {
+        look.rough = 1.0;
+    }
+    if metal.is_some() {
+        look.metal = 1.0;
+    }
+    look.finish = finish_map([occlusion, rough, metal]);
+
+    let strength = factor(&m.pbr.emission_factor);
+    if strength > 0.0 {
+        look.glow = picture(&[&m.pbr.emission_color, &m.fbx.emission_color]);
+        let color = if m.pbr.emission_color.has_value { rgb(&m.pbr.emission_color) } else { [0.0; 3] };
+        look.emissive = if look.glow.is_some() { [strength; 3] } else { color.map(|c| c * strength) };
     }
     if m.pbr.opacity.has_value {
-        sub.opacity = (m.pbr.opacity.value_vec4.x as f32).clamp(0.0, 1.0);
+        look.opacity = number(&m.pbr.opacity).clamp(0.0, 1.0);
     }
-    sub
+    look
 }
 
 #[cfg(test)]
@@ -562,6 +567,40 @@ Connections:  {{
     }
 
     #[test]
+    fn an_fbx_keeps_the_maps_of_its_materials() {
+        let dir = std::env::temp_dir().join(format!("cryo_fbx_maps_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let maps = [("base", "base_color_map", 200u8), ("gloss", "roughness_map", 55), ("metal", "metalness_map", 180), ("glow", "emit_color_map", 90)];
+        let (mut objects, mut links) = (String::new(), String::new());
+        for (i, (name, property, grey)) in maps.iter().enumerate() {
+            image::RgbImage::from_pixel(2, 2, image::Rgb([*grey; 3])).save(dir.join(format!("{name}.png"))).unwrap();
+            let id = 8000 + i;
+            objects += &format!("\tTexture: {id}, \"Texture::{name}\", \"\" {{\n\t\tFileName: \"C:/x/{name}.png\"\n\t\tRelativeFilename: \"{name}.png\"\n\t}}\n");
+            links += &format!("\tC: \"OP\",{id},7000, \"3dsMax|Parameters|{property}\"\n");
+        }
+        // a Physical Material of 3ds Max, with gloss in the place of roughness
+        let fields = "P: \"3dsMax|ClassIDa\", \"int\", \"Integer\", \"\",1030429932\n\
+                      P: \"3dsMax|ClassIDb\", \"int\", \"Integer\", \"\",-559038463\n\
+                      P: \"3dsMax|Parameters|roughness_inv\", \"Bool\", \"\", \"A\",1\n\
+                      P: \"3dsMax|Parameters|emission\", \"Float\", \"\", \"A\",2\n";
+        let text = bar_fbx()
+            .replace("\tMaterial: 7000", &format!("{objects}\tMaterial: 7000"))
+            .replace("ShadingModel: \"phong\"", "ShadingModel: \"unknown\"")
+            .replace("P: \"DiffuseColor\"", &format!("{fields}P: \"DiffuseColor\""))
+            .replace("Connections:  {\n", &format!("Connections:  {{\n{links}"));
+        let file = dir.join("Bar.fbx");
+        std::fs::write(&file, text).unwrap();
+        let model = crate::assets::load_model(&file).unwrap();
+        let look = &model.subs[0].material;
+        let pixel = |t: &Option<Arc<TextureData>>| t.as_ref().map(|t| [t.rgba[0], t.rgba[1], t.rgba[2]]);
+        assert_eq!(pixel(&look.texture), Some([200; 3]));
+        assert_eq!(pixel(&look.finish), Some([255, 200, 180]), "roughness is the opposite of gloss");
+        assert_eq!((look.rough, look.metal), (1.0, 1.0), "the pictures take the place of the numbers");
+        assert_eq!((pixel(&look.glow), look.emissive), (Some([90; 3]), [2.0; 3]));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn an_fbx_model_loads_with_its_skeleton_material_and_take() {
         let dir = std::env::temp_dir().join(format!("cryo_fbx_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -571,7 +610,7 @@ Connections:  {{
         assert_eq!(model.triangles, 16, "8 quads, two triangles each");
         assert!((model.half.y - 1.0).abs() < 0.01, "two metres tall in metres: {:?}", model.half);
         let sub = &model.subs[0];
-        assert!(sub.color[0] > 0.7 && sub.color[1] < 0.2, "red material: {:?}", sub.color);
+        assert!(sub.material.color[0] > 0.7 && sub.material.color[1] < 0.2, "red material: {:?}", sub.material.color);
         let sk = model.skeleton.as_ref().expect("a skeleton");
         let tip = sk.node("Tip").expect("the Tip bone");
         assert!(sk.node("Root").is_some());

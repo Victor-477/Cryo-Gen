@@ -53,7 +53,7 @@ Se só der para fazer cinco coisas, sugiro: **1.1** (salvamento automático), **
 
 | # | Item | Hoje | O que fazer | Pronto quando | Tam. |
 |---|---|---|---|---|---|
-| 3.1 | **Mapas de material completos** (melhoria) | Os mapas de oclusão, de emissão e de aspereza/metal dos glTF são ignorados | Ler os três e usá-los por pixel | Os modelos de exemplo da Khronos ficam como na referência | M |
+| 3.1 ✅ | **Mapas de material completos** (melhoria) | Os mapas de oclusão, de emissão e de aspereza/metal dos glTF são ignorados | Ler os três e usá-los por pixel | Os modelos de exemplo da Khronos ficam como na referência | M |
 | 3.2 | **Sombras em cascata** (melhoria) | Um mapa só para o sol: perto fica borrado ou longe fica sem sombra | 3 ou 4 cascatas com transição | Sombra nítida a 2 m e presente a 100 m na mesma vista | M |
 | 3.3 | **Desenho instanciado** (melhoria) | Cada objeto é uma chamada de desenho, mesmo quando é cópia | Agrupar por malha e material | 5 000 cópias de uma árvore em poucas chamadas (medido no Profiler) | M |
 | 3.4 | **Mais luzes** (melhoria) | 16 luzes locais por vista, 16 blocos de sombra | Luzes por região da tela; sombras estáticas guardadas | 100 tochas visíveis sem luz piscando ao andar | G |

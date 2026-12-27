@@ -19,7 +19,7 @@
 //! With a Mesh collider the terrain collides as a height field: fast, whatever its size, and
 //! rays (`scene.raycast`) hit it too.
 
-use crate::assets::{load_texture, SubMesh, TextureData};
+use crate::assets::{load_texture, Material, SubMesh, TextureData};
 use glam::{Vec2, Vec3};
 use std::path::Path;
 use std::sync::Arc;
@@ -241,19 +241,15 @@ fn mesh(f: &Heightfield, look: &Look) -> Vec<SubMesh> {
             uv_scale: look.tile / look.steep_tile,
         })
     });
-    vec![SubMesh {
-        vertices,
-        indices,
+    let material = Material {
         color: look.color,
         texture: look.texture.clone(),
-        skin: None,
         normal: look.normal.clone(),
         rough: look.rough,
-        metal: 0.0,
-        emissive: [0.0; 3],
-        opacity: 1.0,
         blend,
-    }]
+        ..Default::default()
+    };
+    vec![SubMesh { vertices, indices, skin: None, material }]
 }
 
 /// A starting terrain for a new project: rolling hills around a flat middle.

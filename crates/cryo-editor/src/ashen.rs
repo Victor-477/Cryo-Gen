@@ -834,7 +834,7 @@ mod tests {
                     assert!((m.center.y - m.half.y).abs() < 0.08, "{name} feet at {}", m.center.y - m.half.y);
                 }
                 if name.starts_with("wall") || name.starts_with("ground") {
-                    assert!(m.subs.iter().any(|s| s.texture.is_some()), "{name} should be textured");
+                    assert!(m.subs.iter().any(|s| s.material.texture.is_some()), "{name} should be textured");
                 }
                 loaded += 1;
             }

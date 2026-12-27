@@ -256,7 +256,9 @@ def write_gltf(name, mesh, materials, joints, clips, external=False):
         rgb, tex, *extra = materials[mat]
         rough, metal = PBR.get(mat, (0.7, 0.0))
         opacity = extra[1] if len(extra) > 1 else 1.0
-        pbr = {"baseColorFactor": list(rgb) + [opacity], "roughnessFactor": rough, "metallicFactor": metal}
+        # the format keeps amounts of light, not colours as seen on screen
+        light = [round(c ** 2.2, 5) for c in rgb]
+        pbr = {"baseColorFactor": light + [opacity], "roughnessFactor": rough, "metallicFactor": metal}
         def image(uri):
             if {"uri": uri} not in images:
                 images.append({"uri": uri})

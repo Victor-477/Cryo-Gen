@@ -4,7 +4,7 @@
 //! for its materials) plus a `.cryomesh` file that keeps what an `.obj` cannot (mirror,
 //! texture coordinates set by hand).
 
-use crate::assets::{ModelData, SubMesh, TextureData};
+use crate::assets::{Material, ModelData, SubMesh, TextureData};
 use crate::scene::Shape;
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
@@ -571,11 +571,15 @@ impl EditMesh {
             if indices.is_empty() && !(subs.is_empty() && part == parts - 1) {
                 continue;
             }
-            let (color, tex, rough, metal, emissive) = match m.materials.get(part) {
-                Some(mat) => (mat.color, if mat.texture.is_empty() { None } else { texture(&mat.texture) }, mat.rough, mat.metal, mat.emissive),
-                None => ([1.0; 3], None, -1.0, 0.0, [0.0; 3]),
-            };
-            subs.push(SubMesh { vertices, indices, color, texture: tex, skin: None, normal: None, rough, metal, emissive, opacity: 1.0, blend: None });
+            let material = m.materials.get(part).map_or(Material::default(), |mat| Material {
+                color: mat.color,
+                texture: if mat.texture.is_empty() { None } else { texture(&mat.texture) },
+                rough: mat.rough,
+                metal: mat.metal,
+                emissive: mat.emissive,
+                ..Default::default()
+            });
+            subs.push(SubMesh { vertices, indices, skin: None, material });
         }
         ModelData {
             id,

@@ -241,8 +241,20 @@ footer { margin-top: 70px; color: var(--muted); font-size: .86rem; border-top: 1
 <tr><td>Sounds</td><td><code>.wav</code>, <code>.ogg</code>, <code>.mp3</code></td><td><code>sounds/</code></td></tr>
 </table></div>
 <p>Files a model refers to (materials, <code>.bin</code> buffers, textures) are copied with it. An imported model is placed in front of the camera; if it was authored in other units, its scale is set to about 2 m. A model's box collider uses its bounding box and is drawn in green when selected.</p>
+<h3 id="maps">Materials of a model</h3>
+<p>A model brings its materials with it: numbers for the whole part, and pictures (maps) that change them point by point. The engine reads all of these:</p>
+<div class="table-wrap"><table>
+<tr><th>Map</th><th>What it changes</th><th>In <code>.mtl</code> files</th></tr>
+<tr><td>Colour</td><td>The colour, and holes or transparency where the picture has them.</td><td><code>map_Kd</code></td></tr>
+<tr><td>Normal</td><td>Small relief: scratches, bricks, seams.</td><td><code>norm</code>, <code>map_Bump</code></td></tr>
+<tr><td>Roughness</td><td>How blurred reflections are: 0 is a mirror, 1 is chalk.</td><td><code>map_Pr</code></td></tr>
+<tr><td>Metal</td><td>Where the surface is metal (rust on iron, a buckle on leather).</td><td><code>map_Pm</code></td></tr>
+<tr><td>Occlusion</td><td>Creases that light from around does not reach.</td><td>in <code>map_ORM</code> or <code>map_RMA</code></td></tr>
+<tr><td>Glow</td><td>Parts with a light of their own: screens, eyes, lava.</td><td><code>map_Ke</code></td></tr>
+</table></div>
+<p>In <code>.gltf</code> and <code>.glb</code> files they are the maps of the format's standard material, with the strength of the occlusion and of the relief, the brightness of the glow, materials without shading, and pictures moved, turned or scaled over the surface. In <code>.fbx</code> files they are those of the physical materials of 3ds Max, Maya and Blender. Choosing a texture in the Inspector takes the place of the colour map and keeps the others.</p>
 <h3 id="fbx">FBX models</h3>
-<p>FBX files from Blender, Maya, 3ds Max, Mixamo and most tools load directly (binary or text, FBX 6 and 7): meshes with one material per part, base colour, roughness, metallic, emission, transparency, colour and normal textures (embedded in the file, or next to it or in a <code>textures</code> folder), skeletons with skin weights, and every animation take as a clip (a single take named "mixamo.com" or "Take 001" is named after the file). Models come in standing up and in metres whatever axes and units they were saved with.</p>
+<p>FBX files from Blender, Maya, 3ds Max, Mixamo and most tools load directly (binary or text, FBX 6 and 7): meshes with one material per part, with their <a href="#maps">colours, numbers and maps</a> (embedded in the file, or next to it or in a <code>textures</code> folder), skeletons with skin weights, and every animation take as a clip (a single take named "mixamo.com" or "Take 001" is named after the file). Models come in standing up and in metres whatever axes and units they were saved with.</p>
 <h3 id="compressed">Compressed textures</h3>
 <p>Textures are kept on the graphics card in block formats (BC1/BC3 for colour, BC5 for normal maps), 4 to 8 times smaller than plain pixels: Ashen Keep's textures take 45 MB instead of 240 MB. Plain <code>.png</code>/<code>.jpg</code> pictures are compressed by the engine the first time they are drawn (about a tenth of a second for a 2048×2048 picture) and kept in <code>.cryo/textures</code> in the project, so it happens once. <code>.dds</code> and <code>.ktx2</code> files already compressed by a texture tool (BC1, BC3, BC4, BC5 or BC7; KTX2 plain or Zstandard) load as they are. Right-click a picture in Content for <b>Compress to .dds</b>. The Profiler shows the texture memory in use. <code>CRYO_TEX_COMPRESS=0</code> turns compression off.</p>
 
@@ -985,7 +997,7 @@ cargo build --profile dist               <span class="c"># the shipped build (th
 <ul>
   <li>Models with up to 64 joints are posed on the graphics card; larger skeletons fall back to the processor. There are no morph targets. IK is two-bone (legs, arms) plus the head; there is no full-body solver.</li>
   <li>Modelling works on <code>.obj</code> models. Booleans need closed solids and can leave thin slivers where faces touch exactly; texture coordinates come from projections (no seams or UV editor yet).</li>
-  <li>Materials: base colour and texture, roughness, metallic, normal map, emissive colour and transparency. Occlusion maps and per-pixel emissive or roughness maps are not read yet.</li>
+  <li>Materials: the maps of a material share one set of texture coordinates; a map that uses another set is left out. Clear coat, cloth, glass that bends light and other extras of glTF are not read.</li>
   <li>Bounced light is computed from what is on screen: light from things outside the view, or hidden behind others, does not bounce.</li>
   <li>Terrains blend two textures by slope (gentle ground and steep rock); there is no painting of texture layers yet.</li>
   <li>Shadows come from the first directional light and from the local lights nearest the camera (16 shadow tiles: a spotlight uses one, a point light six).</li>

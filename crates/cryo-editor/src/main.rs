@@ -33,6 +33,8 @@ mod fx;
 mod fbx;
 mod texcomp;
 mod nav;
+#[cfg(all(test, target_os = "linux"))]
+mod offscreen;
 mod navmesh;
 mod post;
 mod prefab;
@@ -48,6 +50,8 @@ mod names;
 mod script_ui;
 mod qte;
 mod render;
+#[cfg(all(test, target_os = "linux"))]
+mod render_tests;
 mod runtime;
 mod scene;
 mod select;

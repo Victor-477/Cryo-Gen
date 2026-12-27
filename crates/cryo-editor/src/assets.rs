@@ -28,11 +28,23 @@ pub struct TextureData {
     pub rgba: Vec<u8>,
     /// Already block-compressed for the graphics card (`.dds` / `.ktx2` files).
     pub gpu: Option<Arc<crate::texcomp::GpuTexture>>,
+    /// What there is past its edges, sideways and up and down.
+    pub past_edge: [PastEdge; 2],
+}
+
+/// What a surface shows where its texture coordinates leave the picture.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum PastEdge {
+    #[default]
+    Repeat,
+    Mirror,
+    /// The colour of the edge goes on.
+    Stretch,
 }
 
 impl TextureData {
     pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Self {
-        TextureData { id: next_id(), width, height, rgba, gpu: None }
+        TextureData { id: next_id(), width, height, rgba, gpu: None, past_edge: Default::default() }
     }
 }
 
@@ -41,22 +53,56 @@ pub struct SubMesh {
     /// Interleaved: position (3), normal (3), uv (2).
     pub vertices: Vec<f32>,
     pub indices: Vec<u32>,
-    pub color: [f32; 3],
-    pub texture: Option<Arc<TextureData>>,
     /// Joints and weights, when the sub-mesh follows a skeleton.
     pub skin: Option<Arc<SkinData>>,
-    /// Tangent-space normal map: small surface detail that catches the light.
+    pub material: Material,
+}
+
+/// How a surface looks.
+#[derive(Clone)]
+pub struct Material {
+    pub color: [f32; 3],
+    /// Multiplies the colour, point by point.
+    pub texture: Option<Arc<TextureData>>,
+    /// Tangent-space normal map: small surface detail that catches the light, and how strong it is.
     pub normal: Option<Arc<TextureData>>,
+    pub normal_scale: f32,
     /// Surface finish: roughness 0 (mirror) to 1 (chalk), negative = take it from the entity's
     /// Shininess; metallic 0 to 1.
     pub rough: f32,
     pub metal: f32,
-    /// Light the surface gives off by itself (screens, lamps, embers), in linear colour.
+    /// The finish point by point: red is how much of the light of the surroundings gets there
+    /// (little in cracks), green multiplies the roughness and blue the metal.
+    pub finish: Option<Arc<TextureData>>,
+    /// Light the surface gives off by itself (screens, lamps, embers), in linear colour, and the
+    /// picture that multiplies it.
     pub emissive: [f32; 3],
+    pub glow: Option<Arc<TextureData>>,
     /// 1 is solid; less lets what is behind show through (glass, liquids).
     pub opacity: f32,
+    /// Shows its colour as it is, whatever the light.
+    pub unlit: bool,
     /// A second texture that takes over on steep slopes (terrains).
     pub blend: Option<Arc<Blend>>,
+}
+
+impl Default for Material {
+    fn default() -> Self {
+        Material {
+            color: [1.0; 3],
+            texture: None,
+            normal: None,
+            normal_scale: 1.0,
+            rough: -1.0,
+            metal: 0.0,
+            finish: None,
+            emissive: [0.0; 3],
+            glow: None,
+            opacity: 1.0,
+            unlit: false,
+            blend: None,
+        }
+    }
 }
 
 /// The texture of steep ground, mixed in by the slope of the surface.
@@ -282,19 +328,8 @@ impl Assets {
                 if let Some(skin) = &s.skin {
                     skin.apply(&mats, &mut vertices);
                 }
-                SubMesh {
-                    vertices,
-                    indices: s.indices.clone(),
-                    color: s.color,
-                    texture: s.texture.clone(),
-                    skin: None, // already in its pose: drawn like any static mesh
-                    normal: s.normal.clone(),
-                    rough: s.rough,
-                    metal: s.metal,
-                    emissive: s.emissive,
-                    opacity: s.opacity,
-            blend: s.blend.clone(),
-                }
+                // already in its pose: drawn like any static mesh
+                SubMesh { vertices, indices: s.indices.clone(), skin: None, material: s.material.clone() }
             })
             .collect();
         let model = Arc::new(ModelData {
@@ -389,7 +424,7 @@ pub fn load_model(path: &Path) -> Result<ModelData, String> {
         }
         other => return Err(tr!("format `.{other}` is not supported (use .obj, .gltf, .glb, .fbx or .terrain)", "o formato `.{other}` não é aceito (use .obj, .gltf, .glb, .fbx ou .terrain)")),
     };
-    let mut model = finish(subs)?;
+    let mut model = model_of(subs)?;
     if terrain.is_some() {
         model.terrain = terrain;
         return Ok(model);
@@ -493,21 +528,9 @@ pub fn simplify(model: &ModelData, cells: f32) -> Option<ModelData> {
                 indices.extend_from_slice(&[a, b, c]);
             }
         }
-        subs.push(SubMesh {
-            vertices,
-            indices,
-            color: s.color,
-            texture: s.texture.clone(),
-            skin,
-            normal: s.normal.clone(),
-            rough: s.rough,
-            metal: s.metal,
-            emissive: s.emissive,
-            opacity: s.opacity,
-            blend: s.blend.clone(),
-        });
+        subs.push(SubMesh { vertices, indices, skin, material: s.material.clone() });
     }
-    let mut lod = finish(subs).ok()?;
+    let mut lod = model_of(subs).ok()?;
     lod.skeleton = model.skeleton.clone();
     Some(lod)
 }
@@ -597,7 +620,8 @@ fn load_skeleton(doc: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Option
     Some(Skeleton { names, rest, parents, order, skins, clips })
 }
 
-fn finish(subs: Vec<SubMesh>) -> Result<ModelData, String> {
+/// A model with these parts.
+pub fn model_of(subs: Vec<SubMesh>) -> Result<ModelData, String> {
     let subs: Vec<SubMesh> = subs.into_iter().filter(|s| !s.indices.is_empty()).collect();
     let mut min = Vec3::splat(f32::INFINITY);
     let mut max = Vec3::splat(f32::NEG_INFINITY);
@@ -637,15 +661,15 @@ fn push_vertex(out: &mut Vec<f32>, p: Vec3, n: Vec3, uv: Vec2) {
 // Wavefront OBJ (+ MTL)
 // ---------------------------------------------------------------------------
 
-#[derive(Clone)]
-struct Material {
-    color: [f32; 3],
+/// A material of an `.mtl` file, with its pictures by file name.
+#[derive(Default)]
+struct MtlMaterial {
+    look: Material,
     texture: Option<String>,
     normal: Option<String>,
-    rough: f32,
-    metal: f32,
-    emissive: [f32; 3],
-    opacity: f32,
+    glow: Option<String>,
+    /// Occlusion, roughness and metal: the file of each, and the channel to read in it.
+    finish: [Option<(String, usize)>; 3],
 }
 
 /// The file name in a texture line of a `.mtl`: what is left after the options (`-bm 0.5`,
@@ -681,72 +705,119 @@ pub fn read_text(path: &Path) -> std::io::Result<String> {
     })
 }
 
-fn load_mtl(path: &Path) -> HashMap<String, Material> {
-    let mut out = HashMap::new();
+fn load_mtl(path: &Path) -> HashMap<String, MtlMaterial> {
+    let mut out: HashMap<String, MtlMaterial> = HashMap::new();
     let Ok(src) = read_text(path) else { return out };
-    let mut current: Option<String> = None;
+    let mut current = String::new();
     for line in src.lines() {
         let line = line.trim();
         let (key, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
         let rest = rest.trim();
-        match key {
-            "newmtl" => {
-                current = Some(rest.to_string());
-                out.insert(rest.to_string(), Material { color: [0.8; 3], texture: None, normal: None, rough: -1.0, metal: 0.0, emissive: [0.0; 3], opacity: 1.0 });
-            }
-            "Kd" => {
-                let v: Vec<f32> = rest.split_whitespace().filter_map(|t| t.parse().ok()).collect();
-                if let (Some(name), [r, g, b, ..]) = (&current, v.as_slice()) {
-                    if let Some(m) = out.get_mut(name) {
-                        m.color = [*r, *g, *b];
-                    }
-                }
-            }
-            // the PBR extension of MTL: roughness, metallic, normal map
-            "Ke" => {
-                let v: Vec<f32> = rest.split_whitespace().filter_map(|t| t.parse().ok()).collect();
-                if let (Some(name), [r, g, b, ..]) = (&current, v.as_slice()) {
-                    if let Some(m) = out.get_mut(name) {
-                        m.emissive = [*r, *g, *b];
-                    }
-                }
-            }
-            "d" | "Tr" => {
-                if let (Some(name), Ok(v)) = (&current, rest.parse::<f32>()) {
-                    if let Some(m) = out.get_mut(name) {
-                        m.opacity = if key == "d" { v } else { 1.0 - v }.clamp(0.0, 1.0);
-                    }
-                }
-            }
-            "Pr" | "Pm" => {
-                if let (Some(name), Ok(v)) = (&current, rest.parse::<f32>()) {
-                    if let Some(m) = out.get_mut(name) {
-                        if key == "Pr" {
-                            m.rough = v.clamp(0.02, 1.0);
-                        } else {
-                            m.metal = v.clamp(0.0, 1.0);
-                        }
-                    }
-                }
-            }
-            "norm" | "map_Kn" | "map_Bump" | "map_bump" | "bump" => {
-                if let (Some(name), Some(file)) = (&current, mtl_file(rest)) {
-                    if let Some(m) = out.get_mut(name) {
-                        m.normal = Some(file);
-                    }
-                }
-            }
-            "map_Kd" => {
-                if let (Some(name), Some(file)) = (&current, mtl_file(rest)) {
-                    if let Some(m) = out.get_mut(name) {
-                        m.texture = Some(file);
-                    }
-                }
-            }
+        if key == "newmtl" {
+            current = rest.to_string();
+            let look = Material { color: [0.8; 3], ..Default::default() };
+            out.insert(current.clone(), MtlMaterial { look, ..Default::default() });
+            continue;
+        }
+        let Some(m) = out.get_mut(&current) else { continue };
+        let numbers: Vec<f32> = rest.split_whitespace().map_while(|t| t.parse().ok()).collect();
+        match (key, numbers.as_slice()) {
+            ("Kd", [r, g, b, ..]) => m.look.color = [*r, *g, *b],
+            ("d", [v, ..]) => m.look.opacity = v.clamp(0.0, 1.0),
+            ("Tr", [v, ..]) => m.look.opacity = (1.0 - v).clamp(0.0, 1.0),
+            // the extension of the format for physically based materials
+            ("Ke", [r, g, b, ..]) => m.look.emissive = [*r, *g, *b],
+            ("Pr", [v, ..]) => m.look.rough = v.clamp(0.02, 1.0),
+            ("Pm", [v, ..]) => m.look.metal = v.clamp(0.0, 1.0),
+            ("map_Kd", _) => m.texture = mtl_file(rest),
+            ("map_Ke", _) => m.glow = mtl_file(rest),
+            ("norm" | "map_Kn" | "map_Bump" | "map_bump" | "bump", _) => m.normal = mtl_file(rest),
+            // grey pictures are the same in any channel; these are the ones of packed pictures
+            ("map_Pr", _) => m.finish[1] = mtl_file(rest).map(|f| (f, 1)),
+            ("map_Pm", _) => m.finish[2] = mtl_file(rest).map(|f| (f, 2)),
+            ("map_ORM", _) => m.finish = [0, 1, 2].map(|c| mtl_file(rest).map(|f| (f, c))),
+            ("map_RMA", _) => m.finish = [2, 0, 1].map(|c| mtl_file(rest).map(|f| (f, c))),
             _ => {}
         }
     }
     out
+}
+
+impl MtlMaterial {
+    /// The material with its pictures, which `picture` finds by file name.
+    fn loaded(&self, mut picture: impl FnMut(&str) -> Option<Arc<TextureData>>) -> Material {
+        let mut look = self.look.clone();
+        look.texture = self.texture.as_deref().and_then(&mut picture);
+        look.normal = self.normal.as_deref().and_then(&mut picture);
+        look.glow = self.glow.as_deref().and_then(&mut picture);
+        let finish = self.finish.clone().map(|f| f.and_then(|(file, channel)| Some(FinishPart::new(picture(&file)?, channel))));
+        // a number of 0 next to a picture would undo it: the picture alone is meant
+        if finish[1].is_some() && look.rough <= 0.02 {
+            look.rough = 1.0;
+        }
+        if finish[2].is_some() && look.metal == 0.0 {
+            look.metal = 1.0;
+        }
+        if look.glow.is_some() && look.emissive == [0.0; 3] {
+            look.emissive = [1.0; 3];
+        }
+        look.finish = finish_map(finish);
+        // with a texture, a plain grey diffuse colour is usually just an exporter default (ignored);
+        // a tinted or dark one is meant, and multiplies the texture
+        let [r, g, b] = look.color;
+        if look.texture.is_some() && (r - g).abs() < 0.01 && (g - b).abs() < 0.01 && r >= 0.6 {
+            look.color = [1.0; 3];
+        }
+        look
+    }
+}
+
+/// Where a finish map takes one of its three values from.
+#[derive(Clone)]
+pub struct FinishPart {
+    pub picture: Arc<TextureData>,
+    pub channel: usize,
+    /// The picture holds the opposite (gloss instead of roughness).
+    pub inverted: bool,
+    /// How much of the picture counts: 0 is as if it were all white.
+    pub strength: f32,
+}
+
+impl FinishPart {
+    pub fn new(picture: Arc<TextureData>, channel: usize) -> Self {
+        FinishPart { picture, channel, inverted: false, strength: 1.0 }
+    }
+}
+
+/// One picture with occlusion, roughness and metal in red, green and blue, from wherever a
+/// file keeps them. What is missing is left white (the numbers of the material rule).
+pub fn finish_map(parts: [Option<FinishPart>; 3]) -> Option<Arc<TextureData>> {
+    let base = parts.iter().flatten().max_by_key(|p| p.picture.width as u64 * p.picture.height as u64)?.picture.clone();
+    // many programs already pack them this way
+    let packed = |(i, p): (usize, &Option<FinishPart>)| {
+        p.as_ref().is_some_and(|p| Arc::ptr_eq(&p.picture, &base) && p.channel == i && !p.inverted && p.strength == 1.0)
+    };
+    if parts.iter().enumerate().all(packed) {
+        return Some(base);
+    }
+    let (w, h) = (base.width, base.height);
+    let mut rgba = vec![255u8; w as usize * h as usize * 4];
+    for (i, part) in parts.iter().enumerate() {
+        let Some(FinishPart { picture, channel, inverted, strength }) = part else { continue };
+        let resized;
+        let pixels: &[u8] = if (picture.width, picture.height) == (w, h) {
+            &picture.rgba
+        } else {
+            let small = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(picture.width, picture.height, &picture.rgba)?;
+            resized = image::imageops::resize(&small, w, h, image::imageops::FilterType::Triangle).into_raw();
+            &resized
+        };
+        for (out, p) in rgba.chunks_exact_mut(4).zip(pixels.chunks_exact(4)) {
+            let v = if *inverted { 255 - p[*channel] } else { p[*channel] };
+            out[i] = 255 - ((255 - v) as f32 * strength.clamp(0.0, 1.0)).round() as u8;
+        }
+    }
+    Some(Arc::new(TextureData { past_edge: base.past_edge, ..TextureData::new(w, h, rgba) }))
 }
 
 fn load_obj(path: &Path) -> Result<Vec<SubMesh>, String> {
@@ -755,7 +826,7 @@ fn load_obj(path: &Path) -> Result<Vec<SubMesh>, String> {
     let mut pos: Vec<Vec3> = vec![];
     let mut nor: Vec<Vec3> = vec![];
     let mut uvs: Vec<Vec2> = vec![];
-    let mut materials: HashMap<String, Material> = HashMap::new();
+    let mut materials: HashMap<String, MtlMaterial> = HashMap::new();
 
     struct Group {
         material: String,
@@ -881,47 +952,19 @@ fn load_obj(path: &Path) -> Result<Vec<SubMesh>, String> {
         }
     }
 
-    let mut tex_cache: HashMap<String, Option<Arc<TextureData>>> = HashMap::new();
+    let mut pictures: HashMap<String, Option<Arc<TextureData>>> = HashMap::new();
+    let mut picture = |file: &str| {
+        pictures.entry(file.to_string()).or_insert_with(|| load_texture(&dir.join(file)).ok().map(Arc::new)).clone()
+    };
+    let mut looks: HashMap<String, Material> = HashMap::new();
     Ok(groups
         .into_iter()
         .map(|g| {
-            let mat = materials.get(&g.material);
-            let texture = mat.and_then(|m| m.texture.clone()).and_then(|file| {
-                tex_cache
-                    .entry(file.clone())
-                    .or_insert_with(|| load_texture(&dir.join(&file)).ok().map(Arc::new))
-                    .clone()
-            });
-            // with a texture, a plain grey diffuse colour is usually just an exporter default (ignored);
-            // a tinted or dark one is meant, and multiplies the texture
-            let color = match (mat, &texture) {
-                (Some(m), Some(_)) => {
-                    let [r, g, b] = m.color;
-                    let neutral = (r - g).abs() < 0.01 && (g - b).abs() < 0.01 && r >= 0.6;
-                    if neutral { [1.0; 3] } else { m.color }
-                }
-                (Some(m), None) => m.color,
-                (None, _) => [1.0; 3],
-            };
-            let normal = mat.and_then(|m| m.normal.clone()).and_then(|file| {
-                tex_cache
-                    .entry(file.clone())
-                    .or_insert_with(|| load_texture(&dir.join(&file)).ok().map(Arc::new))
-                    .clone()
-            });
-            SubMesh {
-                vertices: g.vertices,
-                indices: g.indices,
-                color,
-                texture,
-                skin: None,
-                normal,
-                rough: mat.map(|m| m.rough).unwrap_or(-1.0),
-                metal: mat.map(|m| m.metal).unwrap_or(0.0),
-                emissive: mat.map(|m| m.emissive).unwrap_or([0.0; 3]),
-                opacity: mat.map(|m| m.opacity).unwrap_or(1.0),
-                blend: None,
-            }
+            let material = looks
+                .entry(g.material.clone())
+                .or_insert_with(|| materials.get(&g.material).map(|m| m.loaded(&mut picture)).unwrap_or_default())
+                .clone();
+            SubMesh { vertices: g.vertices, indices: g.indices, skin: None, material }
         })
         .collect())
 }
@@ -996,26 +1039,113 @@ fn to_rgba8(img: &gltf::image::Data) -> Option<Vec<u8>> {
     })
 }
 
+/// The materials of a glTF file, each read once.
+struct GltfLooks<'a> {
+    images: &'a [gltf::image::Data],
+    /// The same picture can be used in different ways: one copy for each.
+    pictures: HashMap<(usize, TexAlpha, [PastEdge; 2]), Option<Arc<TextureData>>>,
+    looks: HashMap<Option<usize>, GltfLook>,
+}
+
+/// A material and how its pictures lie on the surface.
+#[derive(Clone)]
+struct GltfLook {
+    material: Material,
+    /// Which of the texture coordinates of the mesh it uses, and what is done to them.
+    uv_set: u32,
+    uv: Mat3,
+}
+
+impl GltfLooks<'_> {
+    fn picture(&mut self, texture: &gltf::Texture, alpha: TexAlpha) -> Option<Arc<TextureData>> {
+        use gltf::texture::WrappingMode;
+        let index = texture.source().index();
+        let images = self.images;
+        let past_edge = [texture.sampler().wrap_s(), texture.sampler().wrap_t()].map(|w| match w {
+            WrappingMode::Repeat => PastEdge::Repeat,
+            WrappingMode::MirroredRepeat => PastEdge::Mirror,
+            WrappingMode::ClampToEdge => PastEdge::Stretch,
+        });
+        self.pictures
+            .entry((index, alpha, past_edge))
+            .or_insert_with(|| {
+                let img = images.get(index)?;
+                let mut rgba = to_rgba8(img)?;
+                alpha.apply(&mut rgba);
+                Some(Arc::new(TextureData { past_edge, ..TextureData::new(img.width, img.height, rgba) }))
+            })
+            .clone()
+    }
+
+    fn of(&mut self, m: &gltf::Material) -> GltfLook {
+        if let Some(look) = self.looks.get(&m.index()) {
+            return look.clone();
+        }
+        let look = self.read(m);
+        self.looks.insert(m.index(), look.clone());
+        look
+    }
+
+    fn read(&mut self, m: &gltf::Material) -> GltfLook {
+        let pbr = m.pbr_metallic_roughness();
+        let c = pbr.base_color_factor();
+        let alpha = match m.alpha_mode() {
+            gltf::material::AlphaMode::Opaque => TexAlpha::Opaque,
+            gltf::material::AlphaMode::Mask => {
+                // the factor multiplies the texture's alpha before the comparison
+                let cut = m.alpha_cutoff().unwrap_or(0.5) / c[3].max(0.001);
+                TexAlpha::Cutoff((cut * 255.0).round().clamp(0.0, 256.0) as u16)
+            }
+            gltf::material::AlphaMode::Blend => TexAlpha::AsIs,
+        };
+        // surfaces have one set of texture coordinates here: the one of the most visible
+        // picture. The pictures that use another one are left out
+        let main = pbr.base_color_texture().or(pbr.metallic_roughness_texture()).or(m.emissive_texture());
+        let moved = main.as_ref().and_then(|t| t.texture_transform());
+        let uv_set = match (&main, &moved) {
+            (Some(t), moved) => moved.as_ref().and_then(|x| x.tex_coord()).unwrap_or(t.tex_coord()),
+            _ => m.normal_texture().map(|t| t.tex_coord()).unwrap_or(0),
+        };
+        // (counter-clockwise as seen on the picture, whose v goes down)
+        let uv = moved.map_or(Mat3::IDENTITY, |x| Mat3::from_scale_angle_translation(x.scale().into(), -x.rotation(), x.offset().into()));
+
+        let texture = pbr.base_color_texture().and_then(|t| self.picture(&t.texture(), alpha));
+        let normal = m.normal_texture().filter(|t| t.tex_coord() == uv_set);
+        let normal_scale = normal.as_ref().map_or(1.0, |t| t.scale());
+        let normal = normal.and_then(|t| self.picture(&t.texture(), TexAlpha::AsIs));
+        let finish = pbr.metallic_roughness_texture().and_then(|t| self.picture(&t.texture(), TexAlpha::AsIs));
+        let occlusion = m.occlusion_texture().filter(|t| t.tex_coord() == uv_set).and_then(|t| {
+            Some(FinishPart { strength: t.strength(), ..FinishPart::new(self.picture(&t.texture(), TexAlpha::AsIs)?, 0) })
+        });
+        let part = |channel| finish.clone().map(|p| FinishPart::new(p, channel));
+        let glow = m.emissive_texture().and_then(|t| self.picture(&t.texture(), TexAlpha::Opaque));
+        let strength = m.emissive_strength().unwrap_or(1.0);
+        let material = Material {
+            // the numbers of a glTF are amounts of light; colours here are as seen on screen
+            color: [c[0], c[1], c[2]].map(|x| x.clamp(0.0, 1.0).powf(1.0 / 2.2)),
+            texture,
+            normal,
+            normal_scale,
+            rough: pbr.roughness_factor().clamp(0.02, 1.0),
+            metal: pbr.metallic_factor().clamp(0.0, 1.0),
+            finish: finish_map([occlusion, part(1), part(2)]),
+            emissive: m.emissive_factor().map(|x| x * strength),
+            glow,
+            opacity: if m.alpha_mode() == gltf::material::AlphaMode::Blend { c[3].clamp(0.0, 1.0) } else { 1.0 },
+            unlit: m.unlit(),
+            blend: None,
+        };
+        GltfLook { material, uv_set, uv }
+    }
+}
+
 fn load_gltf(path: &Path) -> Result<(Vec<SubMesh>, Option<Skeleton>), String> {
     let (doc, buffers, images) = gltf::import(path).map_err(|e| tr!("invalid glTF ({e})", "glTF inválido ({e})"))?;
     let skeleton = load_skeleton(&doc, &buffers);
     let rest_mats: Vec<Vec<Mat4>> =
         skeleton.as_ref().map(|s| s.skin_matrices(&s.globals(&s.rest))).unwrap_or_default();
-    // the same picture can be used with different alpha rules: one copy for each
-    let mut textures: HashMap<(usize, TexAlpha), Option<Arc<TextureData>>> = HashMap::new();
+    let mut looks = GltfLooks { images: &images, pictures: HashMap::new(), looks: HashMap::new() };
     let mut subs = vec![];
-
-    let mut texture_for = |index: usize, alpha: TexAlpha| -> Option<Arc<TextureData>> {
-        textures
-            .entry((index, alpha))
-            .or_insert_with(|| {
-                let img = images.get(index)?;
-                let mut rgba = to_rgba8(img)?;
-                alpha.apply(&mut rgba);
-                Some(Arc::new(TextureData::new(img.width, img.height, rgba)))
-            })
-            .clone()
-    };
 
     // walks the node hierarchy accumulating transforms
     let mut stack: Vec<(gltf::Node, Mat4)> = vec![];
@@ -1050,8 +1180,9 @@ fn load_gltf(path: &Path) -> Result<(Vec<SubMesh>, Option<Skeleton>), String> {
             let normals: Option<Vec<Vec3>> = reader
                 .read_normals()
                 .map(|it| it.map(|n| (normal_mat * Vec3::from_array(n)).normalize_or_zero()).collect());
+            let GltfLook { material, uv_set, uv } = looks.of(&prim.material());
             let uvs: Option<Vec<Vec2>> =
-                reader.read_tex_coords(0).map(|t| t.into_f32().map(Vec2::from_array).collect());
+                reader.read_tex_coords(uv_set).map(|t| t.into_f32().map(|p| uv.transform_point2(p.into())).collect());
             let indices: Vec<u32> = match reader.read_indices() {
                 Some(i) => i.into_u32().collect(),
                 None => (0..positions.len() as u32).collect(),
@@ -1059,23 +1190,6 @@ fn load_gltf(path: &Path) -> Result<(Vec<SubMesh>, Option<Skeleton>), String> {
             if indices.iter().any(|i| *i as usize >= positions.len()) {
                 return Err(tr!("indices out of range in the model", "o modelo usa vértices que não existem"));
             }
-
-            let pbr = prim.material().pbr_metallic_roughness();
-            let c = pbr.base_color_factor();
-            let alpha = match prim.material().alpha_mode() {
-                gltf::material::AlphaMode::Opaque => TexAlpha::Opaque,
-                gltf::material::AlphaMode::Mask => {
-                    // the factor multiplies the texture's alpha before the comparison
-                    let cut = prim.material().alpha_cutoff().unwrap_or(0.5) / c[3].max(0.001);
-                    TexAlpha::Cutoff((cut * 255.0).round().clamp(0.0, 256.0) as u16)
-                }
-                gltf::material::AlphaMode::Blend => TexAlpha::AsIs,
-            };
-            let texture = pbr.base_color_texture().and_then(|t| texture_for(t.texture().source().index(), alpha));
-            let normal = prim.material().normal_texture().and_then(|t| texture_for(t.texture().source().index(), TexAlpha::AsIs));
-            let (rough, metal) = (pbr.roughness_factor().clamp(0.02, 1.0), pbr.metallic_factor().clamp(0.0, 1.0));
-            let emissive = prim.material().emissive_factor();
-            let opacity = if prim.material().alpha_mode() == gltf::material::AlphaMode::Blend { c[3].clamp(0.0, 1.0) } else { 1.0 };
 
             // a skinned primitive follows its joints, not its own node
             if let (Some(skin), Some(joints), Some(weights)) =
@@ -1107,19 +1221,7 @@ fn load_gltf(path: &Path) -> Result<(Vec<SubMesh>, Option<Skeleton>), String> {
                     }
                     let data = SkinData { skin: skin.index(), positions: raw, normals: raw_normals, joints, weights };
                     data.apply(&rest_mats, &mut vertices);
-                    subs.push(SubMesh {
-                        vertices,
-                        indices,
-                        color: [c[0], c[1], c[2]],
-                        texture,
-                        skin: Some(Arc::new(data)),
-                        normal: normal.clone(),
-                        rough,
-                        metal,
-                        emissive,
-                        opacity,
-                        blend: None,
-                    });
+                    subs.push(SubMesh { vertices, indices, skin: Some(Arc::new(data)), material });
                     continue;
                 }
             }
@@ -1153,7 +1255,7 @@ fn load_gltf(path: &Path) -> Result<(Vec<SubMesh>, Option<Skeleton>), String> {
                     tri.swap(1, 2);
                 }
             }
-            subs.push(SubMesh { vertices, indices: out_idx, color: [c[0], c[1], c[2]], texture, skin: None, normal, rough, metal, emissive, opacity, blend: None });
+            subs.push(SubMesh { vertices, indices: out_idx, skin: None, material });
         }
     }
     Ok((subs, skeleton))
@@ -1202,7 +1304,7 @@ mod tests {
         let m = load_model(&d.join("q.obj")).unwrap();
         assert_eq!(m.triangles, 3);
         assert_eq!(m.subs.len(), 1);
-        assert_eq!(m.subs[0].color, [1.0, 0.0, 0.0]);
+        assert_eq!(m.subs[0].material.color, [1.0, 0.0, 0.0]);
         assert!((m.center - Vec3::new(1.0, 0.0, -2.0)).length() < 1e-5);
         // the computed face normal points up
         assert!((m.subs[0].vertices[4] - 1.0).abs() < 1e-5);
@@ -1237,7 +1339,7 @@ mod tests {
         .unwrap();
         let m = load_model(&d.join("t.gltf")).unwrap();
         assert_eq!(m.triangles, 1);
-        assert_eq!(m.subs[0].color, [0.0, 1.0, 0.0]);
+        assert_eq!(m.subs[0].material.color, [0.0, 1.0, 0.0]);
         // the node transform was applied: x goes from 10 to 12
         assert!((m.center.x - 11.0).abs() < 1e-4, "{:?}", m.center);
         assert!((m.subs[0].vertices[5] - 1.0).abs() < 1e-5, "normal +Z");
@@ -1349,16 +1451,105 @@ mod tests {
         }
         std::fs::write(d.join("ball.obj"), obj).unwrap();
         let m = load_model(&d.join("ball.obj")).unwrap();
-        let glass = m.subs.iter().find(|s| s.opacity < 1.0).expect("a see-through part");
-        assert!((glass.opacity - 0.3).abs() < 1e-6 && (glass.rough - 0.05).abs() < 1e-6);
-        let lamp = m.subs.iter().find(|s| s.opacity == 1.0).unwrap();
-        assert_eq!(lamp.emissive, [4.0, 3.0, 2.0]);
+        let glass = m.subs.iter().find(|s| s.material.opacity < 1.0).expect("a see-through part");
+        assert!((glass.material.opacity - 0.3).abs() < 1e-6 && (glass.material.rough - 0.05).abs() < 1e-6);
+        let lamp = m.subs.iter().find(|s| s.material.opacity == 1.0).unwrap();
+        assert_eq!(lamp.material.emissive, [4.0, 3.0, 2.0]);
         // simpler versions were made, each much lighter, keeping the shape
         assert!(m.triangles > 5000);
         assert_eq!(m.lods.len(), 2, "{}", m.triangles);
         assert!(m.lods[0].triangles * 10 < m.triangles * 8 && m.lods[1].triangles * 3 < m.triangles, "{} {} {}", m.triangles, m.lods[0].triangles, m.lods[1].triangles);
         assert!((m.lods[1].half - m.half).length() < 0.15, "same size: {:?} {:?}", m.lods[1].half, m.half);
-        assert!(m.lods[1].subs.iter().any(|s| s.opacity < 1.0), "materials are kept");
+        assert!(m.lods[1].subs.iter().any(|s| s.material.opacity < 1.0), "materials are kept");
+    }
+
+    fn png(pixels: &[[u8; 3]]) -> Vec<u8> {
+        let img = image::RgbImage::from_fn(pixels.len() as u32, 1, |x, _| image::Rgb(pixels[x as usize]));
+        let mut out = std::io::Cursor::new(vec![]);
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    fn pixel(t: &Option<Arc<TextureData>>, x: usize) -> [u8; 3] {
+        let t = t.as_ref().expect("a picture");
+        [0, 1, 2].map(|c| t.rgba[x * 4 + c])
+    }
+
+    #[test]
+    fn a_gltf_keeps_every_map_of_its_materials() {
+        let d = tmp("maps");
+        let uri = |mime: &str, data: &[u8]| format!("data:{mime};base64,{}", crate::skel::base64(data));
+        // a triangle: positions, then two sets of texture coordinates
+        let numbers = [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5];
+        let bytes: Vec<u8> = numbers.iter().flat_map(|n| n.to_le_bytes()).collect();
+        let images = [
+            png(&[[200, 100, 50], [10, 20, 30]]),    // colour
+            png(&[[1, 60, 70], [2, 160, 170]]),      // roughness in green, metal in blue
+            png(&[[0, 9, 9], [100, 9, 9]]),          // occlusion in red
+            png(&[[0, 0, 0], [255, 128, 0]]),        // light of its own
+        ];
+        let images: Vec<String> = images.iter().map(|i| format!(r#"{{"uri":"{}"}}"#, uri("image/png", i))).collect();
+        let gltf = format!(
+            r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0}}],
+            "extensionsUsed":["KHR_texture_transform","KHR_materials_emissive_strength"],"extensionsRequired":["KHR_texture_transform"],
+            "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"TEXCOORD_0":1,"TEXCOORD_1":2}},"material":0}}]}}],
+            "materials":[{{"pbrMetallicRoughness":{{"baseColorFactor":[0.5,0,1,1],"roughnessFactor":0.8,"metallicFactor":0.9,
+                "baseColorTexture":{{"index":0,"extensions":{{"KHR_texture_transform":{{"offset":[0.25,0],"rotation":1.5707963,"scale":[2,3]}}}}}},
+                "metallicRoughnessTexture":{{"index":1}}}},
+              "occlusionTexture":{{"index":2,"strength":0.5}},"normalTexture":{{"index":1,"texCoord":1}},
+              "emissiveTexture":{{"index":3}},"emissiveFactor":[1,0.5,0.25],"extensions":{{"KHR_materials_emissive_strength":{{"emissiveStrength":4}}}}}}],
+            "samplers":[{{"wrapS":33071,"wrapT":33648}}],
+            "textures":[{{"source":0,"sampler":0}},{{"source":1}},{{"source":2}},{{"source":3}}],"images":[{}],
+            "accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}},
+              {{"bufferView":1,"componentType":5126,"count":3,"type":"VEC2"}},{{"bufferView":2,"componentType":5126,"count":3,"type":"VEC2"}}],
+            "bufferViews":[{{"buffer":0,"byteLength":36}},{{"buffer":0,"byteOffset":36,"byteLength":24}},{{"buffer":0,"byteOffset":60,"byteLength":24}}],
+            "buffers":[{{"byteLength":84,"uri":"{}"}}]}}"#,
+            images.join(","),
+            uri("application/octet-stream", &bytes),
+        );
+        std::fs::write(d.join("m.gltf"), gltf).unwrap();
+        let m = load_model(&d.join("m.gltf")).unwrap();
+        let look = &m.subs[0].material;
+        // half of the light is a brighter grey on screen than half of the white
+        assert!((look.color[0] - 0.73).abs() < 0.01 && look.color[1] == 0.0 && look.color[2] == 1.0, "{:?}", look.color);
+        assert_eq!((look.rough, look.metal), (0.8, 0.9));
+        assert_eq!(pixel(&look.texture, 0), [200, 100, 50]);
+        assert_eq!(look.texture.as_ref().unwrap().past_edge, [PastEdge::Stretch, PastEdge::Mirror]);
+        assert_eq!((pixel(&look.finish, 0), pixel(&look.finish, 1)), ([127, 60, 70], [177, 160, 170]));
+        assert_eq!(pixel(&look.glow, 1), [255, 128, 0]);
+        assert_eq!(look.emissive, [4.0, 2.0, 1.0]);
+        assert!(look.normal.is_none(), "the coordinates of this picture are not kept");
+        // the coordinates (0,0), (1,0) and (0,1): scaled, turned and moved
+        let uv: Vec<Vec2> = m.subs[0].vertices.chunks_exact(8).map(|v| Vec2::new(v[6], v[7])).collect();
+        for (got, want) in uv.iter().zip([Vec2::new(0.25, 0.0), Vec2::new(0.25, -2.0), Vec2::new(3.25, 0.0)]) {
+            assert!((*got - want).length() < 1e-3, "{uv:?}");
+        }
+        std::fs::remove_dir_all(d).ok();
+    }
+
+    #[test]
+    fn an_obj_keeps_every_map_of_its_materials() {
+        let d = tmp("mtl_maps");
+        for (name, grey) in [("rough", 60u8), ("metal", 200), ("glow", 90)] {
+            std::fs::write(d.join(format!("{name}.png")), png(&[[grey; 3], [grey; 3]])).unwrap();
+        }
+        std::fs::write(d.join("orm.png"), png(&[[10, 20, 30], [10, 20, 30]])).unwrap();
+        std::fs::write(
+            d.join("m.mtl"),
+            "newmtl a\nKd 0.8 0.8 0.8\nPr 0\nPm 0\nmap_Pr rough.png\nmap_Pm metal.png\nmap_Ke glow.png\n\
+             newmtl b\nPr 0.5\nPm 0.4\nmap_ORM orm.png\nnewmtl c\nmap_RMA orm.png\n",
+        )
+        .unwrap();
+        let faces: String = ["a", "b", "c"].map(|m| format!("usemtl {m}\nf 1 2 3\n")).concat();
+        std::fs::write(d.join("m.obj"), format!("mtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\n{faces}")).unwrap();
+        let m = load_model(&d.join("m.obj")).unwrap();
+        let look = |i: usize| &m.subs[i].material;
+        // numbers of 0 next to a picture are what a program writes when it has nothing to say
+        assert_eq!((look(0).rough, look(0).metal, look(0).emissive), (1.0, 1.0, [1.0; 3]));
+        assert_eq!((pixel(&look(0).finish, 0), pixel(&look(0).glow, 0)), ([255, 60, 200], [90; 3]));
+        assert_eq!((look(1).rough, look(1).metal, pixel(&look(1).finish, 0)), (0.5, 0.4, [10, 20, 30]));
+        assert_eq!((look(2).rough, pixel(&look(2).finish, 0)), (1.0, [30, 10, 20]));
+        std::fs::remove_dir_all(d).ok();
     }
 
     #[test]
@@ -1392,7 +1583,7 @@ mod tests {
         std::fs::write(d.join("m.mtl"), b"# ma\xe7\xe3\nnewmtl a\nKd 1 1 1\nmap_Kd red brick.png\n").unwrap();
         std::fs::write(d.join("m.obj"), b"# ma\xe7\xe3\nmtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl a\nf 1 2 3\n").unwrap();
         let m = load_model(&d.join("m.obj")).unwrap();
-        assert!(m.subs[0].texture.is_some(), "the texture with a space in its name is found");
+        assert!(m.subs[0].material.texture.is_some(), "the texture with a space in its name is found");
         std::fs::remove_dir_all(d).ok();
     }
 
