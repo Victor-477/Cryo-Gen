@@ -693,7 +693,9 @@ pub fn step_agents(scene: &mut Scene, nav: &NavMesh, dt: f32) -> Vec<u64> {
         }
         let end = *a.state.path.last().unwrap();
         let flat = |v: Vec3| Vec3::new(v.x, 0.0, v.z);
-        if flat(end - pos).length() <= a.stop_distance.max(0.05) {
+        // (right under or over the goal, on another floor, the way is not done yet)
+        let same_floor = (end.y - pos.y).abs() < 2.0 || a.state.next + 1 >= a.state.path.len();
+        if same_floor && flat(end - pos).length() <= a.stop_distance.max(0.05) {
             if a.state.chase.is_none() {
                 a.state.goal = None;
                 a.state.path.clear();
@@ -748,7 +750,9 @@ pub fn step_agents(scene: &mut Scene, nav: &NavMesh, dt: f32) -> Vec<u64> {
             if let Some(y) = nav.height_at(next) {
                 next.y = y;
             }
-            e.position = parent.inverse().transform_point3(next);
+            if let Some(inv) = crate::scene::inverse_of(parent) {
+                e.position = inv.transform_point3(next);
+            }
         }
         if turn && v.length_squared() > 1e-4 {
             // forward is -Z: face the way it walks, turning smoothly

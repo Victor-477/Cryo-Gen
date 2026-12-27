@@ -1684,7 +1684,7 @@ impl Renderer {
                 }
                 gl.uniform_1_i32(u_lmask.as_ref(), mask);
                 let m3 = Mat3::from_mat4(item.model);
-                let nm = if m3.determinant().abs() > 1e-8 { m3.inverse().transpose() } else { Mat3::IDENTITY };
+                let nm = if m3.determinant().abs() > 1e-18 { m3.inverse().transpose() } else { Mat3::IDENTITY };
                 gl.uniform_matrix_3_f32_slice(u_normal.as_ref(), false, &nm.to_cols_array());
                 // negative scale flips face winding
                 let flipped = item.model.determinant() < 0.0;

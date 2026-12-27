@@ -209,7 +209,7 @@ impl Default for Rpg {
 
 impl Rpg {
     pub fn load(project_dir: &Path) -> Rpg {
-        std::fs::read_to_string(project_dir.join(FILE)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+        crate::project::read_config(&project_dir.join(FILE))
     }
 
     pub fn save(&self, project_dir: &Path) -> Result<(), String> {
@@ -313,7 +313,7 @@ impl RpgState {
 
     pub fn add_xp(&mut self, rpg: &Rpg, amount: f64) -> Vec<RpgEvent> {
         let mut out = vec![];
-        if amount <= 0.0 || self.level >= rpg.levels.max_level {
+        if !amount.is_finite() || amount <= 0.0 || self.level >= rpg.levels.max_level {
             return out;
         }
         self.xp += amount;

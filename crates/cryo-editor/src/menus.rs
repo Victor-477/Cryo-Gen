@@ -242,7 +242,7 @@ impl Default for Menus {
 
 impl Menus {
     pub fn load(project: &Path) -> Menus {
-        std::fs::read_to_string(project.join(FILE)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+        crate::project::read_config(&project.join(FILE))
     }
 
     pub fn save(&self, project: &Path) -> Result<(), String> {

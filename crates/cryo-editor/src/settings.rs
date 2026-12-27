@@ -79,8 +79,7 @@ impl Settings {
 
     pub fn load() -> Settings {
         settings_dir()
-            .and_then(|d| std::fs::read_to_string(d.join("settings.json")).ok())
-            .and_then(|s| serde_json::from_str(&s).ok())
+            .map(|d| crate::project::read_config(&d.join("settings.json")))
             .unwrap_or_default()
     }
 

@@ -4,7 +4,7 @@
 use crate::animator::{Animator, BlendPoint, Cond, Op, Param, ParamKind, State as AState, Transition};
 use crate::app::{State, ACCENT};
 use crate::scene::{AnimLayer, MeshRenderer};
-use eframe::egui::{self, Align2, Color32, DragValue, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
 /// The Animator graph being edited.
 #[derive(Default)]
@@ -58,7 +58,7 @@ pub fn rig_rows(ui: &mut egui::Ui, m: &mut MeshRenderer, clips: &[String], bones
             }
         });
         row(ui, tr!("Speed", "Velocidade"), |ui| {
-            ui.add(DragValue::new(&mut m.anim_speed).speed(0.02).range(-4.0..=4.0).suffix("x"));
+            ui.add(crate::panels::num(&mut m.anim_speed).speed(0.02).range(-4.0..=4.0).suffix("x"));
             ui.checkbox(&mut m.anim_loop, tr!("Loop", "Repetir"));
         });
         row(ui, tr!("Mix with", "Misturar com"), |ui| {
@@ -106,7 +106,7 @@ pub fn rig_rows(ui: &mut egui::Ui, m: &mut MeshRenderer, clips: &[String], bones
                     "Soma o movimento da camada (respiração, recuo, inclinação) em vez de substituir a pose"
                 ));
                 ui.checkbox(&mut l.looping, tr!("Loop", "Repetir"));
-                ui.add(DragValue::new(&mut l.speed).speed(0.02).range(-4.0..=4.0).suffix("x"));
+                ui.add(crate::panels::num(&mut l.speed).speed(0.02).range(-4.0..=4.0).suffix("x"));
             });
         });
     }
@@ -156,10 +156,10 @@ pub fn rig_rows(ui: &mut egui::Ui, m: &mut MeshRenderer, clips: &[String], bones
             row(ui, tr!("Left foot", "Pé esquerdo"), |ui| combo_text(ui, "ik_lf", &mut ik.left_foot, bones, &auto));
             row(ui, tr!("Right foot", "Pé direito"), |ui| combo_text(ui, "ik_rf", &mut ik.right_foot, bones, &auto));
             row(ui, tr!("Ankle height", "Altura do tornozelo"), |ui| {
-                ui.add(DragValue::new(&mut ik.foot_height).speed(0.005).range(0.0..=0.5).suffix(" m"));
+                ui.add(crate::panels::num(&mut ik.foot_height).speed(0.005).range(0.0..=0.5).suffix(" m"));
             });
             row(ui, tr!("Largest step", "Maior degrau"), |ui| {
-                ui.add(DragValue::new(&mut ik.max_step).speed(0.01).range(0.05..=2.0).suffix(" m"));
+                ui.add(crate::panels::num(&mut ik.max_step).speed(0.01).range(0.05..=2.0).suffix(" m"));
             });
         }
         ui.checkbox(&mut ik.look, tr!("Head looks at the target", "Cabeça olha para o alvo")).on_hover_text(tr!(
@@ -169,7 +169,7 @@ pub fn rig_rows(ui: &mut egui::Ui, m: &mut MeshRenderer, clips: &[String], bones
         if ik.look {
             row(ui, tr!("Head", "Cabeça"), |ui| combo_text(ui, "ik_head", &mut ik.head, bones, &tr!("(automatic)", "(automático)")));
             row(ui, tr!("Turn limit", "Limite de giro"), |ui| {
-                ui.add(DragValue::new(&mut ik.look_limit).speed(0.5).range(0.0..=180.0).suffix("°"));
+                ui.add(crate::panels::num(&mut ik.look_limit).speed(0.5).range(0.0..=180.0).suffix("°"));
             });
         }
         row(ui, tr!("Strength", "Intensidade"), |ui| {
@@ -458,7 +458,7 @@ fn side_panel(ui: &mut egui::Ui, a: &mut Animator, g: &mut GraphUi, clips: &[Str
             ui.label(RichText::new(param_kind_name(p.kind)).weak().small());
             match p.kind {
                 ParamKind::Float => {
-                    ui.add(DragValue::new(&mut p.value).speed(0.05));
+                    ui.add(crate::panels::num(&mut p.value).speed(0.05));
                 }
                 ParamKind::Bool => {
                     let mut b = p.value > 0.5;
@@ -496,15 +496,15 @@ fn side_panel(ui: &mut egui::Ui, a: &mut Animator, g: &mut GraphUi, clips: &[Str
                 });
                 row(ui, tr!("Clip", "Clipe"), |ui| combo_text(ui, "st_clip", &mut s.clip, clips, &tr!("(rest pose)", "(pose parada)")));
                 row(ui, tr!("Speed", "Velocidade"), |ui| {
-                    ui.add(DragValue::new(&mut s.speed).speed(0.02).range(-4.0..=4.0).suffix("x"));
+                    ui.add(crate::panels::num(&mut s.speed).speed(0.02).range(-4.0..=4.0).suffix("x"));
                     ui.checkbox(&mut s.looping, tr!("Loop", "Repetir"));
                 });
                 row(ui, tr!("Mix with", "Misturar com"), |ui| combo_text(ui, "st_blend", &mut s.blend_clip, clips, &tr!("(nothing)", "(nada)")));
                 if !s.blend_clip.is_empty() {
                     row(ui, tr!("by", "por"), |ui| combo_text(ui, "st_param", &mut s.blend_param, &floats, &tr!("(choose)", "(escolha)")));
                     row(ui, tr!("from / to", "de / até"), |ui| {
-                        ui.add(DragValue::new(&mut s.blend_min).speed(0.05));
-                        ui.add(DragValue::new(&mut s.blend_max).speed(0.05));
+                        ui.add(crate::panels::num(&mut s.blend_min).speed(0.05));
+                        ui.add(crate::panels::num(&mut s.blend_max).speed(0.05));
                     })
                 }
                 blend_2d_ui(ui, s, clips, &floats, live, &defaults);
@@ -544,14 +544,14 @@ fn side_panel(ui: &mut egui::Ui, a: &mut Animator, g: &mut GraphUi, clips: &[Str
                 ));
                 if wait {
                     let mut e = t.exit_time.unwrap_or(0.9) * 100.0;
-                    ui.add(DragValue::new(&mut e).speed(1.0).range(0.0..=400.0).suffix(" %"));
+                    ui.add(crate::panels::num(&mut e).speed(1.0).range(0.0..=400.0).suffix(" %"));
                     t.exit_time = Some(e / 100.0);
                 } else {
                     t.exit_time = None;
                 }
             });
             row(ui, tr!("Fade", "Transição"), |ui| {
-                ui.add(DragValue::new(&mut t.duration).speed(0.01).range(0.0..=3.0).suffix(" s"));
+                ui.add(crate::panels::num(&mut t.duration).speed(0.01).range(0.0..=3.0).suffix(" s"));
             });
             ui.label(tr!("When (all of):", "Quando (todas):"));
             let mut remove = None;
@@ -564,7 +564,7 @@ fn side_panel(ui: &mut egui::Ui, a: &mut Animator, g: &mut GraphUi, clips: &[Str
                         }
                     });
                     if matches!(c.op, Op::Greater | Op::Less) {
-                        ui.add(DragValue::new(&mut c.value).speed(0.05));
+                        ui.add(crate::panels::num(&mut c.value).speed(0.05));
                     }
                     if ui.small_button("🗑").clicked() {
                         remove = Some(ci);
@@ -626,8 +626,8 @@ fn blend_2d_ui(ui: &mut egui::Ui, s: &mut AState, clips: &[String], floats: &[St
     for (i, p) in s.blend2d.iter_mut().enumerate() {
         ui.horizontal(|ui| {
             combo_text(ui, ("b2_clip", i), &mut p.clip, clips, &tr!("(choose)", "(escolha)"));
-            ui.add(DragValue::new(&mut p.x).speed(0.05).prefix("x "));
-            ui.add(DragValue::new(&mut p.y).speed(0.05).prefix("y "));
+            ui.add(crate::panels::num(&mut p.x).speed(0.05).prefix("x "));
+            ui.add(crate::panels::num(&mut p.y).speed(0.05).prefix("y "));
             if ui.small_button("🗑").clicked() {
                 remove = Some(i);
             }

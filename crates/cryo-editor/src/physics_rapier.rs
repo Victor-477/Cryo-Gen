@@ -55,20 +55,24 @@ struct JointLink {
     anchor_body: Option<rp::RigidBodyHandle>,
 }
 
+/// Holds on to the triangles or the terrain a cached shape was made from.
+type KeepAlive = Box<dyn std::any::Any + Send + Sync>;
+
 /// Rapier's world for one scene.
 pub struct RapierWorld {
     w: rp::PhysicsWorld,
     links: HashMap<u64, Link>,
     joints: HashMap<u64, JointLink>,
-    /// Trimeshes of terrains and mesh colliders, by the address of their data.
-    meshes: HashMap<usize, rp::SharedShape>,
-    /// Whether the broad-phase BVH reflects all currently synced colliders.
-    bvh_ready: bool,
+    /// Trimeshes of terrains and mesh colliders, by the address of their data (kept along: an
+    /// address that was freed could be given to another model).
+    meshes: HashMap<usize, (rp::SharedShape, KeepAlive)>,
+    /// Bodies created or moved since the last step, which rays do not see in place yet.
+    stale: Vec<rp::RigidBodyHandle>,
 }
 
 impl Default for RapierWorld {
     fn default() -> Self {
-        RapierWorld { w: rp::PhysicsWorld::default(), links: HashMap::new(), joints: HashMap::new(), meshes: HashMap::new(), bvh_ready: false }
+        RapierWorld { w: rp::PhysicsWorld::default(), links: HashMap::new(), joints: HashMap::new(), meshes: HashMap::new(), stale: vec![] }
     }
 }
 
@@ -82,10 +86,9 @@ fn groups(p: &crate::scene::Physics) -> rp::InteractionGroups {
 
 impl RapierWorld {
     /// Brings the Rapier world in line with the scene: new, changed and removed bodies, poses
-    /// and velocities set by scripts. Returns `true` if any collider was created, removed or moved.
-    fn sync_in(&mut self, scene: &Scene) -> bool {
+    /// and velocities set by scripts. Bodies created or moved are noted in `stale`.
+    fn sync_in(&mut self, scene: &Scene) {
         self.w.gravity = RVec::new(0.0, scene.gravity, 0.0);
-        let mut dirty = false;
         let mut alive = std::collections::HashSet::new();
         for e in &scene.entities {
             let Some(p) = &e.physics else { continue };
@@ -93,7 +96,7 @@ impl RapierWorld {
                 continue;
             }
             let world = scene.world_matrix(e.id);
-            if world.determinant().abs() < 1e-9 {
+            if crate::scene::inverse_of(world).is_none() {
                 continue;
             }
             alive.insert(e.id);
@@ -126,12 +129,11 @@ impl RapierWorld {
             let sig = h.finish();
             if self.links.get(&e.id).map(|l| l.sig != sig).unwrap_or(false) {
                 self.remove(e.id);
-                dirty = true;
             }
             if !self.links.contains_key(&e.id) {
                 let link = self.create(e.id, p, pos, rot, scale, half, offset, sig, mesh_ptr);
+                self.stale.push(link.body);
                 self.links.insert(e.id, link);
-                dirty = true;
             }
             let l = self.links.get_mut(&e.id).unwrap();
             // Update offset before applying any teleport/kinematic pose so rotated off-center colliders stay exact.
@@ -139,7 +141,7 @@ impl RapierWorld {
             // (what the scene stores goes through degrees and back: ignore that rounding)
             let moved = l.pos.distance_squared(pos) > 1e-6 || l.rot.angle_between(rot) > 2e-3;
             if moved {
-                dirty = true;
+                self.stale.push(l.body);
             }
             let Some(b) = self.w.bodies.get_mut(l.body) else { continue };
             if l.character {
@@ -177,18 +179,32 @@ impl RapierWorld {
         let gone: Vec<u64> = self.links.keys().copied().filter(|id| !alive.contains(id)).collect();
         for id in gone {
             self.remove(id);
-            dirty = true;
         }
         self.sync_joints(scene);
-        dirty
     }
 
-    /// Ensures the broad-phase BVH is up-to-date before running spatial queries (including on frame 0).
+    /// Brings the scene in and puts new and moved bodies where rays and overlaps look for them.
     fn sync_for_query(&mut self, scene: &Scene) {
-        let dirty = self.sync_in(scene);
-        if dirty || !self.bvh_ready {
-            self.w.detect_collisions(&(), &());
-            self.bvh_ready = true;
+        self.sync_in(scene);
+        self.place_stale();
+    }
+
+    /// Updates the search tree for the bodies in `stale` only. (Rapier's `detect_collisions`
+    /// would do it too, but it also swallows what the next step has to know: which bodies are
+    /// new, woke up or changed type.)
+    fn place_stale(&mut self) {
+        for body in std::mem::take(&mut self.stale) {
+            let Some(b) = self.w.bodies.get(body) else { continue };
+            let at = *b.position();
+            for &c in b.colliders() {
+                let Some(co) = self.w.colliders.get_mut(c) else { continue };
+                let place = at * co.position_wrt_parent().copied().unwrap_or(rp::Pose::IDENTITY);
+                co.set_position(place);
+                let aabb = co.compute_broad_phase_aabb(&self.w.integration_parameters, &self.w.bodies);
+                if aabb.mins.is_finite() && aabb.maxs.is_finite() {
+                    self.w.broad_phase.set_aabb(&self.w.integration_parameters, c, aabb);
+                }
+            }
         }
     }
 
@@ -222,7 +238,7 @@ impl RapierWorld {
                 )
                     .hash(&mut kh);
                 let key = kh.finish() as usize;
-                if let Some(s) = self.meshes.get(&key) {
+                if let Some((s, _)) = self.meshes.get(&key) {
                     s.clone()
                 } else {
                     let tris: Vec<[Vec3; 3]> = match (&p.mesh, &p.terrain) {
@@ -236,7 +252,11 @@ impl RapierWorld {
                     let idx: Vec<[u32; 3]> = (0..tris.len() as u32).map(|i| [i * 3, i * 3 + 1, i * 3 + 2]).collect();
                     let s = rp::SharedShape::trimesh_with_flags(verts, idx, rp::TriMeshFlags::FIX_INTERNAL_EDGES | rp::TriMeshFlags::MERGE_DUPLICATE_VERTICES)
                         .unwrap_or_else(|_| rp::SharedShape::cuboid(half.x, half.y, half.z));
-                    self.meshes.insert(key, s.clone());
+                    let keep: KeepAlive = match (&p.mesh, &p.terrain) {
+                        (Some(m), _) => Box::new(m.clone()),
+                        (None, t) => Box::new(t.clone()),
+                    };
+                    self.meshes.insert(key, (s.clone(), keep));
                     s
                 }
             }
@@ -312,7 +332,7 @@ impl RapierWorld {
             };
             let local_axis = |w: &rp::PhysicsWorld, body: rp::RigidBodyHandle, v: Vec3| -> Vec3 { gq(*w.bodies[body].rotation()).inverse() * v };
             let (a1, a2) = (local(&self.w, a, anchor), local(&self.w, b2, anchor));
-            let data: rp::GenericJoint = match j.kind {
+            let mut data: rp::GenericJoint = match j.kind {
                 JointKind::Hinge => {
                     let ax1 = local_axis(&self.w, a, axis_world);
                     let ax2 = local_axis(&self.w, b2, axis_world);
@@ -334,6 +354,11 @@ impl RapierWorld {
                 JointKind::Spring => rp::SpringJointBuilder::new(j.length.max(0.0), j.stiffness.max(0.0), j.damping.max(0.0)).local_anchor1(rv(a1)).local_anchor2(rv(a2)).build().data,
                 JointKind::Rope => rp::RopeJointBuilder::new(j.length.max(0.01)).local_anchor1(rv(a1)).local_anchor2(rv(a2)).build().data,
             };
+            // held together at a point, the two usually overlap there: pushing each other apart
+            // would fight the joint
+            if matches!(j.kind, JointKind::Hinge | JointKind::Ball | JointKind::Fixed) {
+                data.set_contacts_enabled(false);
+            }
             let handle = self.w.impulse_joints.insert(a, b2, data, true);
             self.joints.insert(e.id, JointLink { handle, bodies: (a, b2), sig, anchor_body });
         }
@@ -361,12 +386,13 @@ impl RapierWorld {
                 p.grounded = false;
             }
         }
-        self.sync_in(scene);
+        self.sync_for_query(scene);
         self.w.integration_parameters.dt = dt;
 
         // characters: the controller moves them along the world, climbing steps
         let mut contacts: Vec<Contact> = vec![];
-        let ids: Vec<u64> = self.links.iter().filter(|(_, l)| l.character).map(|(id, _)| *id).collect();
+        let mut ids: Vec<u64> = self.links.iter().filter(|(_, l)| l.character).map(|(id, _)| *id).collect();
+        ids.sort_unstable(); // the same order every run
         let gravity = self.w.gravity.y;
         for id in ids {
             let (body, collider) = {
@@ -408,6 +434,16 @@ impl RapierWorld {
                 if moved.grounded && ph.velocity.y < 0.0 {
                     ph.velocity.y = 0.0;
                 }
+                // a ceiling ends the jump: no faster upwards than it really went
+                if ph.velocity.y > 0.0 {
+                    ph.velocity.y = ph.velocity.y.min((moved.translation.y / dt).max(0.0));
+                }
+                // standing still when nothing pushes it, as in the simple physics
+                if moved.grounded {
+                    let k = (1.0 - ph.friction * 6.0 * dt).clamp(0.0, 1.0);
+                    ph.velocity.x *= k;
+                    ph.velocity.z *= k;
+                }
             }
             for (other, n) in hit {
                 if !contacts.iter().any(|c| c.a == id && c.b == other) {
@@ -417,23 +453,35 @@ impl RapierWorld {
         }
 
         self.w.step();
-        self.bvh_ready = true;
+        // everything the step moved is in its place in the search tree
+        self.stale.clear();
 
         // write the simulation back into the scene
-        let updates: Vec<(u64, Vec3, Quat, Vec3, Vec3, bool, bool)> = self
+        let mut updates: Vec<(u64, Vec3, Quat, Vec3, Vec3, bool, bool)> = self
             .links
             .iter()
             .filter(|(_, l)| l.dynamic || l.character)
             .filter_map(|(id, l)| {
                 let b = self.w.bodies.get(l.body)?;
-                let rot = gq(*b.rotation());
-                let pos = gv(b.translation()) - l.offset;
-                Some((*id, pos, rot, gv(b.linvel()), gv(b.angvel()), l.character, b.is_rotation_locked().iter().all(|x| *x)))
+                Some((*id, gv(b.translation()), gq(*b.rotation()), gv(b.linvel()), gv(b.angvel()), l.character, b.is_rotation_locked().iter().all(|x| *x)))
             })
             .collect();
-        for (id, pos, rot, v, w, character, locked) in updates {
+        // parents before children: a child's place is written relative to where its parent went
+        let depth = |id: u64| {
+            let (mut n, mut up) = (0, scene.get(id).and_then(|e| e.parent));
+            while let Some(p) = up.filter(|_| n < 64) {
+                n += 1;
+                up = scene.get(p).and_then(|e| e.parent);
+            }
+            n
+        };
+        updates.sort_by_cached_key(|u| (depth(u.0), u.0));
+        for (id, middle, rot, v, w, character, locked) in updates {
             // a body that cannot turn keeps the rotation scripts give it
-            let rot_now = if locked || character { self.links[&id].rot } else { rot };
+            let l = &self.links[&id];
+            let rot_now = if locked || character { l.rot } else { rot };
+            // the body sits at the middle of the collider, which turned with it
+            let pos = middle - rot_now * (l.rot.inverse() * l.offset);
             scene.set_world_pose(id, pos, rot_now);
             if let Some(l) = self.links.get_mut(&id) {
                 l.pos = pos;
@@ -823,5 +871,83 @@ mod tests {
         w.step(&mut s, 1.0 / 60.0);
         assert!(s.get(ball).unwrap().physics.as_ref().unwrap().velocity.x > 5.0);
     }
-}
 
+    #[test]
+    fn asking_with_a_ray_never_freezes_new_or_sleeping_bodies() {
+        let mut s = rapier_scene();
+        let mut w = RapierWorld::default();
+        w.step(&mut s, 1.0 / 60.0);
+        // a box appears and a script casts a ray before the next step
+        let id = body(&mut s, Shape::Cube, Vec3::new(3.0, 5.0, 0.0), BodyKind::Dynamic);
+        let hit = w.raycast(&s, Vec3::new(3.0, 9.0, 0.0), Vec3::NEG_Y, 50.0, None, u32::MAX);
+        assert_eq!(hit.map(|h| h.0), Some(id), "the new box is already seen by rays");
+        for _ in 0..60 * 4 {
+            w.step(&mut s, 1.0 / 60.0);
+        }
+        let y = s.get(id).unwrap().position.y;
+        assert!((y - 0.5).abs() < 0.1, "the box fell to the ground: {y}");
+        // asleep by now: a kick from a script wakes it, with other things moving and rays cast
+        s.get_mut(id).unwrap().physics.as_mut().unwrap().velocity = Vec3::new(0.0, 6.0, 0.0);
+        body(&mut s, Shape::Cube, Vec3::new(-6.0, 5.0, 0.0), BodyKind::Dynamic);
+        w.raycast(&s, Vec3::new(9.0, 9.0, 0.0), Vec3::NEG_Y, 50.0, None, u32::MAX);
+        for _ in 0..15 {
+            w.step(&mut s, 1.0 / 60.0);
+        }
+        let y = s.get(id).unwrap().position.y;
+        assert!(y > 1.0, "the box jumped: {y}");
+        // a body moved by a script is where rays say it is, in the same frame
+        s.get_mut(id).unwrap().position = Vec3::new(8.0, 3.0, 8.0);
+        let hit = w.raycast(&s, Vec3::new(8.0, 9.0, 8.0), Vec3::NEG_Y, 50.0, None, u32::MAX);
+        assert_eq!(hit.map(|h| h.0), Some(id));
+        // and a removed one is gone from them
+        s.remove(id);
+        let hit = w.raycast(&s, Vec3::new(8.0, 9.0, 8.0), Vec3::NEG_Y, 50.0, None, u32::MAX);
+        assert_ne!(hit.map(|h| h.0), Some(id));
+    }
+
+    #[test]
+    fn a_character_hits_its_head_and_comes_back_down() {
+        let mut s = rapier_scene();
+        let hero = body(&mut s, Shape::Capsule, Vec3::new(0.0, 1.0, 0.0), BodyKind::Dynamic);
+        s.get_mut(hero).unwrap().physics.as_mut().unwrap().character = true;
+        let roof = body(&mut s, Shape::Cube, Vec3::new(0.0, 3.0, 0.0), BodyKind::Static);
+        s.get_mut(roof).unwrap().scale = Vec3::new(6.0, 0.5, 6.0);
+        let mut w = RapierWorld::default();
+        for _ in 0..20 {
+            w.step(&mut s, 1.0 / 60.0);
+        }
+        s.get_mut(hero).unwrap().physics.as_mut().unwrap().velocity.y = 12.0;
+        let mut air = 0;
+        for _ in 0..90 {
+            w.step(&mut s, 1.0 / 60.0);
+            if !s.get(hero).unwrap().physics.as_ref().unwrap().grounded {
+                air += 1;
+            }
+        }
+        assert!(air < 45, "stuck to the ceiling: {air} frames in the air");
+    }
+
+    #[test]
+    fn off_centre_bodies_turn_about_their_own_middle() {
+        // a model whose centre is away from its origin
+        let mut s = rapier_scene();
+        s.gravity = 0.0;
+        let id = body(&mut s, Shape::Cube, Vec3::new(0.0, 5.0, 0.0), BodyKind::Dynamic);
+        {
+            let e = s.get_mut(id).unwrap();
+            let m = e.mesh.as_mut().unwrap();
+            m.model = Some("models/any.obj".into());
+            m.model_bounds = Some(([2.0, 0.0, 0.0], [0.5, 0.5, 0.5]));
+            let p = e.physics.as_mut().unwrap();
+            p.can_rotate = true;
+            p.angular = Vec3::new(0.0, 6.0, 0.0);
+        }
+        let middle = |s: &Scene| s.world_matrix(id).transform_point3(Vec3::new(2.0, 0.0, 0.0));
+        let start = middle(&s);
+        let mut w = RapierWorld::default();
+        for _ in 0..60 {
+            w.step(&mut s, 1.0 / 60.0);
+        }
+        assert!(middle(&s).distance(start) < 0.05, "the middle went from {start} to {}", middle(&s));
+    }
+}

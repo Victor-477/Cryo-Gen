@@ -771,6 +771,38 @@ pub fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()>
     done
 }
 
+/// Things that went wrong while reading files, for the console (see `take_problems`).
+static PROBLEMS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
+
+/// What `read_config` had to say since the last call.
+pub fn take_problems() -> Vec<String> {
+    PROBLEMS.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default()
+}
+
+/// Reads a JSON file of the project or the user (settings, saves, HUD, menus...), or the
+/// defaults when there is none. A file that cannot be understood is not lost when the defaults
+/// are saved over it: a copy stays beside it, called `.broken`.
+pub fn read_config<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
+    let Ok(bytes) = std::fs::read(path) else { return T::default() };
+    let error = match serde_json::from_slice(&bytes) {
+        Ok(v) => return v,
+        Err(e) => e,
+    };
+    if bytes.iter().any(|b| !b.is_ascii_whitespace()) {
+        let mut copy = path.as_os_str().to_owned();
+        copy.push(".broken");
+        std::fs::write(&copy, &bytes).ok();
+        let (file, copy) = (path.display(), Path::new(&copy).display());
+        if let Ok(mut p) = PROBLEMS.lock() {
+            p.push(tr!(
+                "{file} could not be understood ({error}); starting from the defaults, a copy is in {copy}",
+                "não foi possível entender {file} ({error}); começando com os valores padrão, há uma cópia em {copy}"
+            ));
+        }
+    }
+    T::default()
+}
+
 /// The name a game keeps its saves, controls and options under: the project's folder in the
 /// editor, and the title of the game when exported (every exported game sits in a folder
 /// called `game`, so the folder's name would mix them all up).

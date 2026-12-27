@@ -11,14 +11,14 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LogLevel {
     Info,
     Warn,
     Error,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct LogLine {
     pub level: LogLevel,
     pub text: String,
@@ -84,7 +84,14 @@ fn to_v(v: Vec3) -> Value {
 
 fn from_v(v: &Value, what: &str) -> Result<Vec3, String> {
     match v {
-        Value::Vec3(a) => Ok(Vec3::new(a[0] as f32, a[1] as f32, a[2] as f32)),
+        Value::Vec3(a) => {
+            let v = Vec3::new(a[0] as f32, a[1] as f32, a[2] as f32);
+            // an object placed there would vanish, and take what touches it along
+            if !v.is_finite() {
+                return Err(format!("`{what}` got ({}, {}, {}), which is not a place (a division by zero?)", a[0], a[1], a[2]));
+            }
+            Ok(v)
+        }
         other => Err(format!("`{what}` expects `vec3`, but got `{}`", other.type_name())),
     }
 }
@@ -120,6 +127,9 @@ struct Queues {
     /// The game's own options (menus.json), as scripts read them with `option(id)`.
     options: std::collections::BTreeMap<String, Value>,
     messages: Vec<(u64, String, Vec<Value>)>,
+    /// Prefabs already read by `scene.spawn_prefab`, with their colliders: a shooter spawns the
+    /// same bullet again and again.
+    prefabs: HashMap<String, Rc<Vec<crate::scene::Entity>>>,
     /// `emit(...)`: events for every script in the scene.
     broadcast: Vec<(String, Vec<Value>)>,
     timers: Vec<Timer>,
@@ -258,11 +268,7 @@ pub struct Saves {
 
 impl Saves {
     pub fn open(path: Option<std::path::PathBuf>) -> Saves {
-        let data = path
-            .as_ref()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
+        let data = path.as_ref().map(|p| crate::project::read_config(p)).unwrap_or_default();
         Saves { path, data }
     }
     fn write(&self) -> Result<(), String> {
@@ -275,8 +281,17 @@ impl Saves {
 }
 
 fn to_json(v: &Value) -> Result<serde_json::Value, String> {
+    to_json_at(v, 0)
+}
+
+fn to_json_at(v: &Value, depth: usize) -> Result<serde_json::Value, String> {
+    if depth > 64 {
+        return Err("lists and maps nested too deep to be saved (does one contain itself?)".into());
+    }
+    let to_json = |v: &Value| to_json_at(v, depth + 1);
     Ok(match v {
         Value::Nil => serde_json::Value::Null,
+        Value::Num(n) if !n.is_finite() => return Err(format!("the number `{n}` cannot be saved")),
         Value::Num(n) => serde_json::json!(n),
         Value::Bool(b) => serde_json::json!(b),
         Value::Text(s) => serde_json::json!(&**s),
@@ -656,13 +671,16 @@ impl Host for EngineHost<'_> {
                         self.entity(id)?.rotation += d;
                     }
                     ("look_at", [v]) => {
+                        // the point is a place in the world, also for an entity inside another
                         let t = from_v(v, name)?;
-                        self.entity(id)?.look_at(t);
+                        self.entity(id)?;
+                        self.scene.look_at(id, t);
                     }
                     ("distance_to", [Value::Entity(o)]) => {
-                        let a = self.entity(id)?.position;
-                        let b = self.entity(*o)?.position;
-                        return Ok(Value::Num(a.distance(b) as f64));
+                        self.entity(id)?;
+                        self.entity(*o)?;
+                        let at = |id: u64| self.scene.world_matrix(id).w_axis.truncate();
+                        return Ok(Value::Num(at(id).distance(at(*o)) as f64));
                     }
                     ("add_impulse", [v]) => {
                         let imp = from_v(v, name)?;
@@ -1127,9 +1145,18 @@ impl Host for EngineHost<'_> {
                         return Err("reached the limit of 5000 entities in the scene".into());
                     }
                     // nested prefabs and variants come up to date with their own files
-                    let ents = crate::prefab::load(&self.project_dir, file)?;
-                    let ids = self.scene.instantiate_entities(ents, None, pos, None);
-                    physics::fill_missing_colliders(self.scene, self.project_dir);
+                    let ents = match self.queues.prefabs.get(&**file) {
+                        Some(e) => e.clone(),
+                        None => {
+                            let mut alone = Scene::empty();
+                            alone.entities = crate::prefab::load(self.project_dir, file)?;
+                            physics::fill_missing_colliders(&mut alone, self.project_dir);
+                            let ents = Rc::new(alone.entities);
+                            self.queues.prefabs.insert(file.to_string(), ents.clone());
+                            ents
+                        }
+                    };
+                    let ids = self.scene.instantiate_entities(ents.to_vec(), None, pos, None);
                     self.queues.spawned.extend(ids.iter().copied());
                     Ok(Value::Entity(ids[0]))
                 }
@@ -1641,6 +1668,7 @@ impl Runtime {
     /// Creates the script instances of these entities (scripts are read once and kept).
     fn create_instances(&mut self, scene: &mut Scene, ids: &[u64], logs: &mut Vec<LogLine>) {
         let rt = self;
+        let time = rt.time;
         let input = InputState::default();
         let project_dir = rt.project_dir.clone();
         let with_scripts: Vec<(u64, crate::scene::ScriptRef)> = ids
@@ -1680,7 +1708,7 @@ impl Runtime {
                     rapier: &mut rt.rapier,
                     me: id,
                     input: &input,
-                    time: 0.0,
+                    time,
                     dt: 0.0,
                     logs,
                     queues: &mut rt.queues,
@@ -1809,11 +1837,10 @@ impl Runtime {
             let spawned = std::mem::take(&mut self.queues.spawned);
             if !spawned.is_empty() {
                 self.create_instances(scene, &spawned, logs);
-                for id in spawned {
-                    if self.instances.contains_key(&id) {
-                        self.queues.messages.push((id, "start".into(), vec![]));
-                    }
-                }
+                // `start` comes before anything already sent to them by who placed them
+                let mut first: Vec<_> = spawned.into_iter().filter(|id| self.instances.contains_key(id)).map(|id| (id, "start".to_string(), vec![])).collect();
+                first.append(&mut self.queues.messages);
+                self.queues.messages = first;
             }
             if !self.queues.broadcast.is_empty() {
                 let mut ids: Vec<u64> = self.instances.keys().copied().collect();
@@ -1824,7 +1851,7 @@ impl Runtime {
                     }
                 }
             }
-            if self.queues.messages.is_empty() {
+            if self.queues.messages.is_empty() && self.queues.spawned.is_empty() {
                 break;
             }
             let msgs = std::mem::take(&mut self.queues.messages);
@@ -1832,8 +1859,14 @@ impl Runtime {
                 self.dispatch(scene, input, dt, logs, id, &event, &args);
             }
         }
-        self.queues.messages.clear();
-        self.queues.broadcast.clear();
+        // two scripts that answer each other without end go on in the next frame; answers that
+        // multiply are stopped before they take all the memory
+        let waiting = self.queues.messages.len() + self.queues.broadcast.len();
+        if waiting > 20_000 {
+            log(logs, LogLevel::Error, format!("{waiting} messages waiting (events that send events without end?): dropped"));
+            self.queues.messages.clear();
+            self.queues.broadcast.clear();
+        }
         if std::mem::take(&mut self.queues.qte_cancel) {
             self.qte = None;
         }
@@ -2018,8 +2051,10 @@ impl Runtime {
         let mut finished: Vec<String> = vec![];
         let mut actions: Vec<Action> = vec![];
         let mut playing = std::mem::take(&mut self.playing);
+        // (out of the scene while they move its entities, instead of a copy every frame)
+        let clips = std::mem::take(&mut scene.animations);
         playing.retain_mut(|p| {
-            let Some(clip) = scene.animations.get(p.clip).cloned() else { return false };
+            let Some(clip) = clips.get(p.clip) else { return false };
             let duration = clip.duration.max(0.01);
             let from = p.t;
             let fresh = std::mem::replace(&mut p.fresh, false);
@@ -2045,6 +2080,7 @@ impl Runtime {
             clip.apply(scene, to);
             keep
         });
+        scene.animations = clips;
         // clips started by the actions below must not be lost
         playing.append(&mut self.playing);
         self.playing = playing;
@@ -2184,6 +2220,11 @@ impl Runtime {
         // receiving the event (straight up when it is standing on `other`).
         // `on touch_start(other)` fires once when two entities begin to touch, and
         // `on touch_end(other)` once when they separate.
+        if dt <= 0.0 {
+            // stopped (`time.scale = 0`): nothing moves, so what touches goes on touching
+            self.prof.end_frame(frame_start.elapsed().as_secs_f32() * 1000.0);
+            return;
+        }
         let mut touching = HashSet::new();
         let t = std::time::Instant::now();
         let contacts = if scene.physics_engine == crate::scene::PhysicsEngine::Rapier {
@@ -2242,14 +2283,14 @@ pub fn apply_root_motion(scene: &mut Scene, moved: &[(u64, Vec3)], dt: f32) {
             }
             cur = scene.get(c).and_then(|e| e.parent);
         }
-        let parent = scene.parent_matrix(target);
+        let parent_inv = scene.parent_inverse(target);
         let Some(e) = scene.get_mut(target) else { continue };
         match &mut e.physics {
             Some(p) if p.kind == crate::scene::BodyKind::Dynamic && dt > 0.0 => {
                 p.velocity.x = world.x / dt;
                 p.velocity.z = world.z / dt;
             }
-            _ => e.position += parent.inverse().transform_vector3(world),
+            _ => e.position += parent_inv.map(|inv| inv.transform_vector3(world)).unwrap_or(Vec3::ZERO),
         }
     }
 }
@@ -3419,5 +3460,159 @@ mod tests {
             "impulse should launch probe upward"
         );
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A project with one script on the default scene's cube.
+    fn one_script(tag: &str, src: &str) -> (std::path::PathBuf, Scene, u64) {
+        let dir = std::env::temp_dir().join(format!("cryo_{tag}_{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(dir.join("scripts")).unwrap();
+        std::fs::create_dir_all(dir.join("prefabs")).unwrap();
+        std::fs::write(dir.join("scripts/T.cryo"), src).unwrap();
+        let mut scene = Scene::default_scene();
+        let cube = scene.find_by_name("Cube").unwrap();
+        scene.get_mut(cube).unwrap().script = Some(ScriptRef { path: "scripts/T.cryo".into(), ..Default::default() });
+        (dir, scene, cube)
+    }
+
+    fn errors(logs: &[LogLine]) -> Vec<String> {
+        logs.iter().filter(|l| l.level == LogLevel::Error).map(|l| l.text.clone()).collect()
+    }
+
+    #[test]
+    fn prefabs_start_before_they_hear_anything_and_know_the_time() {
+        let (dir, mut scene, _) = one_script(
+            "spawn_order",
+            "script T {\n var t = 0\n on update(dt) {\n t += dt\n if t > 0.5 and t < 0.55 {\n\
+             let b = scene.spawn_prefab(\"prefabs/B.cryoprefab\", vec3(0, 5, 0))\n b.send(\"aim\", 7)\n } } }",
+        );
+        std::fs::write(
+            dir.join("scripts/B.cryo"),
+            "script B {\n var born = -1\n var log = \"\"\n var made = time.total\n\
+             on start() { born = time.total \n log += \"start \" }\n\
+             on aim(n) { log += \"aim\" + n \n hud(log + \" \" + (made > 0.4)) } }",
+        )
+        .unwrap();
+        let mut p = Scene::empty();
+        let b = p.add_empty("B");
+        p.get_mut(b).unwrap().script = Some(ScriptRef { path: "scripts/B.cryo".into(), ..Default::default() });
+        std::fs::write(dir.join("prefabs/B.cryoprefab"), p.prefab_json(b).unwrap()).unwrap();
+        let mut logs = vec![];
+        let mut rt = Runtime::start(&mut scene, &dir, &mut logs);
+        for _ in 0..14 {
+            rt.update(&mut scene, &InputState::default(), 0.05, &mut logs);
+        }
+        assert_eq!(errors(&logs), Vec::<String>::new());
+        assert_eq!(rt.hud, "start aim7 true");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn long_conversations_go_on_in_the_next_frame_and_endless_ones_are_cut() {
+        let (dir, mut scene, _) = one_script(
+            "talk",
+            "script T {\n on start() { self.send(\"count\", 20) }\n\
+             on count(n) { if n > 0 { self.send(\"count\", n - 1) } else { hud(\"done\") } }\n\
+             on boom() { self.send(\"boom\") \n self.send(\"boom\") \n self.send(\"boom\") \n self.send(\"boom\") } }",
+        );
+        let mut logs = vec![];
+        let mut rt = Runtime::start(&mut scene, &dir, &mut logs);
+        for _ in 0..4 {
+            rt.update(&mut scene, &InputState::default(), 0.05, &mut logs);
+        }
+        assert_eq!(rt.hud, "done", "no message is lost");
+        rt.emit("boom", vec![]);
+        for _ in 0..4 {
+            rt.update(&mut scene, &InputState::default(), 0.05, &mut logs);
+        }
+        assert!(errors(&logs).iter().any(|e| e.contains("without end")), "{logs:?}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn distances_and_look_at_work_for_entities_inside_others() {
+        let (dir, mut scene, cube) = one_script(
+            "nested_look",
+            "script T {\n on start() {\n let g = scene.find(\"Goal\")\n self.look_at(vec3(10, 1, -10))\n hud(self.distance_to(g)) } }",
+        );
+        let holder = scene.add_empty("Holder");
+        {
+            let h = scene.get_mut(holder).unwrap();
+            h.position = Vec3::new(10.0, 1.0, 0.0);
+            h.rotation = Vec3::new(0.0, 90.0, 0.0);
+            let c = scene.get_mut(cube).unwrap();
+            c.parent = Some(holder);
+            c.position = Vec3::ZERO;
+            let goal = scene.add_empty("Goal");
+            scene.get_mut(goal).unwrap().position = Vec3::new(10.0, 1.0, -6.0);
+        }
+        let mut logs = vec![];
+        let rt = Runtime::start(&mut scene, &dir, &mut logs);
+        assert_eq!(errors(&logs), Vec::<String>::new());
+        assert_eq!(rt.hud, "6");
+        let f = scene.world_matrix(cube).transform_vector3(Vec3::NEG_Z);
+        assert!((f - Vec3::NEG_Z).length() < 1e-3, "looks along the world's -Z: {f}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn bad_numbers_and_endless_lists_are_errors_not_disasters() {
+        for (line, says) in [
+            ("let z = 0\n self.position = vec3(sqrt(-1), 0, 0)", ""),
+            ("var l = [1]\n l.push(l)\n save.set(\"l\", l)", "too deep"),
+        ] {
+            let (dir, mut scene, cube) = one_script("bad_numbers", &format!("script T {{\n on start() {{\n {line}\n }} }}"));
+            let mut logs = vec![];
+            let mut rt = Runtime::start(&mut scene, &dir, &mut logs);
+            rt.update(&mut scene, &InputState::default(), 0.05, &mut logs);
+            assert!(scene.get(cube).unwrap().position.is_finite());
+            assert!(errors(&logs).iter().any(|e| e.contains(says)), "{line}: {logs:?}");
+            std::fs::remove_dir_all(dir).ok();
+        }
+    }
+
+    #[test]
+    fn a_damaged_save_file_is_kept_aside() {
+        let dir = std::env::temp_dir().join(format!("cryo_badsave_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("save.json");
+        std::fs::write(&file, "{ \"gold\": 12, ").unwrap();
+        let s = Saves::open(Some(file.clone()));
+        assert!(s.data.is_empty());
+        s.write().unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("save.json.broken")).unwrap(), "{ \"gold\": 12, ");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_stopped_game_touches_nothing_new() {
+        for engine in [crate::scene::PhysicsEngine::Classic, crate::scene::PhysicsEngine::Rapier] {
+            let (dir, mut scene, cube) = one_script(
+                "frozen",
+                "script T {\n var n = 0\n var ends = 0\n on collide(o, k) { n += 1 }\n on touch_end(o) { ends += 1 }\n\
+                 on key_down(k) { if k == \"space\" { time.scale = 0 } }\n on update(dt) { hud(n + \" \" + ends) } }",
+            );
+            scene.physics_engine = engine;
+            {
+                let e = scene.get_mut(cube).unwrap();
+                e.position = Vec3::new(0.0, 0.5, 0.0);
+                e.physics = Some(Physics::new(BodyKind::Dynamic, ColliderShape::Box));
+            }
+            let mut logs = vec![];
+            let mut rt = Runtime::start(&mut scene, &dir, &mut logs);
+            for _ in 0..30 {
+                rt.update(&mut scene, &InputState::default(), 1.0 / 60.0, &mut logs);
+            }
+            rt.update(&mut scene, &keys(&["space"], &[]), 1.0 / 60.0, &mut logs);
+            rt.update(&mut scene, &InputState::default(), 1.0 / 60.0, &mut logs);
+            let frozen = rt.hud.clone();
+            assert!(!frozen.starts_with("0 "), "it stands on the ground: {frozen}");
+            for _ in 0..30 {
+                rt.update(&mut scene, &InputState::default(), 1.0 / 60.0, &mut logs);
+            }
+            assert_eq!(rt.hud, frozen, "{engine:?}");
+            assert_eq!(errors(&logs), Vec::<String>::new());
+            std::fs::remove_dir_all(dir).ok();
+        }
     }
 }

@@ -46,9 +46,7 @@ fn gather(scene: &Scene) -> Vec<Body> {
                 return None;
             }
             let world = scene.world_matrix(e.id);
-            if world.determinant().abs() < 1e-9 {
-                return None;
-            }
+            let world_inv = crate::scene::inverse_of(world)?;
             let (scale, rot, _) = world.to_scale_rotation_translation();
             let (center, base) = match &e.mesh {
                 Some(m) => m.local_bounds(),
@@ -58,14 +56,13 @@ fn gather(scene: &Scene) -> Vec<Body> {
             let col = match (p.collider, &p.mesh) {
                 (ColliderShape::Sphere, _) => Col::Sphere { r: half.max_element() },
                 (ColliderShape::Mesh, _) if p.kind == BodyKind::Static && p.terrain.is_some() => {
-                    Col::Height { field: p.terrain.clone().unwrap(), world, inv: world.inverse() }
+                    Col::Height { field: p.terrain.clone().unwrap(), world, inv: world_inv }
                 }
                 (ColliderShape::Mesh, Some(tris)) if p.kind == BodyKind::Static => Col::Mesh {
                     tris: tris.iter().map(|t| t.map(|v| world.transform_point3(v))).collect(),
                 },
                 _ => Col::Box { half },
             };
-            let parent = scene.parent_matrix(e.id);
             Some(Body {
                 idx,
                 id: e.id,
@@ -76,7 +73,7 @@ fn gather(scene: &Scene) -> Vec<Body> {
                 dynamic: p.kind == BodyKind::Dynamic,
                 trigger: p.is_trigger,
                 spin: p.can_rotate && p.kind == BodyKind::Dynamic && !p.is_trigger,
-                parent_inv: if e.parent.is_some() { parent.inverse() } else { Mat4::IDENTITY },
+                parent_inv: scene.parent_inverse(e.id)?,
             })
         })
         .collect()
@@ -774,8 +771,10 @@ pub fn step(scene: &mut Scene, dt: f32) -> Vec<Contact> {
             .filter(|(_, e)| e.parent.is_some())
             .filter_map(|(i, e)| {
                 let p = e.physics.as_ref()?;
-                (p.kind == BodyKind::Dynamic)
-                    .then(|| (i, scene.parent_matrix(e.id).inverse().transform_vector3(p.velocity * h)))
+                if p.kind != BodyKind::Dynamic {
+                    return None;
+                }
+                Some((i, scene.parent_inverse(e.id)?.transform_vector3(p.velocity * h)))
             })
             .collect();
         for (i, d) in moved {

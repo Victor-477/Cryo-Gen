@@ -4,7 +4,7 @@ use crate::anim::{read_property, Action, Clip, CopiedKey, Ease, Marker, Property
 use crate::app::{State, ACCENT};
 use crate::assets::SOUND_EXTS;
 use crate::project;
-use eframe::egui::{self, Align2, Color32, DragValue, FontId, Pos2, Rect, RichText, Sense, Stroke};
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke};
 
 #[derive(Default)]
 pub struct TimelineState {
@@ -188,7 +188,7 @@ impl State {
                     ui.add(egui::TextEdit::singleline(&mut clip.name).desired_width(120.0))
                         .on_hover_text(tr!("Name used by scripts: anim.play(\"Name\")", "Nome usado pelos scripts: anim.play(\"Nome\")"));
                     ui.label(tr!("Length", "Duração"));
-                    ui.add(DragValue::new(&mut clip.duration).speed(0.05).range(0.1..=600.0).suffix(" s"));
+                    ui.add(crate::panels::num(&mut clip.duration).speed(0.05).range(0.1..=600.0).suffix(" s"));
                     ui.checkbox(&mut clip.looping, tr!("Loop", "Repetir"));
                     ui.checkbox(&mut clip.autoplay, tr!("Autoplay", "Tocar ao iniciar"))
                         .on_hover_text(tr!("Starts by itself when the game starts", "Começa sozinha quando o jogo inicia"));
@@ -587,14 +587,14 @@ impl State {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new(property_name(property)).strong());
                             ui.label(tr!("Time", "Tempo"));
-                            ui.add(DragValue::new(&mut key.t).speed(0.01).range(0.0..=duration).suffix(" s"));
+                            ui.add(crate::panels::num(&mut key.t).speed(0.01).range(0.0..=duration).suffix(" s"));
                             ui.label(tr!("Value", "Valor"));
                             if property == Property::Color {
                                 ui.color_edit_button_rgb(&mut key.value);
                             } else {
                                 let n = if property == Property::Fov { 1 } else { 3 };
                                 for i in 0..n {
-                                    ui.add(DragValue::new(&mut key.value[i]).speed(0.05).max_decimals(3));
+                                    ui.add(crate::panels::num(&mut key.value[i]).speed(0.05).max_decimals(3));
                                 }
                             }
                             ui.label(tr!("Then", "Depois"));
@@ -606,7 +606,7 @@ impl State {
                             if key.ease == Ease::Curve {
                                 for (i, h) in key.handles.iter_mut().enumerate() {
                                     let range = if i % 2 == 0 { 0.0..=1.0 } else { -1.0..=2.0 };
-                                    ui.add(DragValue::new(h).speed(0.01).range(range).max_decimals(2));
+                                    ui.add(crate::panels::num(h).speed(0.01).range(range).max_decimals(2));
                                 }
                                 if !self.timeline.curves && ui.small_button(tr!("Edit in Curves", "Editar em Curvas")).clicked() {
                                     self.timeline.curves = true;
@@ -635,7 +635,7 @@ impl State {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new(action_name(&marker.action)).strong().color(action_color(&marker.action)));
                         ui.label(tr!("Time", "Tempo"));
-                        ui.add(DragValue::new(&mut marker.t).speed(0.01).range(0.0..=duration).suffix(" s"));
+                        ui.add(crate::panels::num(&mut marker.t).speed(0.01).range(0.0..=duration).suffix(" s"));
                         match &mut marker.action {
                             Action::Send { entity, event, arg } => {
                                 ui.label(tr!("Send to", "Enviar para"));
@@ -654,7 +654,7 @@ impl State {
                                     }
                                 });
                                 ui.label(tr!("Volume", "Volume"));
-                                ui.add(DragValue::new(volume).speed(0.02).range(0.0..=2.0));
+                                ui.add(crate::panels::num(volume).speed(0.02).range(0.0..=2.0));
                             }
                             Action::Camera { entity } => {
                                 ui.label(tr!("Switch to", "Trocar para"));
@@ -699,16 +699,16 @@ impl State {
                                 match kind {
                                     QteKind::Mash => {
                                         ui.label(tr!("Presses", "Apertos"));
-                                        ui.add(DragValue::new(count).range(1..=200));
+                                        ui.add(crate::panels::num(count).range(1..=200));
                                     }
                                     QteKind::Hold => {
                                         ui.label(tr!("Hold for", "Segurar por"));
-                                        ui.add(DragValue::new(hold).speed(0.05).range(0.1..=30.0).suffix(" s"));
+                                        ui.add(crate::panels::num(hold).speed(0.05).range(0.1..=30.0).suffix(" s"));
                                     }
                                     _ => {}
                                 }
                                 ui.label(tr!("Time limit", "Tempo limite"));
-                                ui.add(DragValue::new(seconds).speed(0.05).range(0.2..=60.0).suffix(" s"));
+                                ui.add(crate::panels::num(seconds).speed(0.05).range(0.2..=60.0).suffix(" s"));
                             }
                             Action::Play { clip: target } => {
                                 let shown = if target.is_empty() { tr!("(choose)", "(escolha)") } else { target.clone() };
@@ -720,7 +720,7 @@ impl State {
                             }
                             Action::TimeScale { scale } => {
                                 ui.label(tr!("Speed", "Velocidade"));
-                                ui.add(DragValue::new(scale).speed(0.02).range(0.0..=4.0).suffix("x"))
+                                ui.add(crate::panels::num(scale).speed(0.02).range(0.0..=4.0).suffix("x"))
                                     .on_hover_text(tr!("1 is normal, 0.3 is slow motion. Add another event to bring it back to 1.", "1 é normal, 0.3 é câmera lenta. Adicione outro evento para voltar a 1."));
                             }
                             Action::Video { file } => {
@@ -745,7 +745,7 @@ impl State {
                             Action::Subtitle { text, seconds } => {
                                 ui.label(tr!("Text", "Texto"));
                                 ui.add(egui::TextEdit::singleline(text).desired_width(280.0));
-                                ui.add(DragValue::new(seconds).speed(0.05).range(0.2..=30.0).suffix(" s"));
+                                ui.add(crate::panels::num(seconds).speed(0.05).range(0.2..=30.0).suffix(" s"));
                             }
                             Action::Fade { to, seconds } => {
                                 let mut black = *to > 0.5;
@@ -756,7 +756,7 @@ impl State {
                                         ui.selectable_value(&mut black, false, tr!("from black", "de volta do preto"));
                                     });
                                 *to = if black { 1.0 } else { 0.0 };
-                                ui.add(DragValue::new(seconds).speed(0.05).range(0.0..=10.0).suffix(" s"));
+                                ui.add(crate::panels::num(seconds).speed(0.05).range(0.0..=10.0).suffix(" s"));
                             }
                         }
                         if ui.button(tr!("🗑 Delete event", "🗑 Excluir evento")).clicked() {

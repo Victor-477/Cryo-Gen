@@ -5,7 +5,7 @@ use crate::highlight::highlight;
 use crate::project::{self, SCENE_EXT, SCRIPT_EXT};
 use crate::runtime::{value_to_prop, LogLevel};
 use crate::scene::*;
-use eframe::egui::{self, Color32, DragValue, RichText, ScrollArea, Sense};
+use eframe::egui::{self, Color32, RichText, ScrollArea, Sense};
 use glam::Vec3;
 use std::rc::Rc;
 use std::time::Instant;
@@ -24,6 +24,19 @@ fn entity_icon(e: &Entity) -> &'static str {
     }
 }
 
+/// A field for a number. What is typed must be a real number: egui alone takes `nan`, and
+/// `1e999` as infinity, and an object placed there is lost.
+pub fn num<N: egui::emath::Numeric>(value: &mut N) -> egui::DragValue<'_> {
+    egui::DragValue::new(value).custom_parser(typed_number)
+}
+
+fn typed_number(text: &str) -> Option<f64> {
+    let text: String = text.chars().filter(|c| !c.is_whitespace()).map(|c| if c == '−' { '-' } else { c }).collect();
+    // a comma is the decimal point in Portuguese (`1,5`)
+    let text = if text.contains('.') { text } else { text.replacen(',', ".", 1) };
+    text.parse::<f64>().ok().filter(|n| n.is_finite()).map(|n| n.clamp(-1e9, 1e9))
+}
+
 fn vec3_row(ui: &mut egui::Ui, label: impl AsRef<str>, v: &mut Vec3, speed: f32) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
@@ -37,7 +50,7 @@ fn vec3_row(ui: &mut egui::Ui, label: impl AsRef<str>, v: &mut Vec3, speed: f32)
         for (i, name) in ["X", "Y", "Z"].iter().enumerate() {
             ui.label(RichText::new(*name).color(colors[i]).strong());
             let mut f = v[i];
-            if ui.add_sized([w, 18.0], DragValue::new(&mut f).speed(speed).max_decimals(3)).changed() {
+            if ui.add_sized([w, 18.0], num(&mut f).speed(speed).max_decimals(3)).changed() {
                 v[i] = f;
                 changed = true;
             }
@@ -285,10 +298,17 @@ impl State {
         }
         let world = self.scene.world_matrix(child);
         let parent_world = parent.map(|p| self.scene.world_matrix(p)).unwrap_or(glam::Mat4::IDENTITY);
-        if parent_world.determinant().abs() < 1e-9 {
+        let Some(inv) = inverse_of(parent_world) else { return };
+        if inverse_of(world).is_none() {
+            // squashed flat: it has no turn to keep, only a place
+            let at = inv.transform_point3(world.w_axis.truncate());
+            if let Some(e) = self.scene.get_mut(child) {
+                e.parent = parent;
+                e.position = at;
+            }
             return;
         }
-        let local = parent_world.inverse() * world;
+        let local = inv * world;
         let (scale, rot, pos) = local.to_scale_rotation_translation();
         let (y, x, z) = rot.to_euler(glam::EulerRot::YXZ);
         if let Some(e) = self.scene.get_mut(child) {
@@ -519,8 +539,8 @@ impl State {
             if let Some(c) = &mut e.camera {
                 let remove = component(ui, "camera", tr!("🎥 Camera", "🎥 Câmera"), |ui| {
                     row(ui, tr!("Field of view", "Campo de visão"), |ui| ui.add(egui::Slider::new(&mut c.fov, 20.0..=120.0).suffix("°")));
-                    row(ui, tr!("Near plane", "Plano próximo"), |ui| ui.add(DragValue::new(&mut c.near).speed(0.01).range(0.01..=10.0)));
-                    row(ui, tr!("Far plane", "Plano distante"), |ui| ui.add(DragValue::new(&mut c.far).speed(1.0).range(10.0..=5000.0)));
+                    row(ui, tr!("Near plane", "Plano próximo"), |ui| ui.add(num(&mut c.near).speed(0.01).range(0.01..=10.0)));
+                    row(ui, tr!("Far plane", "Plano distante"), |ui| ui.add(num(&mut c.far).speed(1.0).range(10.0..=5000.0)));
                 });
                 if remove {
                     e.camera = None;
@@ -529,9 +549,9 @@ impl State {
 
             if let Some(a) = &mut e.agent {
                 let remove = component(ui, "agent", tr!("🧭 Nav Agent", "🧭 Agente de navegação"), |ui| {
-                    row(ui, tr!("Speed", "Velocidade"), |ui| ui.add(DragValue::new(&mut a.speed).speed(0.05).range(0.0..=50.0).suffix(" m/s")));
-                    row(ui, tr!("Radius", "Raio"), |ui| ui.add(DragValue::new(&mut a.radius).speed(0.01).range(0.05..=5.0).suffix(" m")));
-                    row(ui, tr!("Stops at", "Para a"), |ui| ui.add(DragValue::new(&mut a.stop_distance).speed(0.01).range(0.05..=10.0).suffix(" m")));
+                    row(ui, tr!("Speed", "Velocidade"), |ui| ui.add(num(&mut a.speed).speed(0.05).range(0.0..=50.0).suffix(" m/s")));
+                    row(ui, tr!("Radius", "Raio"), |ui| ui.add(num(&mut a.radius).speed(0.01).range(0.05..=5.0).suffix(" m")));
+                    row(ui, tr!("Stops at", "Para a"), |ui| ui.add(num(&mut a.stop_distance).speed(0.01).range(0.05..=10.0).suffix(" m")));
                     ui.checkbox(&mut a.avoid, tr!("Steer around other agents", "Desviar de outros agentes"));
                     ui.checkbox(&mut a.turn, tr!("Face where it walks", "Virar para onde anda"));
                     ui.label(RichText::new(tr!("Scripts: self.move_to(point), self.chase(entity), self.stop_moving(), self.moving, on arrived()", "Scripts: self.move_to(ponto), self.chase(entidade), self.stop_moving(), self.moving, on arrived()")).weak().small());
@@ -561,9 +581,9 @@ impl State {
                     });
                     egui::CollapsingHeader::new(tr!("Emission", "Emissão")).default_open(true).show(ui, |ui| {
                         row(ui, tr!("Per second", "Por segundo"), |ui| ui.add(egui::Slider::new(&mut em.rate, 0.0..=500.0).logarithmic(true)));
-                        row(ui, tr!("Burst", "Rajada"), |ui| ui.add(DragValue::new(&mut em.burst).range(0..=600)).on_hover_text(tr!("Particles at once when a cycle starts", "Partículas de uma vez quando um ciclo começa")));
+                        row(ui, tr!("Burst", "Rajada"), |ui| ui.add(num(&mut em.burst).range(0..=600)).on_hover_text(tr!("Particles at once when a cycle starts", "Partículas de uma vez quando um ciclo começa")));
                         row(ui, tr!("Cycle", "Ciclo"), |ui| {
-                            ui.add(DragValue::new(&mut em.duration).speed(0.05).range(0.05..=60.0).suffix(" s"));
+                            ui.add(num(&mut em.duration).speed(0.05).range(0.05..=60.0).suffix(" s"));
                             ui.checkbox(&mut em.looping, tr!("repeat", "repetir"));
                         });
                         row(ui, tr!("Shape", "Forma"), |ui| {
@@ -589,16 +609,16 @@ impl State {
                             }
                             _ => {}
                         }
-                        row(ui, tr!("Most alive", "Máximo vivas"), |ui| ui.add(DragValue::new(&mut em.max).range(1..=5000)));
+                        row(ui, tr!("Most alive", "Máximo vivas"), |ui| ui.add(num(&mut em.max).range(1..=5000)));
                     });
                     egui::CollapsingHeader::new(tr!("Motion", "Movimento")).default_open(true).show(ui, |ui| {
                         row(ui, tr!("Speed", "Velocidade"), |ui| {
-                            ui.add(DragValue::new(&mut em.speed[0]).speed(0.05).range(0.0..=100.0));
-                            ui.add(DragValue::new(&mut em.speed[1]).speed(0.05).range(0.0..=100.0));
+                            ui.add(num(&mut em.speed[0]).speed(0.05).range(0.0..=100.0));
+                            ui.add(num(&mut em.speed[1]).speed(0.05).range(0.0..=100.0));
                         });
                         row(ui, tr!("Life (s)", "Vida (s)"), |ui| {
-                            ui.add(DragValue::new(&mut em.life[0]).speed(0.02).range(0.05..=30.0));
-                            ui.add(DragValue::new(&mut em.life[1]).speed(0.02).range(0.05..=30.0));
+                            ui.add(num(&mut em.life[0]).speed(0.02).range(0.05..=30.0));
+                            ui.add(num(&mut em.life[1]).speed(0.02).range(0.05..=30.0));
                         });
                         row(ui, tr!("Gravity", "Gravidade"), |ui| ui.add(egui::Slider::new(&mut em.gravity, -20.0..=10.0))).on_hover_text(tr!("Negative falls, positive rises (hot air)", "Negativo cai, positivo sobe (ar quente)"));
                         row(ui, tr!("Drag", "Arrasto"), |ui| ui.add(egui::Slider::new(&mut em.drag, 0.0..=5.0)));
@@ -607,7 +627,7 @@ impl State {
                         row(ui, tr!("Bounces on the ground", "Quica no chão"), |ui| {
                             ui.checkbox(&mut em.collide, "");
                             if em.collide {
-                                ui.add(DragValue::new(&mut em.floor).speed(0.05).prefix(tr!("at ", "em ")).suffix(" m"));
+                                ui.add(num(&mut em.floor).speed(0.05).prefix(tr!("at ", "em ")).suffix(" m"));
                                 ui.add(egui::Slider::new(&mut em.bounce, 0.0..=1.0).text(tr!("bounce", "quique")));
                             }
                         });
@@ -619,8 +639,8 @@ impl State {
                             }
                         });
                         row(ui, tr!("Size: start, end", "Tamanho: início, fim"), |ui| {
-                            ui.add(DragValue::new(&mut em.size_start).speed(0.01).range(0.0..=20.0));
-                            ui.add(DragValue::new(&mut em.size_end).speed(0.01).range(0.0..=20.0));
+                            ui.add(num(&mut em.size_start).speed(0.01).range(0.0..=20.0));
+                            ui.add(num(&mut em.size_end).speed(0.01).range(0.0..=20.0));
                         });
                         row(ui, tr!("Colour: start", "Cor: início"), |ui| color_edit(ui, &mut em.color_start));
                         row(ui, tr!("Colour: end", "Cor: fim"), |ui| color_edit(ui, &mut em.color_end));
@@ -726,7 +746,7 @@ impl State {
                                         c
                                     }
                                     other => row(ui, name, |ui| match other {
-                                        PropValue::Num(n) => ui.add(DragValue::new(n).speed(0.05).max_decimals(3)).changed(),
+                                        PropValue::Num(n) => ui.add(num(n).speed(0.05).max_decimals(3)).changed(),
                                         PropValue::Bool(b) => ui.checkbox(b, "").changed(),
                                         PropValue::Text(t) => ui.text_edit_singleline(t).changed(),
                                         PropValue::Vec3(_) => false,
@@ -882,7 +902,7 @@ impl State {
                 "Objetos distantes somem na cor do horizonte. 0 desliga."
             ))
         });
-        row(ui, tr!("Gravity", "Gravidade"), |ui| ui.add(DragValue::new(&mut self.scene.gravity).speed(0.05).suffix(" m/s²")));
+        row(ui, tr!("Gravity", "Gravidade"), |ui| ui.add(num(&mut self.scene.gravity).speed(0.05).suffix(" m/s²")));
 
         row(ui, tr!("Physics", "Física"), |ui| {
             use crate::scene::PhysicsEngine;
@@ -902,11 +922,11 @@ impl State {
             )).weak().small());
             let n = &mut self.scene.navigation;
             let before = n.clone();
-            row(ui, tr!("Agent radius", "Raio do agente"), |ui| ui.add(DragValue::new(&mut n.agent_radius).speed(0.01).range(0.0..=3.0).suffix(" m")));
-            row(ui, tr!("Agent height", "Altura do agente"), |ui| ui.add(DragValue::new(&mut n.agent_height).speed(0.02).range(0.2..=10.0).suffix(" m")));
-            row(ui, tr!("Steepest slope", "Rampa máxima"), |ui| ui.add(DragValue::new(&mut n.max_slope).speed(0.5).range(0.0..=89.0).suffix("°")));
-            row(ui, tr!("Highest step", "Degrau máximo"), |ui| ui.add(DragValue::new(&mut n.step).speed(0.01).range(0.0..=3.0).suffix(" m")));
-            row(ui, tr!("Detail", "Detalhe"), |ui| ui.add(DragValue::new(&mut n.cell).speed(0.01).range(0.1..=2.0).suffix(" m")))
+            row(ui, tr!("Agent radius", "Raio do agente"), |ui| ui.add(num(&mut n.agent_radius).speed(0.01).range(0.0..=3.0).suffix(" m")));
+            row(ui, tr!("Agent height", "Altura do agente"), |ui| ui.add(num(&mut n.agent_height).speed(0.02).range(0.2..=10.0).suffix(" m")));
+            row(ui, tr!("Steepest slope", "Rampa máxima"), |ui| ui.add(num(&mut n.max_slope).speed(0.5).range(0.0..=89.0).suffix("°")));
+            row(ui, tr!("Highest step", "Degrau máximo"), |ui| ui.add(num(&mut n.step).speed(0.01).range(0.0..=3.0).suffix(" m")));
+            row(ui, tr!("Detail", "Detalhe"), |ui| ui.add(num(&mut n.cell).speed(0.01).range(0.1..=2.0).suffix(" m")))
                 .on_hover_text(tr!("Size of a column of the grid: smaller follows walls more closely but bakes slower.", "Tamanho de uma coluna da grade: menor segue as paredes de perto, mas calcula mais devagar."));
             let changed = *n != before;
             ui.horizontal(|ui| {
@@ -1263,7 +1283,7 @@ fn sprite_label(s: &str) -> String {
 fn physics_extras(ui: &mut egui::Ui, p: &mut crate::scene::Physics, rapier: bool, bodies: &[(u64, String)]) {
     use crate::scene::{BodyKind, Joint, JointKind};
     row(ui, tr!("Layer", "Camada"), |ui| {
-        ui.add(DragValue::new(&mut p.layer).range(0..=15));
+        ui.add(num(&mut p.layer).range(0..=15));
         ui.menu_button(tr!("Collides with…", "Colide com…"), |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.set_max_width(260.0);
@@ -1338,28 +1358,28 @@ fn physics_extras(ui: &mut egui::Ui, p: &mut crate::scene::Physics, rapier: bool
                     });
                     row(ui, tr!("Anchor", "Ponto"), |ui| {
                         for v in &mut j.anchor {
-                            ui.add(DragValue::new(v).speed(0.01).max_decimals(2));
+                            ui.add(num(v).speed(0.01).max_decimals(2));
                         }
                     });
                     match j.kind {
                         JointKind::Hinge => {
                             row(ui, tr!("Axis", "Eixo"), |ui| {
                                 for v in &mut j.axis {
-                                    ui.add(DragValue::new(v).speed(0.01).max_decimals(2));
+                                    ui.add(num(v).speed(0.01).max_decimals(2));
                                 }
                             });
                             row(ui, tr!("Limits", "Limites"), |ui| {
-                                ui.add(DragValue::new(&mut j.limits[0]).speed(1.0).suffix("°"));
-                                ui.add(DragValue::new(&mut j.limits[1]).speed(1.0).suffix("°"));
+                                ui.add(num(&mut j.limits[0]).speed(1.0).suffix("°"));
+                                ui.add(num(&mut j.limits[1]).speed(1.0).suffix("°"));
                             });
                         }
                         JointKind::Spring => {
-                            row(ui, tr!("Rest length", "Comprimento"), |ui| ui.add(DragValue::new(&mut j.length).speed(0.01).range(0.0..=100.0).suffix(" m")));
-                            row(ui, tr!("Stiffness", "Rigidez"), |ui| ui.add(DragValue::new(&mut j.stiffness).speed(0.5).range(0.0..=10000.0)));
-                            row(ui, tr!("Damping", "Amortecimento"), |ui| ui.add(DragValue::new(&mut j.damping).speed(0.05).range(0.0..=1000.0)));
+                            row(ui, tr!("Rest length", "Comprimento"), |ui| ui.add(num(&mut j.length).speed(0.01).range(0.0..=100.0).suffix(" m")));
+                            row(ui, tr!("Stiffness", "Rigidez"), |ui| ui.add(num(&mut j.stiffness).speed(0.5).range(0.0..=10000.0)));
+                            row(ui, tr!("Damping", "Amortecimento"), |ui| ui.add(num(&mut j.damping).speed(0.05).range(0.0..=1000.0)));
                         }
                         JointKind::Rope => {
-                            row(ui, tr!("Length", "Comprimento"), |ui| ui.add(DragValue::new(&mut j.length).speed(0.01).range(0.01..=100.0).suffix(" m")));
+                            row(ui, tr!("Length", "Comprimento"), |ui| ui.add(num(&mut j.length).speed(0.01).range(0.01..=100.0).suffix(" m")));
                         }
                         _ => {}
                     }

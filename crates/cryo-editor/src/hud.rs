@@ -111,7 +111,7 @@ impl Default for Hud {
 impl Hud {
     /// The project's HUD, or the classic one when it has none.
     pub fn load(project_dir: &Path) -> Hud {
-        std::fs::read_to_string(project_dir.join(FILE)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+        crate::project::read_config(&project_dir.join(FILE))
     }
 
     pub fn save(&self, project_dir: &Path) -> Result<(), String> {
@@ -535,8 +535,8 @@ pub fn element_form(ui: &mut egui::Ui, e: &mut Element, images: &[String], entit
         ui.end_row();
         ui.label(tr!("Position", "Posição"));
         ui.horizontal(|ui| {
-            ui.add(egui::DragValue::new(&mut e.x).prefix("x ").speed(1.0));
-            ui.add(egui::DragValue::new(&mut e.y).prefix("y ").speed(1.0));
+            ui.add(crate::panels::num(&mut e.x).prefix("x ").speed(1.0));
+            ui.add(crate::panels::num(&mut e.y).prefix("y ").speed(1.0));
         });
         ui.end_row();
         match e.kind.as_str() {
@@ -587,9 +587,9 @@ pub fn element_form(ui: &mut egui::Ui, e: &mut Element, images: &[String], entit
         if !matches!(e.kind.as_str(), "text") {
             ui.label(tr!("Size", "Tamanho"));
             ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut e.w).prefix(if e.kind == "skills" { tr!("slot ", "espaço ") } else { "w ".into() }).speed(1.0).range(2.0..=1600.0));
+                ui.add(crate::panels::num(&mut e.w).prefix(if e.kind == "skills" { tr!("slot ", "espaço ") } else { "w ".into() }).speed(1.0).range(2.0..=1600.0));
                 if !matches!(e.kind.as_str(), "skills" | "minimap") {
-                    ui.add(egui::DragValue::new(&mut e.h).prefix("h ").speed(0.5).range(1.0..=900.0));
+                    ui.add(crate::panels::num(&mut e.h).prefix("h ").speed(0.5).range(1.0..=900.0));
                 }
             });
             ui.end_row();

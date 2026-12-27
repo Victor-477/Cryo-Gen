@@ -3,6 +3,7 @@
 
 use super::*;
 use egui::{Event, Modifiers, PointerButton, Pos2, Rect};
+use glam::Vec3;
 use std::cell::RefCell;
 
 // the real dialogs are not used here
@@ -444,6 +445,64 @@ fn every_panel_works_on_outpost_kestrel() {
     tour(Bot::on(dir, None));
 }
 
+#[test]
+fn numbers_that_are_not_numbers_are_not_accepted() {
+    let mut v = 2.5f32;
+    let ctx = egui::Context::default();
+    let mut typed = |text: &str| {
+        v = 2.5;
+        let field = |events: Vec<Event>, v: &mut f32| {
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                let r = ui.add(crate::panels::num(v));
+                if !r.has_focus() && ctx.input(|i| i.pointer.latest_pos().is_none()) {
+                    r.request_focus();
+                }
+            });
+            out.textures_delta.clear();
+        };
+        field(vec![], &mut v);
+        field(vec![], &mut v);
+        let all = Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND };
+        field(vec![all, Event::Text(text.into())], &mut v);
+        field(vec![Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }], &mut v);
+        v
+    };
+    assert_eq!(typed("7"), 7.0);
+    assert_eq!(typed("1,5"), 1.5, "a comma is a decimal point too");
+    assert_eq!(typed("nan"), 2.5);
+    assert_eq!(typed("inf"), 2.5);
+    assert_eq!(typed("1e999"), 2.5);
+    assert_eq!(typed("1e30"), 1e9);
+}
+
+#[test]
+fn objects_in_a_parent_squashed_flat_stay_where_they_are() {
+    let mut b = Bot::new("flat_parent");
+    let parent = b.st().scene.add_mesh(Shape::Cube);
+    let child = b.st().scene.add_mesh(Shape::Cube);
+    {
+        let s = &mut b.st().scene;
+        s.get_mut(parent).unwrap().scale = Vec3::new(1.0, 0.0, 1.0);
+        let c = s.get_mut(child).unwrap();
+        c.parent = Some(parent);
+        c.position = Vec3::new(0.0, 1.0, 0.0);
+        c.physics = Some(crate::scene::Physics::new(crate::scene::BodyKind::Dynamic, crate::scene::ColliderShape::Box));
+        c.physics.as_mut().unwrap().velocity = Vec3::new(1.0, 2.0, 3.0);
+    }
+    for engine in [crate::scene::PhysicsEngine::Classic, crate::scene::PhysicsEngine::Rapier] {
+        b.st().scene.physics_engine = engine;
+        b.st().start_play();
+        b.frames(20);
+        assert!(b.st().scene.get(child).unwrap().position.is_finite(), "{engine:?}");
+        b.st().stop_play();
+        b.frames(2);
+    }
+    // a model in millimetres is tiny, not flat: it still collides and can be moved
+    let world = glam::Mat4::from_scale(Vec3::splat(0.0005));
+    assert!(crate::scene::inverse_of(world).is_some());
+    assert!(crate::scene::inverse_of(glam::Mat4::from_scale(Vec3::new(1.0, 0.0, 1.0))).is_none());
+}
+
 /// A user who clicks, drags and types at random: nothing may crash the editor.
 /// `CRYO_MONKEY=steps` and `CRYO_SEED=n` try other walks.
 fn monkey(mut b: Bot, seed: u64) {
@@ -513,7 +572,14 @@ fn monkey(mut b: Bot, seed: u64) {
             }
         }
         b.frames(1);
-        let bad = b.st().scene.entities.iter().find(|e| !e.position.is_finite() || !e.scale.is_finite()).map(|e| e.name.clone());
+        let playing = b.st().playing();
+        let bad = b
+            .st()
+            .scene
+            .entities
+            .iter()
+            .find(|e| !e.position.is_finite() || !e.scale.is_finite() || !e.rotation.is_finite())
+            .map(|e| format!("{} at {} turned {} scale {}, playing: {playing}, {:?}", e.name, e.position, e.rotation, e.scale, e.physics.as_ref().map(|p| (p.velocity, p.angular))));
         assert_eq!(bad, None, "{here}: an object lost its place");
         assert_eq!(b.id_clashes(), Vec::<&str>::new(), "{here}");
         // what is on screen can always be saved and read back

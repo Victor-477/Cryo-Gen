@@ -363,7 +363,7 @@ impl State {
                                 rename = Some((k.clone(), trimmed.to_string()));
                             }
                         }
-                        ui.add(egui::DragValue::new(v).speed(0.05));
+                        ui.add(crate::panels::num(v).speed(0.05));
                         if ui.small_button("🗑").clicked() {
                             remove = Some(k.clone());
                         }
@@ -393,16 +393,16 @@ impl State {
                     egui::Grid::new("rpg_lv").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                         let l = &mut r.levels;
                         ui.label(tr!("Highest level", "Nível máximo"));
-                        ui.add(egui::DragValue::new(&mut l.max_level).range(1..=200));
+                        ui.add(crate::panels::num(&mut l.max_level).range(1..=200));
                         ui.end_row();
                         ui.label(tr!("XP from level 1 to 2", "XP do nível 1 ao 2"));
-                        ui.add(egui::DragValue::new(&mut l.xp_first).range(1.0..=1e7));
+                        ui.add(crate::panels::num(&mut l.xp_first).range(1.0..=1e7));
                         ui.end_row();
                         ui.label(tr!("Each level needs ×", "Cada nível pede ×"));
                         ui.add(egui::Slider::new(&mut l.growth, 1.0..=3.0));
                         ui.end_row();
                         ui.label(tr!("Talent points per level", "Pontos de talento por nível"));
-                        ui.add(egui::DragValue::new(&mut l.points_per_level).range(0..=10));
+                        ui.add(crate::panels::num(&mut l.points_per_level).range(0..=10));
                         ui.end_row();
                         ui.label(tr!("Each level adds", "Cada nível adiciona"));
                         ui.vertical(|ui| stats_ui(ui, "lv", &mut l.stats_per_level));
@@ -415,7 +415,7 @@ impl State {
                         ui.add(egui::TextEdit::singleline(&mut s.talents_key).desired_width(60.0));
                         ui.end_row();
                         ui.label(tr!("Bag slots", "Espaços da bolsa"));
-                        ui.add(egui::DragValue::new(&mut s.slots).range(1..=120));
+                        ui.add(crate::panels::num(&mut s.slots).range(1..=120));
                         ui.end_row();
                         ui.label(tr!("Skill bar keys", "Teclas da barra"));
                         list_edit(ui, "bar_keys", &mut s.bar_keys, ListSep::Space, |t| t.desired_width(160.0).hint_text("1 2 3 4"));
@@ -437,7 +437,7 @@ impl State {
                             for (i, st) in r.start_items.iter_mut().enumerate() {
                                 ui.horizontal(|ui| {
                                     pick(ui, &format!("start{i}"), &mut st.id, &item_ids);
-                                    ui.add(egui::DragValue::new(&mut st.count).range(1..=999));
+                                    ui.add(crate::panels::num(&mut st.count).range(1..=999));
                                     if ui.small_button("🗑").clicked() {
                                         remove = Some(i);
                                     }
@@ -533,7 +533,7 @@ impl State {
                                         ui.checkbox(&mut it.consumable, "");
                                         ui.end_row();
                                         ui.label(tr!("Per slot", "Por espaço"));
-                                        ui.add(egui::DragValue::new(&mut it.stack).range(1..=999));
+                                        ui.add(crate::panels::num(&mut it.stack).range(1..=999));
                                         ui.end_row();
                                         ui.label(tr!("Stats when worn", "Atributos vestido"));
                                         ui.vertical(|ui| stats_ui(ui, "it", &mut it.stats));
@@ -588,15 +588,15 @@ impl State {
                                         ui.end_row();
                                         ui.label(tr!("Column, row", "Coluna, linha"));
                                         ui.horizontal(|ui| {
-                                            ui.add(egui::DragValue::new(&mut t.branch).range(0..=n - 1));
-                                            ui.add(egui::DragValue::new(&mut t.tier).range(0..=12));
+                                            ui.add(crate::panels::num(&mut t.branch).range(0..=n - 1));
+                                            ui.add(crate::panels::num(&mut t.tier).range(0..=12));
                                         });
                                         ui.end_row();
                                         ui.label(tr!("Ranks", "Níveis"));
-                                        ui.add(egui::DragValue::new(&mut t.max_rank).range(1..=10));
+                                        ui.add(crate::panels::num(&mut t.max_rank).range(1..=10));
                                         ui.end_row();
                                         ui.label(tr!("Player level needed", "Nível do jogador"));
-                                        ui.add(egui::DragValue::new(&mut t.level).range(1..=200));
+                                        ui.add(crate::panels::num(&mut t.level).range(1..=200));
                                         ui.end_row();
                                         ui.label(tr!("Needs", "Requer"));
                                         ui.horizontal_wrapped(|ui| {

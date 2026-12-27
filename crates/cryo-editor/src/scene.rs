@@ -207,6 +207,7 @@ pub struct AnimState {
     /// The clip that was playing before, while the two are being blended.
     pub prev: String,
     pub prev_time: f32,
+    pub prev_speed: f32,
     pub prev_loop: bool,
     /// 1 right after changing clips, falling to 0 as the new one takes over.
     pub fade: f32,
@@ -244,6 +245,7 @@ impl MeshRenderer {
         self.anim.prev = std::mem::replace(&mut self.animation, clip.to_string());
         self.anim.prev_blend = (self.blend_clip.clone(), self.blend);
         self.anim.prev_time = self.anim.time;
+        self.anim.prev_speed = self.anim_speed;
         self.anim.prev_loop = self.anim_loop;
         self.anim.fade = if seconds > 0.0 { 1.0 } else { 0.0 };
         self.anim.fade_len = seconds;
@@ -291,7 +293,7 @@ impl MeshRenderer {
         }
         let t0 = self.anim.time;
         self.anim.time += dt * self.anim_speed;
-        self.anim.prev_time += dt * self.anim_speed;
+        self.anim.prev_time += dt * self.anim.prev_speed;
         let len = if self.anim.fade_len > 0.0 { self.anim.fade_len } else { 0.25 };
         self.anim.fade = (self.anim.fade - dt / len).max(0.0);
         if !self.root_motion {
@@ -644,6 +646,15 @@ impl Entity {
     pub fn up(&self) -> Vec3 {
         self.rotation_quat() * Vec3::Y
     }
+    /// Rewrites what the entity's components say about other entities (the body at the other end
+    /// of a joint) after ids changed. `None` forgets the reference.
+    pub fn remap_refs(&mut self, new_id: impl Fn(u64) -> Option<u64>) {
+        if let Some(j) = self.physics.as_mut().and_then(|p| p.joint.as_mut()) {
+            if j.other != 0 {
+                j.other = new_id(j.other).unwrap_or(0);
+            }
+        }
+    }
     /// Rotates the entity so its forward (-Z) points at `target`.
     pub fn look_at(&mut self, target: Vec3) {
         let d = target - self.position;
@@ -709,6 +720,16 @@ fn default_gravity() -> f32 {
     -9.81
 }
 
+/// The inverse of an object's matrix, or `None` when it has none that can be used: a scale of 0
+/// in some direction. (Models in millimetres scaled by 0.001 are small but fine.)
+pub fn inverse_of(m: Mat4) -> Option<Mat4> {
+    let d = m.determinant();
+    if !d.is_finite() || d.abs() < 1e-18 {
+        return None;
+    }
+    Some(m.inverse()).filter(|i| i.is_finite())
+}
+
 impl Scene {
     pub fn empty() -> Self {
         Scene {
@@ -759,15 +780,10 @@ impl Scene {
                     return Some(idx);
                 }
             }
-            if map.len() == self.entities.len() {
-                // Fast check if cache size matches and first/last match -> genuinely absent
-                let first_ok = self.entities.first().map(|e| map.get(&e.id) == Some(&0)).unwrap_or(true);
-                let last_ok = self.entities.last().map(|e| map.get(&e.id) == Some(&(self.entities.len() - 1))).unwrap_or(true);
-                if first_ok && last_ok {
-                    return None;
-                }
-            }
         }
+        // not where the cache says: really absent (asked often for destroyed entities, so the
+        // cache is left alone), or the list changed
+        self.entities.iter().position(|e| e.id == id)?;
         let mut map = self.id_index.0.borrow_mut();
         map.clear();
         map.reserve(self.entities.len());
@@ -893,15 +909,23 @@ impl Scene {
 
     pub fn duplicate(&mut self, id: u64) -> Option<u64> {
         let src = self.get(id)?.clone();
-        let new_id = self.dup_rec(&src, src.parent);
+        let mut ids = std::collections::HashMap::new();
+        let new_id = self.dup_rec(&src, src.parent, &mut ids);
+        // joints between the copied parts join the copies
+        for copy in ids.values() {
+            if let Some(e) = self.get_mut(*copy) {
+                e.remap_refs(|old| Some(ids.get(&old).copied().unwrap_or(old)));
+            }
+        }
         let name = self.unique_name(&src.name);
         self.get_mut(new_id)?.name = name;
         Some(new_id)
     }
 
-    fn dup_rec(&mut self, src: &Entity, parent: Option<u64>) -> u64 {
+    fn dup_rec(&mut self, src: &Entity, parent: Option<u64>, ids: &mut std::collections::HashMap<u64, u64>) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
+        ids.insert(src.id, id);
         let mut e = src.clone();
         e.id = id;
         e.parent = parent;
@@ -909,7 +933,7 @@ impl Scene {
         let kids: Vec<Entity> =
             self.entities.iter().filter(|e| e.parent == Some(src.id)).cloned().collect();
         for k in kids {
-            self.dup_rec(&k, Some(id));
+            self.dup_rec(&k, Some(id), ids);
         }
         id
     }
@@ -937,20 +961,47 @@ impl Scene {
         }
     }
 
+    /// From the world to the space of `id`'s parent; `None` when the parent is squashed flat
+    /// (a scale of 0), as nothing can be placed inside it.
+    pub fn parent_inverse(&self, id: u64) -> Option<Mat4> {
+        inverse_of(self.parent_matrix(id))
+    }
+
     /// Sets world position and rotation (converting to the parent's space).
     pub fn set_world_pose(&mut self, id: u64, pos: Vec3, rot: Quat) {
         let parent = self.parent_matrix(id);
-        if parent.determinant().abs() < 1e-9 {
-            return;
+        let Some(inv) = inverse_of(parent) else { return };
+        if !pos.is_finite() || !rot.is_finite() {
+            return; // better to stay than to vanish
         }
         let (_, prot, _) = parent.to_scale_rotation_translation();
-        let local_pos = parent.inverse().transform_point3(pos);
+        let local_pos = inv.transform_point3(pos);
         let local_rot = prot.inverse() * rot;
         let (y, x, z) = local_rot.to_euler(EulerRot::YXZ);
         if let Some(e) = self.get_mut(id) {
             e.position = local_pos;
             e.rotation = Vec3::new(x.to_degrees(), y.to_degrees(), z.to_degrees());
         }
+    }
+
+    /// Turns an entity so its forward (-Z) points at a place in the world.
+    pub fn look_at(&mut self, id: u64, target: Vec3) {
+        let parent = self.parent_matrix(id);
+        let Some(e) = self.get_mut(id) else { return };
+        if e.parent.is_none() {
+            e.look_at(target);
+            return;
+        }
+        let d = target - parent.transform_point3(e.position);
+        if d.length_squared() < 1e-10 || inverse_of(parent).is_none() {
+            return;
+        }
+        let mut free = e.clone();
+        free.position = Vec3::ZERO;
+        free.look_at(d);
+        let (_, turned, _) = parent.to_scale_rotation_translation();
+        let (y, x, z) = (turned.inverse() * free.rotation_quat()).to_euler(EulerRot::YXZ);
+        e.rotation = Vec3::new(x.to_degrees(), y.to_degrees(), z.to_degrees());
     }
 
     pub fn is_visible(&self, id: u64) -> bool {
@@ -1000,6 +1051,7 @@ impl Scene {
             let key = e.id;
             e.id = map[&e.id];
             e.parent = if i == 0 { parent } else { e.parent.and_then(|p| map.get(&p).copied()) };
+            e.remap_refs(|old| map.get(&old).copied());
             if i == 0 {
                 if let Some(p) = position {
                     e.position = p;
@@ -1041,7 +1093,10 @@ impl Scene {
             match get(&file) {
                 Ok(src) => {
                     let mut next = self.next_id;
-                    crate::prefab::sync(&mut self.entities, root, &src, &mut next);
+                    crate::prefab::sync(&mut self.entities, root, &src, &mut |_| {
+                        next += 1;
+                        next - 1
+                    });
                     self.next_id = next;
                 }
                 Err(e) => {
@@ -1093,5 +1148,22 @@ mod tests {
         assert_eq!(back, s);
         assert_eq!(back.get(c).unwrap().name, "MovedC");
         assert_eq!(back.get(d).unwrap().id, d);
+    }
+
+    #[test]
+    fn entities_are_found_after_the_list_is_shuffled() {
+        let mut s = Scene::empty();
+        let ids: Vec<u64> = (0..6).map(|i| s.add_empty(&format!("E{i}"))).collect();
+        assert!(ids.iter().all(|id| s.get(*id).is_some()));
+        // same length and same ends, but the middle moved
+        s.entities.swap(1, 4);
+        s.entities.swap(2, 3);
+        for id in &ids {
+            assert_eq!(s.get(*id).map(|e| e.id), Some(*id));
+        }
+        // one replaced by another in the middle
+        s.entities[2].id = 77;
+        assert_eq!(s.get(77).map(|e| e.id), Some(77));
+        assert!(s.get(999).is_none());
     }
 }

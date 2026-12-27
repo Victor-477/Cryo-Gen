@@ -340,8 +340,9 @@ pub fn step(m: &mut MeshRenderer, dt: f32) {
         m.mix.clear();
         m.blend_clip.clone_from(&s.blend_clip);
         let v = m.anim.machine.value(&a, &s.blend_param);
-        let span = (s.blend_max - s.blend_min).abs().max(1e-4);
-        m.blend = ((v - s.blend_min.min(s.blend_max)) / span).clamp(0.0, 1.0);
+        // `blend_min` may be the larger one: the blend then runs the other way
+        let span = s.blend_max - s.blend_min;
+        m.blend = if span.abs() < 1e-4 { (v > s.blend_min) as i32 as f32 } else { ((v - s.blend_min) / span).clamp(0.0, 1.0) };
     }
     m.anim.machine.time += dt;
     m.animator = Some(a);
@@ -464,5 +465,36 @@ mod tests {
         a.remove_state(1); // Move
         assert!(a.transitions.len() < n);
         assert!(a.transitions.iter().all(|t| t.to < a.states.len() && t.from.map(|f| f < a.states.len()).unwrap_or(true)));
+    }
+
+    #[test]
+    fn a_blend_can_run_backwards_and_a_fading_clip_keeps_its_speed() {
+        let mut a = Animator::from_clips(&["Idle".to_string(), "Walk".to_string(), "Run".to_string()]);
+        let i = a.states.iter().position(|s| !s.blend_clip.is_empty()).expect("a blended state");
+        a.entry = i;
+        a.states[i].blend_min = 6.0;
+        a.states[i].blend_max = 2.0;
+        a.states[i].speed = 1.0;
+        let param = a.states[i].blend_param.clone();
+        a.transitions.clear();
+        let mut m = MeshRenderer::primitive(crate::scene::Shape::Cube);
+        m.animator = Some(a);
+        m.anim.machine.state = i;
+        for (v, blend) in [(6.0, 0.0), (5.0, 0.25), (2.0, 1.0), (0.0, 1.0)] {
+            set_param(&mut m, &param, v).unwrap();
+            step(&mut m, 0.01);
+            step(&mut m, 0.01);
+            assert!((m.blend - blend).abs() < 1e-4, "{v} gives {}", m.blend);
+        }
+        // slow clip fading out while a fast one starts
+        let mut m = MeshRenderer::primitive(crate::scene::Shape::Cube);
+        m.play_animation("Slow", false);
+        m.anim_speed = 0.5;
+        m.advance_animation(1.0);
+        m.play_animation("Fast", true);
+        m.anim_speed = 4.0;
+        m.advance_animation(0.1);
+        assert!((m.anim.prev_time - 0.55).abs() < 1e-4, "{}", m.anim.prev_time);
+        assert!((m.anim.time - 0.4).abs() < 1e-4, "{}", m.anim.time);
     }
 }

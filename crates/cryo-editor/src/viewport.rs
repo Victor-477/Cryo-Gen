@@ -273,10 +273,7 @@ impl State {
             let world = self.scene.world_matrix(e.id);
             let t = match &e.mesh {
                 Some(m) => {
-                    if world.determinant().abs() < 1e-9 {
-                        continue;
-                    }
-                    let inv = world.inverse();
+                    let Some(inv) = crate::scene::inverse_of(world) else { continue };
                     let (center, half) = m.local_bounds();
                     // without normalising the direction, `t` stays valid in world space
                     ray_box(inv.transform_point3(origin) - center, inv.transform_vector3(dir), half)
@@ -760,15 +757,16 @@ impl State {
                     if len > 1.0 {
                         let amount = delta.dot(dir / len) / len * size;
                         let axis = AXES[drag.axis];
-                        let parent_inv = self.scene.parent_matrix(id).inverse();
+                        let parent_inv = self.scene.parent_inverse(id);
                         if let Some(e) = self.scene.get_mut(id) {
                             match self.tool {
-                                Tool::Move => e.position += parent_inv.transform_vector3(axis * amount),
+                                // (nothing can be moved inside a parent squashed flat)
+                                Tool::Move => e.position += parent_inv.map(|inv| inv.transform_vector3(axis * amount)).unwrap_or(Vec3::ZERO),
                                 Tool::Scale => {
                                     let s = &mut e.scale[drag.axis];
                                     *s = (*s + amount).max(0.01);
                                 }
-                                Tool::Rotate => e.rotation[drag.axis] += amount / size * 90.0,
+                                Tool::Rotate => e.rotation[drag.axis] += amount / size.max(1e-6) * 90.0,
                             }
                         }
                     }

@@ -1103,13 +1103,13 @@ impl State {
                                     ui.horizontal(|ui| match o.kind.as_str() {
                                         "slider" => {
                                             ui.label(RichText::new(tr!("from", "de")).small());
-                                            ui.add(egui::DragValue::new(&mut o.min).speed(0.1));
+                                            ui.add(crate::panels::num(&mut o.min).speed(0.1));
                                             ui.label(RichText::new(tr!("to", "até")).small());
-                                            ui.add(egui::DragValue::new(&mut o.max).speed(0.1));
+                                            ui.add(crate::panels::num(&mut o.max).speed(0.1));
                                             ui.label(RichText::new(tr!("step", "passo")).small());
-                                            ui.add(egui::DragValue::new(&mut o.step).speed(0.01).range(0.0..=100.0));
+                                            ui.add(crate::panels::num(&mut o.step).speed(0.01).range(0.0..=100.0));
                                             ui.label(RichText::new(tr!("start", "início")).small());
-                                            ui.add(egui::DragValue::new(&mut o.default).speed(0.1));
+                                            ui.add(crate::panels::num(&mut o.default).speed(0.1));
                                         }
                                         "choice" => {
                                             ui.label(RichText::new(tr!("choices:", "escolhas:")).small());
@@ -3526,6 +3526,9 @@ impl App {
         }
         self.last_frame = Instant::now();
         let frame_start = Instant::now();
+        for p in project::take_problems() {
+            self.st.error(p);
+        }
 
         self.frames += 1;
         let el = self.fps_at.elapsed().as_secs_f32();

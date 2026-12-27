@@ -369,10 +369,8 @@ impl State {
             },
         };
         let w_me = self.scene.world_matrix(me);
-        if w_me.determinant().abs() < 1e-9 {
-            return;
-        }
-        let xf = w_me.inverse() * self.scene.world_matrix(other);
+        let Some(inv) = crate::scene::inverse_of(w_me) else { return };
+        let xf = inv * self.scene.world_matrix(other);
         let Some(s) = &mut self.mesh_edit else { return };
         s.checkpoint();
         let mat = if s.mesh.materials.is_empty() { 0 } else { s.material };
@@ -471,10 +469,7 @@ impl State {
         let tool = self.tool;
         let Some(s) = &mut self.mesh_edit else { return };
         let world = self.scene.world_matrix(s.entity);
-        if world.determinant().abs() < 1e-9 {
-            return;
-        }
-        let inv = world.inverse();
+        let Some(inv) = crate::scene::inverse_of(world) else { return };
         let verts = s.active_vertices();
         let Some(center) = s.centroid() else { return };
         let local_axis = inv.transform_vector3(axis).normalize_or_zero();
@@ -520,12 +515,9 @@ impl State {
                 best.map(|(_, i)| i)
             }
             SelectMode::Face => {
-                if world.determinant().abs() < 1e-9 {
-                    None
-                } else {
-                    let inv = world.inverse();
-                    s.mesh.pick_face(inv.transform_point3(origin), inv.transform_vector3(dir)).map(|(f, _)| f)
-                }
+                crate::scene::inverse_of(world)
+                    .and_then(|inv| s.mesh.pick_face(inv.transform_point3(origin), inv.transform_vector3(dir)))
+                    .map(|(f, _)| f)
             }
             SelectMode::Edge => {
                 // the edge nearest the pointer on screen
@@ -696,11 +688,11 @@ impl State {
                         if ui.button(tr!("Loop cut", "Corte em anel")).on_hover_text(tr!("New edge loops across the ring of four-sided faces of the selected edge (L)", "Novos anéis de arestas atravessando as faces de quatro lados da aresta selecionada (L)")).clicked() {
                             op = Some("loopcut");
                         }
-                        ui.add(egui::DragValue::new(&mut s.cuts).range(1..=16).prefix("×")).on_hover_text(tr!("How many cuts", "Quantos cortes"));
+                        ui.add(crate::panels::num(&mut s.cuts).range(1..=16).prefix("×")).on_hover_text(tr!("How many cuts", "Quantos cortes"));
                         if ui.button(tr!("Bevel", "Chanfro")).on_hover_text(tr!("Cut the selected edges into a slanted strip (B)", "Corta as arestas selecionadas numa faixa inclinada (B)")).clicked() {
                             op = Some("bevel");
                         }
-                        ui.add(egui::DragValue::new(&mut s.bevel).range(0.005..=2.0).speed(0.005).suffix(" m")).on_hover_text(tr!("Bevel width", "Largura do chanfro"));
+                        ui.add(crate::panels::num(&mut s.bevel).range(0.005..=2.0).speed(0.005).suffix(" m")).on_hover_text(tr!("Bevel width", "Largura do chanfro"));
                         if ui.button(tr!("Loop", "Laço")).on_hover_text(tr!("Select the edge loop through the selected edge", "Seleciona o laço de arestas que passa pela aresta")).clicked() {
                             op = Some("loop");
                         }
@@ -870,7 +862,7 @@ impl State {
                 });
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(tr!("metres per repeat", "metros por repetição")).small());
-                    ui.add(egui::DragValue::new(&mut s.uv_scale).range(0.05..=50.0).speed(0.05));
+                    ui.add(crate::panels::num(&mut s.uv_scale).range(0.05..=50.0).speed(0.05));
                 });
                 ui.horizontal(|ui| {
                     for (code, name, tip) in [
