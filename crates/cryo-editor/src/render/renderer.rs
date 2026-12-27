@@ -4,13 +4,15 @@ use super::batch::{describe, Groups, Run};
 use super::cells::{self, Cells};
 use super::gpu::{bytes, stream, GpuMesh, Numbers, Program, Store, Timer};
 use super::lamps::{self, Lamps};
+use super::order::{self, Block, Step};
 use super::post::Post;
 use super::shaders::*;
 use super::sun::{self, Sun};
-use super::{DrawItem, LocalLight, MeshRef, RenderFrame, MAX_DIR, MAX_LAMPS};
+use super::{DrawItem, LocalLight, MeshRef, Quality, RenderFrame, MAX_DIR, MAX_LAMPS};
+use crate::fx::Sprite;
 use crate::scene::Shape;
 use eframe::glow::{self, HasContext};
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec3, Vec4};
 use std::cell::Cell;
 
 /// What was asked of the graphics card.
@@ -80,6 +82,18 @@ fn describe_lamps(lamps: &[&LocalLight], shadows: &lamps::Plan, out: &mut Vec<[f
     }
     out.extend(&shadows.tiles);
 }
+
+/// What lets the things behind it show through, and the order in which it is drawn.
+struct Veils {
+    /// Parts of things: which part, and which copy.
+    parts: Vec<(usize, Run)>,
+    steps: Vec<Step>,
+    /// The corners of the particles, in the order in which they are drawn.
+    corners: Vec<f32>,
+}
+
+/// Corners of a particle: two triangles.
+const DOT: usize = 6;
 
 /// What the functions that draw meshes need all the time.
 struct Drawing<'a> {
@@ -157,9 +171,9 @@ impl Renderer {
                 depth: Program::new(gl, &depth_vs(), DEPTH_FS, &CORNER)?,
                 cut: Program::new(gl, &depth_vs(), CUT_FS, &CORNER)?,
                 line: Program::new(gl, LINE_VS, LINE_FS, &["a_pos", "a_color"])?,
-                fx: Program::new(gl, FX_VS, FX_FS, &["a_pos", "a_color", "a_uv", "a_shape"])?,
+                fx: Program::new(gl, FX_VS, FX_FS, &["a_pos", "a_color", "a_uv", "a_kind"])?,
                 sky: Program::new(gl, SKY_VS, SKY_FS, &[])?,
-                fx_corners: stream(gl, &[3, 4, 2, 1])?,
+                fx_corners: stream(gl, &[3, 4, 2, 2])?,
                 line_corners: stream(gl, &[3, 4])?,
                 nothing: gl.create_vertex_array()?,
                 numbers: Numbers::decimal(),
@@ -202,7 +216,7 @@ impl Renderer {
         let shown = groups.seen(&mut lists, |i| f.items[i].in_view);
         let chosen = groups.seen(&mut lists, |i| f.items[i].in_view && f.items[i].selected);
         let sun = self.sun.plan(gl, f, &groups, &mut lists);
-        let glass = self.see_through(f, &mut lists);
+        let veils = self.veils(f, &mut lists);
         let mut numbers = describe(f);
         let lamps = lit_by(f);
         let shadows = self.lamps.plan(gl, f, &lamps, viewport[3] as f32, &groups, &mut lists);
@@ -256,16 +270,19 @@ impl Renderer {
         // the 3D picture may be drawn smaller than the panel and stretched by the last pass:
         // on very dense screens that costs little sharpness and saves most of the work
         let scale = f.render_scale.clamp(0.25, 1.0);
-        let effects = f.bloom > 0.0 || f.ssao > 0.0 || f.reflections > 0.0 || f.indirect > 0.0 || scale < 0.999;
+        let effects = f.bloom > 0.0 || f.ssao > 0.0 || f.reflections > 0.0 || f.indirect > 0.0;
+        // particles go away little by little into what is solid: for that they read how far it is
+        let soft = !veils.corners.is_empty() && f.quality != Quality::Low;
         let [w, h] = [viewport[2], viewport[3]].map(|v| ((v as f32 * scale).round() as i32).max(1));
-        let target = self.post.as_mut().filter(|_| effects).and_then(|p| p.targets(gl, w, h, self.frame_no));
+        let apart = effects || soft || scale < 0.999;
+        let target = self.post.as_mut().filter(|_| apart).and_then(|p| p.targets(gl, w, h, self.frame_no));
         // where the picture is, in pixels
         let mut picture = viewport;
-        if let (Some(post), Some(target)) = (&self.post, target) {
+        if let (Some(post), Some(target)) = (&mut self.post, target) {
             post.begin(gl, target);
             picture = [0, 0, w, h];
         }
-        let post_on = target.is_some();
+        let post_on = effects && target.is_some();
         gl.clear(glow::DEPTH_BUFFER_BIT);
         self.draw_sky(gl, f, post_on);
 
@@ -295,25 +312,18 @@ impl Renderer {
             }
             p.float(gl, "u_outline", 0.0);
         }
-        // see-through parts, far to near
-        gl.enable(glow::BLEND);
-        gl.depth_mask(false);
-        // the alpha channel of the off-screen image holds reflectivity: leave it alone
-        gl.color_mask(true, true, true, false);
-        gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
-        for (part, run) in &glass {
-            self.two_sided(gl, &f.items[run.item]);
-            let part = &draw.parts(run)[*part];
-            self.use_material(gl, &part.material, &f.items[run.item]);
-            draw.part(p, part, run);
+        if !veils.steps.is_empty() {
+            let depth = self.post.as_mut().zip(target.filter(|_| soft)).and_then(|(post, target)| post.depth(gl, target));
+            // in an image of its own, what is not covered by them keeps on reflecting
+            gl.color_mask(true, true, true, target.is_some());
+            self.draw_veils(&draw, f, &veils, depth, post_on);
+            gl.color_mask(true, true, true, true);
         }
         gl.disable(glow::CULL_FACE);
         gl.front_face(glow::CCW);
-        self.stats = draw.stats.get();
-        self.draw_particles(gl, f, post_on);
-        gl.color_mask(true, true, true, true);
         gl.depth_mask(true);
         gl.disable(glow::BLEND);
+        self.stats = draw.stats.get();
         for unit in (0..11).rev() {
             gl.active_texture(glow::TEXTURE0 + unit);
             gl.bind_texture(glow::TEXTURE_2D, None);
@@ -321,7 +331,7 @@ impl Renderer {
         }
 
         if let (Some(post), Some(target)) = (&self.post, target) {
-            post.finish(gl, target, f, screen, viewport);
+            post.finish(gl, target, f, effects, screen, viewport);
         }
         self.draw_lines(gl, f);
         gl.bind_vertex_array(None);
@@ -329,25 +339,88 @@ impl Renderer {
         gl.disable(glow::DEPTH_TEST);
     }
 
-    /// The see-through parts in view, far to near: (which part, which copy).
-    fn see_through(&self, f: &RenderFrame, lists: &mut Vec<u32>) -> Vec<(usize, Run)> {
-        let mut found: Vec<(f32, usize, usize)> = vec![];
-        for (i, item) in f.items.iter().enumerate().filter(|(_, item)| item.in_view) {
-            for (p, part) in self.store.parts(&item.mesh).iter().enumerate() {
-                if part.material.see_through() {
-                    let at = if item.joints.is_some() { item.center } else { item.model.transform_point3(part.center) };
-                    found.push((at.distance_squared(f.cam_pos), i, p));
+    /// What lets things behind it show through, from far to near.
+    fn veils(&self, f: &RenderFrame, lists: &mut Vec<u32>) -> Veils {
+        let view_proj = f.proj * f.view;
+        let (mut parts, mut blocks) = (vec![], vec![]);
+        for (item, thing) in f.items.iter().enumerate().filter(|(_, item)| item.in_view) {
+            let all = self.store.parts(&thing.mesh);
+            for (i, part) in all.iter().enumerate().filter(|(_, part)| part.material.see_through()) {
+                blocks.push(if thing.joints.is_some() {
+                    // moved by a skeleton: anywhere around the whole
+                    let r = Vec3::splat(thing.radius);
+                    Block::new(&Mat4::from_translation(thing.center), [-r, r], &view_proj)
+                } else {
+                    Block::new(&thing.model, part.bounds, &view_proj)
+                });
+                parts.push((i, Run { item, first: lists.len() as i32, count: 1 }));
+                lists.push(item as u32);
+            }
+        }
+        let dots: Vec<(Vec3, f32)> = f.particles.iter().map(|p| (p.pos, p.size + p.vel.length())).collect();
+        let (steps, order) = order::far_to_near(&blocks, &dots, order::eye(&f.view, f.flat()), &view_proj);
+        Veils { parts, steps, corners: corners(f, order.iter().map(|i| &f.particles[*i as usize])) }
+    }
+
+    /// Draws what lets things behind it show through: each colour covers what is there as much as
+    /// its last number says. `depth`: how far what is solid is, to make particles soft.
+    unsafe fn draw_veils(&self, draw: &Drawing, f: &RenderFrame, veils: &Veils, depth: Option<glow::Texture>, post_on: bool) {
+        let gl = draw.gl;
+        gl.enable(glow::BLEND);
+        gl.depth_mask(false);
+        gl.blend_func_separate(glow::ONE, glow::ONE_MINUS_SRC_ALPHA, glow::ZERO, glow::ONE_MINUS_SRC_ALPHA);
+        if !veils.corners.is_empty() {
+            self.ready_particles(gl, f, veils, depth, post_on);
+        }
+        // the faces of one side of a part, or (`None`) all of them
+        let part = |i: usize, hidden: Option<u32>| {
+            let (part, run) = &veils.parts[i];
+            let (part, item) = (&draw.parts(run)[*part], &f.items[run.item]);
+            self.mesh.choose(gl);
+            gl.front_face(if item.mirrored() { glow::CW } else { glow::CCW });
+            match hidden {
+                Some(side) => {
+                    gl.enable(glow::CULL_FACE);
+                    gl.cull_face(side);
+                }
+                None => gl.disable(glow::CULL_FACE),
+            }
+            self.use_material(gl, &part.material, item);
+            draw.part(&self.mesh, part, run);
+        };
+        for step in &veils.steps {
+            match step {
+                Step::Backs(i) => part(*i, Some(glow::FRONT)),
+                Step::Fronts(i) => part(*i, Some(glow::BACK)),
+                Step::Whole(i) => part(*i, None),
+                Step::Dots(some) => {
+                    self.fx.choose(gl);
+                    gl.disable(glow::CULL_FACE);
+                    gl.bind_vertex_array(Some(self.fx_corners.0));
+                    gl.draw_arrays(glow::TRIANGLES, (some.start * DOT) as i32, (some.len() * DOT) as i32);
                 }
             }
         }
-        found.sort_by(|a, b| b.0.total_cmp(&a.0));
-        found
-            .into_iter()
-            .map(|(_, item, part)| {
-                lists.push(item as u32);
-                (part, Run { item, first: lists.len() as i32 - 1, count: 1 })
-            })
-            .collect()
+    }
+
+    /// Sends the particles, and tells their program about the frame.
+    unsafe fn ready_particles(&self, gl: &glow::Context, f: &RenderFrame, veils: &Veils, depth: Option<glow::Texture>, post_on: bool) {
+        let p = &self.fx;
+        p.choose(gl);
+        p.mat4(gl, "u_view_proj", &(f.proj * f.view));
+        p.int(gl, "u_post", post_on as i32);
+        // light on smoke: the ambient plus some of the sun
+        let sun = f.dir_lights.first().map(|l| l.1).unwrap_or([0.0; 3]);
+        p.vec3(gl, "u_light", [0, 1, 2].map(|i| (f.ambient[i] * 1.6 + sun[i] * 0.5).clamp(0.25, 1.6)));
+        p.int(gl, "u_soft", depth.is_some() as i32);
+        p.picture(gl, "u_depth", 3, depth.or(Some(self.store.white)));
+        // from the depth in the picture to metres ahead of the camera, and where these begin
+        let inv = f.proj.inverse();
+        let near = inv * Vec4::new(0.0, 0.0, -1.0, 1.0);
+        p.vec4(gl, "u_metres", [inv.z_axis.z, inv.w_axis.z, inv.z_axis.w, inv.w_axis.w]);
+        p.float(gl, "u_near", -near.z / near.w);
+        gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.fx_corners.1));
+        gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes(&veils.corners), glow::STREAM_DRAW);
     }
 
     unsafe fn draw_sky(&self, gl: &glow::Context, f: &RenderFrame, post_on: bool) {
@@ -440,59 +513,6 @@ impl Renderer {
         }
     }
 
-    /// Soft sprites facing the camera, smoke behind glow.
-    unsafe fn draw_particles(&self, gl: &glow::Context, f: &RenderFrame, post_on: bool) {
-        if f.particles.is_empty() {
-            return;
-        }
-        let inv = f.view.inverse();
-        let (right, up) = (inv.x_axis.truncate(), inv.y_axis.truncate());
-        let mut order: Vec<&crate::fx::Sprite> = f.particles.iter().collect();
-        // covering particles far to near; glowing ones need no order
-        order.sort_by(|a, b| (a.glow as u8).cmp(&(b.glow as u8)).then(b.pos.distance_squared(f.cam_pos).total_cmp(&a.pos.distance_squared(f.cam_pos))));
-        let split = order.iter().position(|p| p.glow).unwrap_or(order.len());
-        let fwd = -inv.z_axis.truncate();
-        let mut corners: Vec<f32> = Vec::with_capacity(order.len() * 60);
-        for sp in &order {
-            // stretched along the motion as seen on screen, or turned by its angle
-            let along = sp.vel - fwd * sp.vel.dot(fwd);
-            let (r, u) = if along.length() > 0.001 {
-                let dir = along.normalize();
-                let side = fwd.cross(dir).normalize_or_zero();
-                (dir * (sp.size + along.length()), side * sp.size)
-            } else if sp.angle != 0.0 {
-                let (s, c) = sp.angle.sin_cos();
-                ((right * c + up * s) * sp.size, (up * c - right * s) * sp.size)
-            } else {
-                (right * sp.size, up * sp.size)
-            };
-            let quad = [(sp.pos - r - u, 0.0, 0.0), (sp.pos + r - u, 1.0, 0.0), (sp.pos + r + u, 1.0, 1.0), (sp.pos - r + u, 0.0, 1.0)];
-            // the shape, and a stable per-particle seed so smoke/flames do not strobe on reorder
-            let shape = sp.shape as f32 + (sp.seed % 61) as f32 * 8.0;
-            let c = sp.color;
-            for k in [0, 1, 2, 0, 2, 3] {
-                let (p, s, t) = quad[k];
-                corners.extend_from_slice(&[p.x, p.y, p.z, c[0], c[1], c[2], c[3], s, t, shape]);
-            }
-        }
-        let p = &self.fx;
-        p.choose(gl);
-        p.mat4(gl, "u_view_proj", &(f.proj * f.view));
-        p.int(gl, "u_post", post_on as i32);
-        // light on smoke: the ambient plus some of the sun
-        let sun = f.dir_lights.first().map(|l| l.1).unwrap_or([0.0; 3]);
-        p.vec3(gl, "u_light", [0, 1, 2].map(|i| (f.ambient[i] * 1.6 + sun[i] * 0.5).clamp(0.25, 1.6)));
-        gl.bind_vertex_array(Some(self.fx_corners.0));
-        gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.fx_corners.1));
-        gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes(&corners), glow::STREAM_DRAW);
-        gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
-        p.int(gl, "u_glow", 0);
-        gl.draw_arrays(glow::TRIANGLES, 0, (split * 6) as i32);
-        gl.blend_func(glow::ONE, glow::ONE);
-        p.int(gl, "u_glow", 1);
-        gl.draw_arrays(glow::TRIANGLES, (split * 6) as i32, ((order.len() - split) * 6) as i32);
-    }
-
     /// Lines of the editor: grid, camera gizmos, colliders.
     unsafe fn draw_lines(&self, gl: &glow::Context, f: &RenderFrame) {
         if f.lines.is_empty() {
@@ -509,4 +529,37 @@ impl Renderer {
         gl.draw_arrays(glow::LINES, 0, (f.lines.len() / 7) as i32);
         gl.depth_mask(true);
     }
+}
+
+/// The corners of particles, which look at the camera: 11 numbers each.
+fn corners<'a>(f: &RenderFrame, dots: impl Iterator<Item = &'a Sprite>) -> Vec<f32> {
+    let inv = f.view.inverse();
+    let (right, up, fwd) = (inv.x_axis.truncate(), inv.y_axis.truncate(), -inv.z_axis.truncate());
+    let mut out = vec![];
+    for sp in dots {
+        // stretched along the motion as seen on screen, or turned by its angle
+        let along = sp.vel - fwd * sp.vel.dot(fwd);
+        let (r, u) = if along.length() > 0.001 {
+            let dir = along.normalize();
+            let side = fwd.cross(dir).normalize_or_zero();
+            (dir * (sp.size + along.length()), side * sp.size)
+        } else if sp.angle != 0.0 {
+            let (s, c) = sp.angle.sin_cos();
+            ((right * c + up * s) * sp.size, (up * c - right * s) * sp.size)
+        } else {
+            (right * sp.size, up * sp.size)
+        };
+        let quad = [(sp.pos - r - u, 0.0, 0.0), (sp.pos + r - u, 1.0, 0.0), (sp.pos + r + u, 1.0, 1.0), (sp.pos - r + u, 0.0, 1.0)];
+        // its shape, whether it glows, and a number that stays its own, so that smoke and flames do
+        // not flicker when the order changes
+        let kind = sp.shape as f32 + sp.glow as u8 as f32 * 8.0 + (sp.seed % 61) as f32 * 16.0;
+        // how far from something solid it starts to go away
+        let soft = (sp.size * 0.5).clamp(0.02, 1.0);
+        let c = sp.color;
+        for k in [0, 1, 2, 0, 2, 3] {
+            let (p, s, t) = quad[k];
+            out.extend_from_slice(&[p.x, p.y, p.z, c[0], c[1], c[2], c[3], s, t, kind, soft]);
+        }
+    }
+    out
 }

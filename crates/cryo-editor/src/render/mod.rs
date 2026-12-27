@@ -7,6 +7,7 @@ mod batch;
 mod cells;
 mod gpu;
 mod lamps;
+mod order;
 mod post;
 mod renderer;
 mod shaders;

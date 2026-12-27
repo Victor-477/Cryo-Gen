@@ -1,8 +1,9 @@
 //! Pictures drawn by the renderer without a window (see `offscreen.rs`), and what must be seen in them.
 
 use crate::assets::{finish_map, model_of, Assets, FinishPart, Material, SubMesh, TextureData};
+use crate::fx::Sprite;
 use crate::offscreen::{camera, Canvas, Picture};
-use crate::render::RenderFrame;
+use crate::render::{Quality, RenderFrame};
 use crate::scene::{LightKind, Scene, Shape};
 use crate::skel::{Channel, SkClip, Skeleton, Skin, SkinData, Target};
 use glam::{Mat4, Quat, Vec2, Vec3};
@@ -557,4 +558,138 @@ fn shadows_of_lamps_are_kept_until_something_moves_in_them() {
     s.scene.get_mut(first_lamp).unwrap().position.y += 0.1;
     let (all, _) = draw(&mut s);
     assert!(all > moved, "{all} {moved}");
+}
+
+/// A puff of smoke, a spot of light...
+fn puff(at: Vec3, size: f32, color: [f32; 4], glow: bool) -> Sprite {
+    Sprite { pos: at, size, color, glow, shape: 0, vel: Vec3::ZERO, angle: 0.0, seed: 0 }
+}
+
+/// Coloured glass that shows its colour as it is, so that what is seen can be reckoned.
+fn stained(color: [f32; 3], opacity: f32) -> Material {
+    Material { color, opacity, unlit: true, ..Default::default() }
+}
+
+#[test]
+fn panes_show_what_is_behind_them_from_both_sides() {
+    let Some(mut s) = Stage::new() else { return };
+    // a red pane 12 m long, whose middle is far to the side, and a blue one behind it
+    s.model("red", vec![square(Vec2::new(6.0, 0.5), stained([1.0, 0.0, 0.0], 0.5))], Vec3::new(5.4, 0.0, 0.0));
+    s.model("blue", vec![square(Vec2::splat(0.5), stained([0.0, 0.0, 1.0], 0.5))], Vec3::new(0.0, 0.0, -0.5));
+    // half of what is ahead, and half of the other half of what is behind
+    for (z, [r, b]) in [(3.0, [127.5, 63.75]), (-3.5, [63.75, 127.5])] {
+        s.eye.z = z;
+        let p = s.draw();
+        p.keep(&format!("panes_{z}"));
+        assert!(near(p.mean(0.5, 0.5, 2), [r, 0.0, b], 2.0), "from {z}: {:?}", p.mean(0.5, 0.5, 2));
+    }
+    // a puff between the two takes its place, and so does one ahead of both
+    let green = [0.0, 1.0, 0.0, 0.5];
+    s.scene.ambient = [1.0; 3];
+    for (z, [r, g, b]) in [(-0.25, [127.5, 63.75, 31.9]), (0.4, [63.75, 127.5, 31.9]), (-1.2, [127.5, 31.9, 63.75])] {
+        s.eye.z = 3.0;
+        for quality in [Quality::High, Quality::Low] {
+            let mut f = s.frame();
+            f.quality = quality;
+            // (the light of the scene on smoke is never stronger than this)
+            f.particles = vec![puff(Vec3::new(0.0, 0.0, z), 0.4, green.map(|c| c / 1.6), false)];
+            f.particles[0].color[3] = 0.5;
+            let p = s.canvas.draw(&f);
+            p.keep(&format!("puff_{z}_{quality:?}"));
+            assert!(near(p.mean(0.5, 0.5, 1), [r, g, b], 5.0), "puff at {z}, {quality:?}: {:?}", p.mean(0.5, 0.5, 1));
+        }
+    }
+}
+
+#[test]
+fn a_glass_box_shows_its_inside() {
+    let Some(mut s) = Stage::new() else { return };
+    // the faces in the order in which they would hide what is in the box: the ones ahead first
+    let face = |turn: Quat, color: [f32; 3]| {
+        let mut m = square(Vec2::splat(0.5), stained(color, 0.5));
+        for c in m.vertices.chunks_exact_mut(8) {
+            let p = turn * (Vec3::new(c[0], c[1], 0.5));
+            c[..3].copy_from_slice(&p.to_array());
+        }
+        m
+    };
+    let mut all = face(Quat::IDENTITY, [1.0; 3]);
+    for turn in [Quat::from_rotation_y(std::f32::consts::PI), Quat::from_rotation_y(1.5708), Quat::from_rotation_y(-1.5708)] {
+        let m = face(turn, [1.0; 3]);
+        let first = all.vertices.len() as u32 / 8;
+        all.vertices.extend(m.vertices);
+        all.indices.extend(m.indices.iter().map(|i| i + first));
+    }
+    // red ahead, green behind: a texture whose left half goes to both would do, so each side has its own
+    let texture = halves([255, 0, 0], [0, 255, 0]);
+    for (i, c) in all.vertices.chunks_exact_mut(8).enumerate() {
+        c[6] = if i / 4 == 0 { 0.25 } else { 0.75 };
+    }
+    all.material = Material { texture: Some(texture), ..stained([1.0; 3], 0.5) };
+    s.model("box", vec![all], Vec3::ZERO);
+    let ball = s.shape(Shape::Sphere, Vec3::ZERO, Vec3::splat(0.3));
+    let look = s.scene.get_mut(ball).unwrap().mesh.as_mut().unwrap();
+    (look.color, look.unlit) = ([0.0, 0.0, 1.0], true);
+    let p = s.draw();
+    p.keep("glass_box");
+    // the ball through the red face, and beside it the green face through the red one
+    assert!(near(p.mean(0.5, 0.5, 1), [127.5, 0.0, 127.5], 3.0), "{:?}", p.mean(0.5, 0.5, 1));
+    let (u, v) = seen_at(&mut s, Vec3::new(0.0, 0.33, 0.5));
+    assert!(near(p.mean(u, v, 0), [127.5, 63.75, 0.0], 3.0), "{:?}", p.mean(u, v, 0));
+    // from behind, the other way around
+    s.eye.z = -3.0;
+    let p = s.draw();
+    assert!(near(p.mean(u, v, 0), [63.75, 127.5, 0.0], 3.0), "{:?}", p.mean(u, v, 0));
+}
+
+#[test]
+fn smoke_goes_through_a_wall_without_an_edge() {
+    let Some(mut s) = Stage::sized(320, 240) else { return };
+    // a wall at a slant, that cuts a puff in half
+    let wall = s.shape(Shape::Cube, Vec3::ZERO, Vec3::new(6.0, 6.0, 0.1));
+    s.scene.get_mut(wall).unwrap().rotation = Vec3::new(0.0, 50.0, 0.0);
+    s.scene.get_mut(wall).unwrap().mesh.as_mut().unwrap().color = [0.0; 3];
+    s.scene.ambient = [1.0; 3];
+    let mut step = |quality: Quality, name: &str| {
+        let mut f = s.frame();
+        f.quality = quality;
+        f.particles = vec![puff(Vec3::ZERO, 1.0, [1.0, 1.0, 1.0, 0.9], false)];
+        let p = s.canvas.draw(&f);
+        p.keep(name);
+        // the largest jump from one pixel to the next, along the middle
+        let row: Vec<f32> = (0..p.w).map(|x| p.at(x, p.h / 2)[0]).collect();
+        assert!(row.iter().any(|c| *c > 60.0), "the smoke is seen: {row:?}");
+        row.windows(2).map(|w| (w[0] - w[1]).abs()).fold(0.0, f32::max)
+    };
+    let (soft, hard) = (step(Quality::High, "smoke_soft"), step(Quality::Low, "smoke_hard"));
+    assert!(soft < 20.0 && hard > 80.0, "{soft} {hard}");
+}
+
+#[test]
+fn a_picture_drawn_apart_looks_the_same() {
+    let Some(mut s) = Stage::sized(240, 180) else { return };
+    s.sun(Vec3::new(0.5, -1.0, -0.6), 0.8);
+    s.scene.ambient = [0.3, 0.3, 0.4];
+    for (shape, at, size, color) in [(Shape::Plane, Vec3::NEG_Y, Vec3::splat(20.0), [0.4, 0.5, 0.3]), (Shape::Sphere, Vec3::ZERO, Vec3::splat(1.6), [0.8, 0.3, 0.2])] {
+        let id = s.shape(shape, at, size);
+        s.scene.get_mut(id).unwrap().mesh.as_mut().unwrap().color = color;
+    }
+    (s.scene.sky_top, s.scene.sky_horizon) = ([0.2, 0.4, 0.8], [0.7, 0.7, 0.6]);
+    for relief in [0.0, 1.0] {
+        s.scene.relief = relief;
+        let straight = s.draw();
+        // a puff too faint to be seen sends the picture through an image of its own
+        let mut f = s.frame();
+        f.particles = vec![puff(Vec3::new(0.0, 1.0, 1.0), 0.1, [1.0, 1.0, 1.0, 0.001], false)];
+        let apart = s.canvas.draw(&f);
+        let mut f = s.frame();
+        f.render_scale = 0.7;
+        let smaller = s.canvas.draw(&f);
+        smaller.keep(&format!("smaller_{relief}"));
+        for (name, p, most) in [("apart", &apart, 1.0), ("smaller", &smaller, 4.0)] {
+            // (all but the edges, which are smoother there)
+            let far = straight.rgb.iter().zip(&p.rgb).filter(|(a, b)| (0..3).any(|i| a[i].abs_diff(b[i]) as f32 > most)).count();
+            assert!(far < straight.rgb.len() / 15, "{name}, relief {relief}: {far} pixels are different");
+        }
+    }
 }

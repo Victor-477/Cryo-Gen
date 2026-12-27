@@ -57,7 +57,7 @@ Se só der para fazer cinco coisas, sugiro: **1.1** (salvamento automático), **
 | 3.2 ✅ | **Sombras em cascata** (melhoria) | Um mapa só para o sol: perto fica borrado ou longe fica sem sombra | 3 ou 4 cascatas com transição | Sombra nítida a 2 m e presente a 100 m na mesma vista | M |
 | 3.3 ✅ | **Desenho instanciado** (melhoria) | Cada objeto é uma chamada de desenho, mesmo quando é cópia | Agrupar por malha e material | 5 000 cópias de uma árvore em poucas chamadas (medido no Profiler) | M |
 | 3.4 ✅ | **Mais luzes** (melhoria) | 16 luzes locais por vista, 16 blocos de sombra | Luzes por região da tela; sombras estáticas guardadas | 100 tochas visíveis sem luz piscando ao andar | G |
-| 3.5 | **Transparência ordenada e partículas suaves** (melhoria) | Malhas translúcidas não são ordenadas entre si; partículas cortam em linha reta nas paredes | Ordenar as malhas por distância; suavizar as partículas pela profundidade | Dois vidros, um atrás do outro, ficam certos dos dois lados; fumaça atravessa uma parede sem aresta | P |
+| 3.5 ✅ | **Transparência ordenada e partículas suaves** (melhoria) | Malhas translúcidas não são ordenadas entre si; partículas cortam em linha reta nas paredes | Ordenar as malhas por distância; suavizar as partículas pela profundidade | Dois vidros, um atrás do outro, ficam certos dos dois lados; fumaça atravessa uma parede sem aresta | P |
 | 3.6 | **Suavização de bordas temporal** (novo) | Só MSAA, que não cobre brilhos nem folhas | TAA com opção nas Configurações gráficas | Grades e folhas param de cintilar | M |
 | 3.7 | **Decalques** (novo) | Marcas de tiro e sangue exigem malhas à mão | Componente Decalque projetado | O Outpost marca as paredes com tiros | P |
 

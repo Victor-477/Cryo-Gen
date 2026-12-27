@@ -333,7 +333,12 @@ void main() {
         albedo = mix(albedo, tint * rock, steepness);
     }
     // unlit things (flames, lamps, screens) glow when there is bloom
-    if (u_mode == 1) { frag = u_post == 1 ? vec4(pow(albedo, vec3(2.2)) * 3.0, 0.0) : vec4(albedo, 1.0); return; }
+    if (u_mode == 1) {
+        vec3 c = u_post == 1 ? pow(albedo, vec3(2.2)) * 3.0 : albedo;
+        float a = u_opacity * tex_alpha;
+        frag = see_through ? vec4(c * a, a) : vec4(c, 1.0 - float(u_post));
+        return;
+    }
     vec3 base = pow(max(albedo, vec3(0.0)), vec3(2.2));
     // models can carry vertices without a normal: the face itself tells where it looks
     vec3 n = dot(v_normal, v_normal) > 1e-12 ? normalize(v_normal) : safe_normal(cross(dFdx(v_world), dFdy(v_world)), vec3(0.0, 1.0, 0.0));
@@ -425,13 +430,14 @@ void main() {
     vec3 own = u_emissive;
     if (u_has_glow == 1) own *= pow(texture(u_glow, v_uv).rgb, vec3(2.2));
     col += own;
-    // see-through materials turn more opaque at grazing angles, like real glass
+    // see-through materials turn more opaque at grazing angles, like real glass; their colour is
+    // sent already multiplied by how much of it is seen
     float alpha = see_through ? mix(u_opacity, 1.0, pow(1.0 - ndv, 4.0)) * tex_alpha : 1.0;
     if (u_post == 1) {
         // post-processing does the tone curve; this pass stays in linear light
         float fd = length(u_cam - v_world) * u_fog;
         col = mix(col, pow(u_fog_color, vec3(2.2)), 1.0 - exp(-fd * fd));
-        frag = vec4(col, see_through ? alpha : reflectivity);
+        frag = vec4(col * alpha, see_through ? alpha : reflectivity);
         return;
     }
     if (u_relief > 0.0) {
@@ -444,7 +450,7 @@ void main() {
     col = pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2));
     float fog_d = length(u_cam - v_world) * u_fog;
     col = mix(col, u_fog_color, 1.0 - exp(-fog_d * fog_d));
-    frag = vec4(col, alpha);
+    frag = vec4(col * alpha, alpha);
 }
 "#;
 
@@ -452,17 +458,22 @@ pub const FX_VS: &str = r#"
 in vec3 a_pos;
 in vec4 a_color;
 in vec2 a_uv;
-in float a_shape;
+in vec2 a_kind;
 uniform mat4 u_view_proj;
 out vec4 v_color;
 out vec2 v_uv;
 flat out int v_shape;
-out float v_seed;
+flat out int v_glow;
+flat out float v_seed;
+flat out float v_soft;
 void main() {
     v_color = a_color;
     v_uv = a_uv;
-    v_shape = int(a_shape + 0.5) & 7;
-    v_seed = floor(a_shape / 8.0);
+    int kind = int(a_kind.x + 0.5);
+    v_shape = kind & 7;
+    v_glow = (kind >> 3) & 1;
+    v_seed = float(kind >> 4);
+    v_soft = a_kind.y;
     gl_Position = u_view_proj * vec4(a_pos, 1.0);
 }
 "#;
@@ -471,11 +482,17 @@ pub const FX_FS: &str = r#"
 in vec4 v_color;
 in vec2 v_uv;
 flat in int v_shape;
-in float v_seed;
+flat in int v_glow;
+flat in float v_seed;
+flat in float v_soft; // how far it is from something solid when that starts to hide it
 out vec4 frag;
 uniform int u_post;
-uniform int u_glow;
 uniform vec3 u_light;
+// how deep in the picture what is solid is, and the numbers that turn that into metres
+uniform int u_soft;
+uniform sampler2D u_depth;
+uniform vec4 u_metres;
+uniform float u_near;
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 // 1 up to `near`, falling smoothly to 0 at `far` (smoothstep with its limits swapped is undefined)
 float fall(float far, float near, float x) { return 1.0 - smoothstep(near, far, x); }
@@ -483,6 +500,11 @@ float noise(vec2 p) {
     vec2 i = floor(p), f = fract(p);
     vec2 u = f * f * (3.0 - 2.0 * f);
     return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
+}
+// how far ahead of the camera something is
+float ahead(float depth) {
+    vec2 p = (depth * 2.0 - 1.0) * u_metres.xz + u_metres.yw;
+    return -p.x / p.y;
 }
 void main() {
     vec2 q = v_uv * 2.0 - 1.0;
@@ -511,13 +533,21 @@ void main() {
     } else {
         a = fall(1.0, 0.25, d);
     }
+    // the noise of smoke and flames must not reach the edges of the square that they are drawn in
+    if (v_shape == 2 || v_shape == 5) a *= fall(1.0, 0.7, max(abs(q.x), abs(q.y)));
     a *= v_color.a;
+    if (u_soft == 1) {
+        // it goes away little by little into what is solid, and before it touches the camera
+        float own = ahead(gl_FragCoord.z), solid = ahead(texelFetch(u_depth, ivec2(gl_FragCoord.xy), 0).r);
+        a *= clamp(min(solid - own, own - u_near) / v_soft, 0.0, 1.0);
+    }
     if (a < 0.003) discard;
     vec3 c = v_color.rgb;
     // smoke and dust take the light of the scene; glowing particles make their own
-    if (u_glow == 0) c *= u_light;
-    if (u_post == 1) c = pow(max(c, vec3(0.0)), vec3(2.2)) * (u_glow == 1 ? 4.0 : 1.0);
-    frag = u_glow == 1 ? vec4(c * a, 1.0) : vec4(c, a);
+    if (v_glow == 0) c *= u_light;
+    if (u_post == 1) c = pow(max(c, vec3(0.0)), vec3(2.2)) * (v_glow == 1 ? 4.0 : 1.0);
+    // what glows is added to what is behind it; the rest covers it
+    frag = vec4(c * a, v_glow == 1 ? 0.0 : a);
 }
 "#;
 

@@ -253,6 +253,7 @@ footer { margin-top: 70px; color: var(--muted); font-size: .86rem; border-top: 1
 <tr><td>Glow</td><td>Parts with a light of their own: screens, eyes, lava.</td><td><code>map_Ke</code></td></tr>
 </table></div>
 <p>In <code>.gltf</code> and <code>.glb</code> files they are the maps of the format's standard material, with the strength of the occlusion and of the relief, the brightness of the glow, materials without shading, and pictures moved, turned or scaled over the surface. In <code>.fbx</code> files they are those of the physical materials of 3ds Max, Maya and Blender. Choosing a texture in the Inspector takes the place of the colour map and keeps the others.</p>
+<p><b>Glass, water and whatever else lets things show through</b> has an opacity below 1: <code>d</code> or <code>Tr</code> in <code>.mtl</code> files, the Blend mode of glTF, the opacity of FBX. These parts are drawn from far to near, together with the particles: a window shows what is behind it (another window, smoke) from both sides, and a glass box shows what is in it. Each part of a model counts as one thing, so give two panes that can be seen through each other different materials, or make them two objects.</p>
 <h3 id="fbx">FBX models</h3>
 <p>FBX files from Blender, Maya, 3ds Max, Mixamo and most tools load directly (binary or text, FBX 6 and 7): meshes with one material per part, with their <a href="#maps">colours, numbers and maps</a> (embedded in the file, or next to it or in a <code>textures</code> folder), skeletons with skin weights, and every animation take as a clip (a single take named "mixamo.com" or "Take 001" is named after the file). Models come in standing up and in metres whatever axes and units they were saved with.</p>
 <h3 id="compressed">Compressed textures</h3>
@@ -788,7 +789,7 @@ save.set(<span class="s">"checkpoint"</span>, <span class="s">"scenes/Level2.cry
 <ul>
   <li><b>Emission</b>: particles per second, a burst when a cycle starts, cycle length and repeat, the shape it emits from (point, sphere, box, cone up the object's Y axis, ring), most alive at once.</li>
   <li><b>Motion</b>: speed and life (lowest and highest), gravity (negative falls, positive rises like hot air), drag, spin, following the object when it moves, bouncing on the ground at a height.</li>
-  <li><b>Look</b>: sprite (soft, spark stretched along its motion, billowing smoke, star, ring, flame), size and colour from start to end, opacity, glowing (adds light) or covering (smoke and dust take the scene's light).</li>
+  <li><b>Look</b>: sprite (soft, spark stretched along its motion, billowing smoke, star, ring, flame), size and colour from start to end, opacity, glowing (adds light) or covering (smoke and dust take the scene's light). Particles go away little by little where they meet a wall or the ground, and before they touch the camera (not with <b>Low</b> graphics).</li>
   <li><b>Light</b>: a flickering light at the emitter in its start colour (torches and campfires light what is around them).</li>
   <li><b>Save as effect…</b> writes a <code>.cryofx</code> file in <code>effects/</code>: Create &gt; Effect lists it, scripts play it.</li>
 </ul>

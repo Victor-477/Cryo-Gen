@@ -223,8 +223,8 @@ pub struct GpuMesh {
     pub material: Material,
     /// Index of the skin whose joints move this mesh.
     pub skin: Option<usize>,
-    /// The middle of the part, in the space of the model.
-    pub center: Vec3,
+    /// The lowest and the highest corners of a box around the part, in the space of the model.
+    pub bounds: [Vec3; 2],
 }
 
 impl GpuMesh {
@@ -239,8 +239,8 @@ impl GpuMesh {
         gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, bytes(indices), glow::STATIC_DRAW);
         attributes(gl, sizes);
         gl.bind_vertex_array(None);
-        let center = middle(corners, sizes.iter().sum::<i32>() as usize);
-        Ok(GpuMesh { vao, buffers, count: indices.len() as i32, material, skin: None, center })
+        let bounds = bounds(corners, sizes.iter().sum::<i32>() as usize);
+        Ok(GpuMesh { vao, buffers, count: indices.len() as i32, material, skin: None, bounds })
     }
 
     unsafe fn delete(&self, gl: &glow::Context) {
@@ -505,16 +505,16 @@ unsafe fn upload(gl: &glow::Context, s: &SubMesh, has_skeleton: bool) -> Result<
     Ok(mesh)
 }
 
-/// The middle of the box around the corners of a mesh, each made of `size` numbers.
-fn middle(corners: &[f32], size: usize) -> Vec3 {
+/// The box around the corners of a mesh, each made of `size` numbers.
+fn bounds(corners: &[f32], size: usize) -> [Vec3; 2] {
     let (mut min, mut max) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
     for c in corners.chunks_exact(size) {
         let p = Vec3::new(c[0], c[1], c[2]);
         (min, max) = (min.min(p), max.max(p));
     }
     if min.is_finite() && max.is_finite() {
-        (min + max) * 0.5
+        [min, max]
     } else {
-        Vec3::ZERO
+        [Vec3::ZERO; 2]
     }
 }
