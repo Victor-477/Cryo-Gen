@@ -255,15 +255,41 @@ fn unsaved_work_is_never_thrown_away_without_asking() {
 #[test]
 fn a_script_being_edited_survives_opening_another() {
     let mut b = Bot::new("script");
-    b.st().open_script("scripts/Player.cryo");
-    b.st().editor.text.push_str("\n# mine");
-    b.st().ask(Pending::Script("scripts/Player.cryo".into()));
-    assert!(b.st().editor.text.ends_with("# mine"), "opening it again keeps the changes");
-    b.st().ask(Pending::Script("scripts/Coin.cryo".into()));
+    let player = "scripts/Player.cryo".to_string();
+    b.st().open_script(&player);
+    b.st().editor.text.push_str("\n// mine");
+    b.st().open_script(&player);
+    assert!(b.st().editor.text.ends_with("// mine"), "opening it again keeps the changes");
+    b.st().open_script("scripts/Coin.cryo");
     b.frames(2);
-    b.click("Save");
     assert_eq!(b.st().editor.path.as_deref(), Some("scripts/Coin.cryo"));
-    assert!(std::fs::read_to_string(b.dir.join("scripts/Player.cryo")).unwrap().ends_with("# mine"));
+    assert!(b.sees("Player.cryo *") && b.sees("Coin.cryo"), "one tab for each: {:?}", b.texts);
+    assert_eq!(b.st().dirty_scripts(), [player.clone()]);
+    // a click brings it back as it was; closing it asks
+    b.click("Player.cryo *");
+    assert!(b.st().editor.text.ends_with("// mine"));
+    let close = |b: &mut Bot| {
+        b.st().ask(Pending::CloseScript("scripts/Player.cryo".into()));
+        b.frames(2);
+    };
+    close(&mut b);
+    assert!(b.sees("Save the changes?"));
+    b.click("Cancel");
+    assert!(b.st().editor.dirty() && b.st().script_tabs.len() == 2);
+    close(&mut b);
+    b.click("Save");
+    let on_disk = |b: &Bot| std::fs::read_to_string(b.dir.join("scripts/Player.cryo")).unwrap();
+    assert!(on_disk(&b).ends_with("// mine"));
+    assert_eq!(b.st().editor.path.as_deref(), Some("scripts/Coin.cryo"), "the one beside it is in front");
+    // Ctrl+S writes all of them
+    b.st().open_script(&player);
+    b.st().editor.text.push_str("\n// more");
+    b.st().open_script("scripts/Coin.cryo");
+    b.st().editor.text.push_str("\n// too");
+    b.cmd(Key::S);
+    assert!(b.st().dirty_scripts().is_empty() && on_disk(&b).ends_with("// more"));
+    assert!(std::fs::read_to_string(b.dir.join("scripts/Coin.cryo")).unwrap().ends_with("// too"));
+    assert_eq!(b.errors(), Vec::<String>::new());
 }
 
 #[test]
@@ -530,18 +556,26 @@ fn objects_in_a_parent_squashed_flat_stay_where_they_are() {
     assert!(crate::scene::inverse_of(glam::Mat4::from_scale(Vec3::new(1.0, 0.0, 1.0))).is_none());
 }
 
-/// A user who clicks, drags and types at random: nothing may crash the editor.
-/// `CRYO_MONKEY=steps` and `CRYO_SEED=n` try other walks.
-fn monkey(mut b: Bot, seed: u64) {
-    let var = |n: &str| std::env::var(n).ok().and_then(|v| v.parse::<u64>().ok());
-    let steps = var("CRYO_MONKEY").unwrap_or(250);
-    let mut state = seed.wrapping_add(var("CRYO_SEED").unwrap_or(0) * 1000).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
-    let mut rnd = move |n: usize| {
+fn number_from(name: &str, or: u64) -> u64 {
+    std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or)
+}
+
+/// Numbers at random below the one given. `CRYO_SEED=n` tries others.
+fn dice(seed: u64) -> impl FnMut(usize) -> usize {
+    let mut state = seed.wrapping_add(number_from("CRYO_SEED", 0) * 1000).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    move |n: usize| {
         state ^= state << 13;
         state ^= state >> 7;
         state ^= state << 17;
         (state >> 11) as usize % n
-    };
+    }
+}
+
+/// A user who clicks, drags and types at random: nothing may crash the editor.
+/// `CRYO_MONKEY=steps` and `CRYO_SEED=n` try other walks.
+fn monkey(mut b: Bot, seed: u64) {
+    let steps = number_from("CRYO_MONKEY", 250);
+    let mut rnd = dice(seed);
     let keys = [
         Key::Delete, Key::Escape, Key::Enter, Key::Tab, Key::Space, Key::A, Key::B, Key::D, Key::E, Key::F, Key::G, Key::I, Key::L, Key::M, Key::N,
         Key::O, Key::R, Key::U, Key::W, Key::X, Key::Num1, Key::Num2, Key::Num3, Key::F1, Key::F4, Key::F5, Key::F9, Key::F10, Key::ArrowUp, Key::ArrowDown,
@@ -1222,4 +1256,488 @@ fn the_debugger_follows_the_steps_into_a_shared_file() {
     b.key(Key::F5);
     b.frames(4);
     assert!(b.st().debug_open && b.sees("hh"));
+}
+
+/// The editor on a script of its own, with the keyboard in the code (the cursor at the `|`).
+fn writing(name: &str, marked: &str) -> Bot {
+    let dir = folder(name);
+    let mut b = Bot::on(dir.clone(), None);
+    std::fs::write(dir.join("scripts/A.cryo"), marked.replacen('|', "", 1)).unwrap();
+    crate::project::invalidate_file_cache();
+    b.st().open_script("scripts/A.cryo");
+    b.st().go_to_place(&crate::complete::Place { file: None, at: marked.find('|').unwrap() }, 0);
+    b.frames(3);
+    b
+}
+
+/// Types as on a keyboard: one letter per frame, Enter for a line break.
+fn type_in(b: &mut Bot, text: &str) {
+    for c in text.chars() {
+        match c {
+            '\n' => b.key(Key::Enter),
+            c => b.frame(vec![Event::Text(c.to_string())]),
+        }
+    }
+    b.frames(2);
+}
+
+/// What is selected in the code, or the word at the cursor.
+fn selected(b: &mut Bot) -> String {
+    let ctx = b.ctx.clone();
+    b.st().code_word(&ctx).unwrap_or_default()
+}
+
+fn code(b: &mut Bot) -> String {
+    b.st().editor.text.clone()
+}
+
+#[test]
+fn writing_a_script_with_suggestions() {
+    let mut b = writing("suggest", "script A {\n    var speed = 5\n    |\n}\n");
+    // an event is written whole, with the cursor inside
+    type_in(&mut b, "on upd");
+    assert!(b.sees("on update(dt: num)") || b.sees("on update(dt)"), "{:?}", b.texts);
+    b.key(Key::Enter);
+    assert_eq!(code(&mut b), "script A {\n    var speed = 5\n    on update(dt) {\n        \n    }\n}\n");
+    // a member of a known type, a call with what it takes, a name of the project
+    type_in(&mut b, "if input.dow");
+    b.key(Key::Tab);
+    assert!(b.sees("down(key: text): bool"), "{:?}", b.texts);
+    type_in(&mut b, "\"spa");
+    b.key(Key::Enter);
+    type_in(&mut b, ") {\n");
+    type_in(&mut b, "self.posi");
+    b.key(Key::Tab);
+    type_in(&mut b, ".x += sp");
+    b.key(Key::Enter);
+    let expected = "script A {\n    var speed = 5\n    on update(dt) {\n        if input.down(\"space\") {\n            self.position.x += speed\n        }\n    }\n}\n";
+    assert_eq!(code(&mut b), expected);
+    assert!(b.st().editor.problems.is_empty() && b.sees("no errors"), "{:?}", b.st().editor.problems);
+    // Enter on a name already written is a new line; Esc closes the list and then leaves the code
+    type_in(&mut b, "\n");
+    assert!(code(&mut b).contains("speed\n            \n"));
+    type_in(&mut b, "sp");
+    assert!(b.find("speed").is_some());
+    b.key(Key::Escape);
+    assert!(b.find("speed").is_none() && b.ctx.egui_wants_keyboard_input(), "{:?}", b.texts);
+    b.key(Key::Escape);
+    assert!(!b.ctx.egui_wants_keyboard_input());
+    // everything typed can be undone
+    b.st().go_to_place(&crate::complete::Place { file: None, at: 0 }, 0);
+    b.frames(3);
+    for _ in 0..80 {
+        b.cmd(Key::Z);
+    }
+    assert_eq!(code(&mut b), "script A {\n    var speed = 5\n    \n}\n");
+    assert_eq!(b.errors(), Vec::<String>::new());
+}
+
+#[test]
+fn quick_keys_keep_their_order() {
+    // many keys in one frame, as in a slow one: the ones the editor treats itself wait for the others
+    let mut b = writing("quick", "script A {\n    on start() {\n        |\n    }\n}\n");
+    let key = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    let text = |t: &str| Event::Text(t.into());
+    b.frame(vec![text("l"), text("e"), text("t"), text(" "), text("a"), text(" "), text("="), text(" "), text("("), text("1"), text(")"), key(Key::Enter), text("l"), text("o"), text("g"), text("("), text("a")]);
+    b.frames(8);
+    assert_eq!(code(&mut b), "script A {\n    on start() {\n        let a = (1)\n        log(a)\n    }\n}\n");
+    b.frame(vec![key(Key::ArrowLeft), key(Key::Backspace), key(Key::Backspace), text("x")]);
+    b.frames(8);
+    assert_eq!(code(&mut b), "script A {\n    on start() {\n        let a = (1)\n        loxa)\n    }\n}\n");
+}
+
+#[test]
+fn finding_and_replacing_in_the_open_script() {
+    let mut b = writing("find", "|script A {\n    var hp = 5\n    on start() {\n        hp = hp + HP\n    }\n}\n");
+    b.cmd(Key::F);
+    type_in(&mut b, "hp");
+    assert!(b.sees("4 found"), "{:?}", b.texts);
+    b.key(Key::Enter);
+    assert!(b.sees("1 of 4") && selected(&mut b) == "hp");
+    b.key(Key::F3);
+    b.key(Key::F3);
+    b.key(Key::F3);
+    assert!(b.sees("4 of 4") && selected(&mut b) == "HP", "{:?}", b.texts);
+    b.key(Key::F3);
+    assert!(b.sees("1 of 4"), "it goes around");
+    b.click("Aa");
+    b.click("\"ab\"");
+    assert!(b.sees("1 of 3"));
+    // replacing: one, then the others, and all of them in one undo
+    b.cmd(Key::H);
+    let field = b.find("Replace with").unwrap();
+    b.click_at(field.center());
+    type_in(&mut b, "life");
+    b.click("Replace");
+    assert_eq!(code(&mut b).matches("life").count(), 1);
+    b.click("Replace all");
+    assert_eq!(code(&mut b), "script A {\n    var life = 5\n    on start() {\n        life = life + HP\n    }\n}\n");
+    b.st().go_to_place(&crate::complete::Place { file: None, at: 0 }, 0);
+    b.frames(2);
+    b.cmd(Key::Z);
+    b.cmd(Key::Z);
+    assert_eq!(code(&mut b).matches("hp").count(), 2, "only the last replacement is undone:\n{}", code(&mut b));
+    // going to a line
+    b.cmd(Key::G);
+    type_in(&mut b, "4\n");
+    type_in(&mut b, "x");
+    assert!(code(&mut b).contains("\nx        hp"), "{}", code(&mut b));
+    // Esc closes the search and gives the keyboard back to the code, with what was found selected
+    b.cmd(Key::F);
+    b.key(Key::Enter);
+    b.key(Key::Escape);
+    assert!(!b.sees("Replace with") && selected(&mut b) == "hp", "{:?}", b.texts);
+    type_in(&mut b, "z");
+    assert!(code(&mut b).contains("\nx        z = hp"), "{}", code(&mut b));
+}
+
+#[test]
+fn finding_and_replacing_in_every_script() {
+    let mut b = writing("findall", "|script A {\n    on start() { emit(\"zap\") }\n}\n");
+    let dir = b.dir.clone();
+    std::fs::write(dir.join("scripts/B.cryo"), "script B {\r\n    on zap() { log(\"zap\") }\r\n}\r\n").unwrap();
+    crate::project::invalidate_file_cache();
+    b.st().open_script("scripts/Coin.cryo");
+    b.st().editor.text.push_str("\n// zap here");
+    let shift = Modifiers::COMMAND | Modifiers::CTRL | Modifiers::SHIFT;
+    b.frame(vec![Event::Key { key: Key::F, physical_key: None, pressed: true, repeat: false, modifiers: shift }]);
+    b.frames(2);
+    b.st().find_all.query.what = "zap".into();
+    b.frames(3);
+    assert!(b.sees("4 in 3 file(s)"), "{:?}", b.texts);
+    let hit = b.texts.iter().find(|t| t.0.contains("on zap() {")).expect("the line is shown").1;
+    b.click_at(hit.center());
+    assert_eq!(b.st().editor.path.as_deref(), Some("scripts/B.cryo"), "a click opens the place");
+    b.st().find_all.with = "boom".into();
+    b.st().replace_everywhere();
+    b.frames(2);
+    let on_disk = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
+    assert!(on_disk("scripts/A.cryo").contains("emit(\"boom\")"));
+    assert_eq!(on_disk("scripts/B.cryo"), "script B {\r\n    on boom() { log(\"boom\") }\r\n}\r\n", "its lines still end as in Windows");
+    assert!(!on_disk("scripts/Coin.cryo").contains("boom"), "what was being written is not saved by this");
+    assert!(b.st().open_text("scripts/Coin.cryo").unwrap().ends_with("// boom here"));
+    b.click("↶ Undo (3 files)");
+    assert!(on_disk("scripts/A.cryo").contains("zap") && !on_disk("scripts/B.cryo").contains("boom"));
+    assert!(b.st().open_text("scripts/Coin.cryo").unwrap().ends_with("// zap here"));
+    // from the keyboard: what is written, Enter to the first one, Esc closes
+    let find = |b: &mut Bot| {
+        b.frame(vec![Event::Key { key: Key::F, physical_key: None, pressed: true, repeat: false, modifiers: shift }]);
+        b.frames(2);
+    };
+    find(&mut b);
+    type_in(&mut b, "emit\n");
+    assert_eq!(b.st().editor.path.as_deref(), Some("scripts/A.cryo"));
+    assert_eq!(selected(&mut b), "emit");
+    find(&mut b);
+    b.key(Key::Escape);
+    b.frames(2);
+    assert!(!b.st().find_all.open && !b.sees("Replace all"));
+    assert_eq!(b.errors(), Vec::<String>::new());
+}
+
+#[test]
+fn going_to_a_definition_and_back() {
+    let mut b = writing("goto", "use \"scripts/util.cryo\"\nscript A {\n    on start() { let a = ha|lf(4) }\n}\n");
+    std::fs::write(b.dir.join("scripts/util.cryo"), "script Util {\n    // Half of it\n    fn half(x) { return x / 2 }\n}\n").unwrap();
+    b.st().check_script();
+    b.key(Key::F12);
+    b.frames(2);
+    assert_eq!(b.st().editor.path.as_deref(), Some("scripts/util.cryo"));
+    assert_eq!(selected(&mut b), "half");
+    b.mods = Modifiers::ALT;
+    b.key(Key::ArrowLeft);
+    b.mods = Modifiers::NONE;
+    b.frames(2);
+    assert_eq!(b.st().editor.path.as_deref(), Some("scripts/A.cryo"));
+    // resting on a name explains it
+    let at = b.texts.iter().find(|t| t.0.starts_with("use \"scripts/util")).unwrap().1;
+    let letter = b.ctx.fonts_mut(|f| f.glyph_width(&egui::FontId::monospace(13.5), '0'));
+    let row = b.ctx.fonts_mut(|f| f.row_height(&egui::FontId::monospace(13.5)));
+    let name = Pos2::new(at.left() + letter * 26.5, at.top() + row * 2.5);
+    b.frame(vec![Event::PointerMoved(name)]);
+    b.frames(40);
+    assert!(b.sees("Half of it"), "{:?}", b.texts);
+    // Ctrl+click goes there too
+    b.mods = Modifiers::COMMAND | Modifiers::CTRL;
+    b.click_at(name);
+    b.mods = Modifiers::NONE;
+    b.frames(2);
+    assert_eq!(b.st().editor.path.as_deref(), Some("scripts/util.cryo"));
+}
+
+#[test]
+fn breakpoints_follow_their_lines() {
+    let mut b = writing("follow", "script A {\n    on update(dt) {|\n        let a = 1\n        let b = a + 1\n    }\n}\n");
+    let id = b.st().scene.entities[0].id;
+    b.st().scene.get_mut(id).unwrap().script = Some(crate::scene::ScriptRef { path: "scripts/A.cryo".into(), props: Default::default() });
+    b.st().toggle_breakpoint("scripts/A.cryo", 4);
+    let lines = |b: &mut Bot| -> Vec<usize> { b.st().breakpoints.get("scripts/A.cryo").map(|s| s.keys().copied().collect()).unwrap_or_default() };
+    type_in(&mut b, "\nlog(1)\n");
+    assert_eq!(code(&mut b), "script A {\n    on update(dt) {\n        log(1)\n        \n        let a = 1\n        let b = a + 1\n    }\n}\n");
+    assert_eq!(lines(&mut b), [6]);
+    // the game has the saved file: it still stops at the same instruction while the text changes
+    b.st().start_play();
+    b.st().breakpoints.clear();
+    b.frames(3);
+    b.st().go_to_place(&crate::complete::Place { file: None, at: 0 }, 0);
+    b.frames(2);
+    type_in(&mut b, "// one\n// two\n");
+    b.st().toggle_breakpoint("scripts/A.cryo", 8);
+    b.frames(3);
+    assert!(b.st().debug_open && b.st().editor.dirty());
+    assert_eq!(b.st().debug_line("scripts/A.cryo"), Some(8), "`let b` where it is now");
+    let stopped = b.st().play.as_ref().unwrap().rt.debug_hit.as_ref().unwrap().place(0).map(|p| p.1);
+    assert_eq!(stopped, Some(6), "and where the game has it");
+    // deleting a line above brings it up; deleting its own takes it out
+    b.st().stop_play();
+    b.st().breakpoints = [("scripts/A.cryo".to_string(), [(8, String::new())].into())].into();
+    let cut = |b: &mut Bot, line: &str| {
+        let at = code(b).find(line).unwrap();
+        b.st().go_to_place(&crate::complete::Place { file: None, at }, line.len());
+        b.frames(3);
+        b.key(Key::Delete);
+    };
+    cut(&mut b, "        log(1)\n        \n");
+    assert_eq!(lines(&mut b), [6]);
+    cut(&mut b, "        let b = a + 1\n");
+    assert_eq!(code(&mut b), "// one\n// two\nscript A {\n    on update(dt) {\n        let a = 1\n    }\n}\n");
+    assert_eq!(lines(&mut b), Vec::<usize>::new());
+}
+
+/// Someone who writes, selects, undoes and searches at random in two scripts.
+#[test]
+fn random_clicks_and_typing_never_break_the_script_tab() {
+    let mut b = writing("scribble", "// ação 😀\nuse \"scripts/B.cryo\"\nscript A {\n    var vida = 5\n    on update(dt) {\n        |vida = perto(vida) // é\n    }\n}\n");
+    std::fs::write(b.dir.join("scripts/B.cryo"), "script B {\r\n    fn perto(x) {\r\n        return x + 1\r\n    }\r\n}\r\n").unwrap();
+    crate::project::invalidate_file_cache();
+    let mut rnd = dice(3);
+    let bits = [
+        "self.", "input.", "scene.find(\"", "if ", "vida", "perto(", "on up", "ção", "😀", "é", "(", ")", "[", "]", "{", "}", "\"", "/", "*", ".", ",", " ", "  ", "1", "=", "\\", "f\"{vida",
+        "state ", "goto ", "use \"", "e\u{301}", "//",
+    ];
+    let keys = [
+        Key::Enter, Key::Enter, Key::Tab, Key::Backspace, Key::Backspace, Key::Delete, Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown, Key::Home, Key::End, Key::PageUp, Key::PageDown,
+        Key::Escape, Key::F3, Key::F12,
+    ];
+    let with_ctrl = [
+        Key::Z, Key::Z, Key::Z, Key::Y, Key::A, Key::F, Key::H, Key::G, Key::D, Key::S, Key::Slash, Key::Space, Key::Backspace, Key::Delete, Key::ArrowLeft, Key::ArrowRight, Key::Home, Key::End,
+    ];
+    let view = egui::Rect::from_min_max(Pos2::new(250.0, 100.0), Pos2::new(1100.0, 640.0));
+    for step in 0..number_from("CRYO_MONKEY", 250) * 2 {
+        let here = format!("step {step}");
+        let mut place = || Pos2::new(view.left() + rnd(view.width() as usize) as f32, view.top() + rnd(view.height() as usize) as f32);
+        let (from, to) = (place(), place());
+        b.mods.shift = rnd(5) == 0;
+        match rnd(24) {
+            0..=8 => b.frame(vec![Event::Text(bits[rnd(bits.len())].into())]),
+            9..=13 => b.key(keys[rnd(keys.len())]),
+            14..=16 => b.cmd(with_ctrl[rnd(with_ctrl.len())]),
+            17 => b.frame(vec![Event::Paste(["a\r\nb\r\n", "\n\n", "vida\n    é", "}", "\t\tx"][rnd(5)].into())]),
+            18 => b.click_at(from),
+            19 => b.press_at(from, PointerButton::Secondary),
+            20 => {
+                let modifiers = b.mods;
+                let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers };
+                b.frame(vec![Event::PointerMoved(from), button(from, true)]);
+                b.frame(vec![Event::PointerMoved(to)]);
+                b.frame(vec![button(to, false)]);
+            }
+            21 => {
+                let delta = egui::vec2(rnd(200) as f32 - 100.0, rnd(400) as f32 - 200.0);
+                b.frame(vec![Event::PointerMoved(from), Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, phase: egui::TouchPhase::Move, modifiers: Modifiers::NONE }]);
+            }
+            22 => {
+                let line = rnd(code(&mut b).matches('\n').count() + 1) + 1;
+                let file = b.st().editor.path.clone();
+                file.iter().for_each(|f| b.st().toggle_breakpoint(f, line));
+            }
+            _ => match rnd(4) {
+                0 => b.st().open_script("scripts/B.cryo"),
+                1 => {
+                    let file = ["scripts/A.cryo", "scripts/B.cryo"][rnd(2)];
+                    std::fs::write(b.dir.join(file), format!("script Outside {{\n    var é = {step}\n}}\n")).unwrap();
+                    b.st().watch_now();
+                }
+                2 => {
+                    crate::i18n::set_lang(crate::i18n::Lang::ALL[rnd(2)]);
+                    b.st().check_script();
+                }
+                _ => b.st().open_script("scripts/A.cryo"),
+            },
+        }
+        b.mods = Modifiers::NONE;
+        b.frames(1);
+        assert_eq!(b.id_clashes(), Vec::<&str>::new(), "{here}");
+        // every breakpoint is in a line of its file, here and in the game
+        for (all, saved) in [(b.st().breakpoints.clone(), false), (b.st().saved_breakpoints(), true)] {
+            for s in b.st().open_scripts() {
+                let text = if saved { &s.saved } else { &s.text };
+                let lines = text.matches('\n').count() + 1;
+                let marks = s.path.as_ref().and_then(|p| all.get(p)).into_iter().flat_map(|m| m.keys());
+                marks.for_each(|m| assert!((1..=lines).contains(m), "{here}: line {m} of {lines} (saved: {saved}) in {text:?}"));
+            }
+        }
+        if b.st().editor.path.is_none() {
+            b.st().open_script("scripts/A.cryo");
+        }
+    }
+    crate::i18n::set_lang(crate::i18n::Lang::En);
+}
+
+#[test]
+fn a_click_on_a_line_number_marks_that_line() {
+    let body = |n: usize| (0..n).map(|i| format!("        log({i})\n")).collect::<String>();
+    let mut b = writing("numbers", &format!("|script A {{\n    on start() {{\n\n{}    }}\n}}\n", body(400)));
+    let marks = |b: &mut Bot| -> Vec<usize> { b.st().breakpoints.get("scripts/A.cryo").map(|s| s.keys().copied().collect()).unwrap_or_default() };
+    for line in [380, 205, 12] {
+        let at = code(&mut b).find(&format!("log({})", line - 4)).unwrap();
+        b.st().go_to_place(&crate::complete::Place { file: None, at }, 0);
+        b.frames(40); // (the text slides there)
+        b.click(&line.to_string());
+        assert_eq!(marks(&mut b), [line]);
+        b.click(&line.to_string());
+        assert!(marks(&mut b).is_empty());
+    }
+    b.st().go_to_place(&crate::complete::Place { file: None, at: 0 }, 0);
+    b.frames(40);
+    // where nothing is done, it is the next line where something is; at the end, the last one
+    b.click("1");
+    assert_eq!(marks(&mut b), [4]);
+    b.click("4");
+    b.st().go_to_place(&crate::complete::Place { file: None, at: 1 << 20 }, 0);
+    b.frames(40);
+    b.click("405");
+    assert_eq!(marks(&mut b), [403]);
+}
+
+#[test]
+fn what_is_under_the_pointer_is_explained() {
+    let mut b = writing("explain", "|script A {\n    // How many lives\n    var lives = 5\n    on start() {\n        lives = min(lives, 3)\n        lives = lives + wrong\n    }\n}\n");
+    let rest = |b: &mut Bot, pos: Pos2| {
+        b.frame(vec![Event::PointerMoved(Pos2::new(700.0, 600.0))]);
+        b.frames(80);
+        b.frame(vec![Event::PointerMoved(pos)]);
+        b.frames(80);
+    };
+    let left = b.find("5").unwrap().left_top(); // (the number of the line)
+    let step = b.find("6").unwrap().top() - left.y;
+    let code_left = b.texts.iter().find(|t| t.0.starts_with("script A {")).unwrap().1.left();
+    let letter = 8.0;
+    let at = |line: f32, column: f32| Pos2::new(code_left + column * letter, left.y + (line - 5.0) * step + 5.0);
+    rest(&mut b, Pos2::new(left.x + 2.0, left.y + 5.0));
+    let help = b.texts.iter().find(|t| t.0.contains("Click a line number")).unwrap_or_else(|| panic!("{:?}", b.texts)).1;
+    assert!((help.top() - left.y).abs() < 60.0, "beside the pointer: {help:?}");
+    rest(&mut b, at(5.0, 9.0));
+    assert!(b.sees("How many lives") && b.sees("line 3"), "{:?}", b.texts);
+    rest(&mut b, at(5.0, 17.0));
+    assert!(b.sees("The smallest") || b.sees("min("), "{:?}", b.texts);
+    rest(&mut b, at(6.0, 25.0));
+    assert!(b.sees("⛔"), "{:?}", b.texts);
+}
+
+#[test]
+fn a_script_changed_by_another_program() {
+    let mut b = writing("outside", "|script A {\n}\n");
+    let file = b.dir.join("scripts/A.cryo");
+    let look = |b: &mut Bot| {
+        b.st().watch_now();
+        b.frames(2);
+    };
+    std::fs::write(&file, "// new\nscript A {\n}\n").unwrap();
+    look(&mut b);
+    assert!(code(&mut b).starts_with("// new") && !b.st().editor.dirty());
+    // with work not saved it asks
+    b.st().editor.text.push_str("// mine");
+    std::fs::write(&file, "// other\nscript A {\n}\n").unwrap();
+    look(&mut b);
+    assert!(b.sees("Another program changed this file") && code(&mut b).ends_with("// mine"));
+    b.click("Keep mine");
+    look(&mut b);
+    assert!(!b.sees("Another program") && b.st().editor.dirty() && code(&mut b).ends_with("// mine"));
+    std::fs::write(&file, "// third\r\nscript A {\r\n}\r\n").unwrap();
+    look(&mut b);
+    b.click("Use the one on the disk");
+    assert_eq!(code(&mut b), "// third\nscript A {\n}\n");
+    assert!(!b.st().editor.dirty());
+    b.st().editor.text.push_str("// end\n");
+    b.st().save_script();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "// third\r\nscript A {\r\n}\r\n// end\r\n");
+}
+
+#[test]
+fn escape_in_the_code_does_not_stop_the_game() {
+    let mut b = writing("escape", "script A {\n    var speed = 5\n    |\n}\n");
+    b.st().start_play();
+    b.frames(3);
+    b.st().go_to_place(&crate::complete::Place { file: None, at: 33 }, 0);
+    b.frames(3);
+    type_in(&mut b, "va");
+    b.key(Key::Escape);
+    assert!(b.st().playing(), "closes the suggestions");
+    b.key(Key::Escape);
+    assert!(b.st().playing(), "leaves the code");
+    b.key(Key::Escape);
+    assert!(!b.st().playing());
+}
+
+/// The texts written in a Rust file: what is between quotes, out of the comments.
+fn texts_of_source(src: &str) -> String {
+    let mut out = String::new();
+    let mut rest = src;
+    while let Some(c) = rest.chars().next() {
+        let skip = |rest: &str, end: &str, from: usize| rest.get(from..).and_then(|r| r.find(end)).map_or(rest.len(), |n| from + n + end.len());
+        let n = if rest.starts_with("//") {
+            skip(rest, "\n", 0)
+        } else if rest.starts_with("'\"'") {
+            3
+        } else if rest.starts_with("r#\"") {
+            let n = skip(rest, "\"#", 3);
+            out += &rest[..n];
+            n
+        } else if c == '"' {
+            let mut end = 1;
+            while let Some(c) = rest[end..].chars().next() {
+                end += c.len_utf8();
+                match c {
+                    '\\' => end += rest[end..].chars().next().map_or(0, char::len_utf8),
+                    '"' => break,
+                    _ => {}
+                }
+            }
+            out += &rest[..end];
+            end
+        } else {
+            c.len_utf8()
+        };
+        rest = &rest[n..];
+    }
+    out
+}
+
+#[test]
+fn every_symbol_of_the_editor_can_be_drawn() {
+    assert_eq!(texts_of_source("a(\"é\\\"ç\") // \"ã\"\n'\"' \"ô\""), "\"é\\\"ç\"\"ô\"");
+    let ctx = egui::Context::default();
+    ctx.set_fonts(crate::app::fonts());
+    for _ in 0..2 {
+        ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let folders = ["src", "src/runtime", "template", "template/scripts", "template/ashen_scripts", "template/outpost_scripts"];
+    let mut files: Vec<PathBuf> = folders.iter().flat_map(|d| std::fs::read_dir(root.join(d)).unwrap()).map(|e| e.unwrap().path()).collect();
+    files.sort();
+    let mut missing = vec![];
+    for file in files.iter().filter(|f| f.extension().is_some_and(|e| e == "rs" || e == "txt" || e == "cryo") && !f.ends_with("app_tests.rs")) {
+        let text = std::fs::read_to_string(file).unwrap();
+        let text = if file.extension().is_some_and(|e| e == "rs") { texts_of_source(&text) } else { text };
+        let mut chars: Vec<char> = text.chars().filter(|c| !c.is_ascii()).collect();
+        chars.sort();
+        chars.dedup();
+        for font in [egui::FontId::proportional(13.0), egui::FontId::monospace(13.0)] {
+            // what no font has is drawn as the same little square
+            let drawn = |c: char| ctx.fonts_mut(|f| f.layout_no_wrap(c.to_string(), font.clone(), Color32::WHITE).rows[0].glyphs[0].uv_rect);
+            missing.extend(chars.iter().filter(|c| drawn(**c) == drawn('\u{10FFFD}')).map(|c| format!("{} {c} ({:x}) in {:?}", file.file_name().unwrap().to_string_lossy(), *c as u32, font.family)));
+        }
+    }
+    assert!(missing.is_empty(), "{missing:#?}");
 }

@@ -21,7 +21,7 @@ world_forward: vec3, read-only | The direction it faces in the world | A direç�
 world_right: vec3, read-only | Its right in the world | A direita dele no mundo
 world_up: vec3, read-only | Its up in the world | O cima dele no mundo
 name: text | Its name in the Hierarchy | O nome dele na Hierarquia
-tag: text | Its tag, to tell kinds of object apart | A etiqueta dele, para separar tipos de objeto
+tag: text<tag> | Its tag, to tell kinds of object apart | A etiqueta dele, para separar tipos de objeto
 parent: entity, read-only | The object it is inside of (`nil` at the top) | O objeto em que ele está dentro (`nil` se nenhum)
 visible: bool | Whether it is drawn. Hidden objects do not collide | Se é desenhado. Objetos escondidos não colidem
 color: vec3 | Colour of the mesh, each channel from 0 to 1 | Cor da malha, cada canal de 0 a 1
@@ -143,7 +143,7 @@ show(element: text<hud>, on: bool) | Shows or hides an element of the Game HUD |
 press(key: text<key>, seconds: num, name?: text) | The player must press a key in time | O jogador precisa apertar uma tecla a tempo
 mash(key: text<key>, times: num, seconds: num, name?: text) | The player must press it that many times | O jogador precisa apertar essa quantidade de vezes
 hold(key: text<key>, hold: num, seconds: num, name?: text) | The player must keep it down for `hold` seconds | O jogador precisa segurar por `hold` segundos
-sequence(keys: list<text>, seconds: num, name?: text) | The player must press the keys in order | O jogador precisa apertar as teclas em ordem
+sequence(keys: list<text<key>>, seconds: num, name?: text) | The player must press the keys in order | O jogador precisa apertar as teclas em ordem
 cancel() | Takes it off the screen, with no answer | Tira da tela, sem resposta
 active: bool, read-only | Whether one is on screen | Se há um na tela
 progress: num, read-only | How far it is, from 0 to 1 | Quanto já foi, de 0 a 1
@@ -156,7 +156,7 @@ has(item: text<item>): bool | Whether the player has one | Se o jogador tem um
 use(item: text<item>): bool | Uses one, with `on item_used(id)` | Usa um, com `on item_used(id)`
 equip(item: text<item>): bool | Wears a weapon, armour or trinket | Veste uma arma, armadura ou amuleto
 unequip(slot: text<slot>): bool | Takes off what is in "weapon", "armor" or "trinket" | Tira o que está em "weapon", "armor" ou "trinket"
-equipped(slot: text<slot>): text | What is worn there, or `nil` | O que está vestido ali, ou `nil`
+equipped(slot: text<slot>): text<item> | What is worn there, or `nil` | O que está vestido ali, ou `nil`
 open() | Opens the inventory | Abre o inventário
 items: list<item>, read-only | What is in the bag | O que há na bolsa
 
@@ -313,7 +313,7 @@ type(value: any): text | The name of its type | O nome do tipo dele
 format(pattern: text, ...): text | A text with each `{}` changed for a value | Um texto com cada `{}` trocado por um valor
 range(count: num): list<num> | The numbers from 0 to count - 1 | Os números de 0 a count - 1
 map(): map | An empty map | Um mapa vazio
-current_state(): text | The name of the state this script is in | O nome do estado em que o script está
+current_state(): text<state> | The name of the state this script is in | O nome do estado em que o script está
 state_time(): num | Seconds since that state began | Segundos desde que esse estado começou
 
 [events]
@@ -323,23 +323,23 @@ destroy() | When the object is destroyed, before it goes (not when the scene end
 collide(other: entity, normal: vec3) | Every frame two bodies touch; `normal.y` near 1 is standing on it | A cada quadro em que dois corpos se tocam; `normal.y` perto de 1 é estar em cima
 touch_start(other: entity) | Once, when two bodies begin to touch | Uma vez, quando dois corpos começam a se tocar
 touch_end(other: entity) | Once, when they stop touching | Uma vez, quando deixam de se tocar
-key_down(key: text) | A key or button was pressed | Uma tecla ou botão foi pressionado
-key_up(key: text) | A key or button was let go | Uma tecla ou botão foi solto
+key_down(key: text<key>) | A key or button was pressed | Uma tecla ou botão foi pressionado
+key_up(key: text<key>) | A key or button was let go | Uma tecla ou botão foi solto
 arrived() | A walk begun with `move_to` got there | Uma caminhada começada com `move_to` chegou
-animation_end(name: text) | An animation of the Timeline ended | Uma animação da Linha do tempo terminou
-video_end(file: text) | A video ended or was skipped | Um vídeo terminou ou foi pulado
+animation_end(name: text<clip>) | An animation of the Timeline ended | Uma animação da Linha do tempo terminou
+video_end(file: text<video>) | A video ended or was skipped | Um vídeo terminou ou foi pulado
 qte_success(name: text) | The player answered a quick time event | O jogador acertou um evento de reação
 qte_fail(name: text) | The player missed it | O jogador errou
 menu(arg: text) | A menu button with the action "Send event to scripts" | Um botão de menu com a ação "Enviar evento aos scripts"
-option_changed(id: text, value: any) | The player changed an option of the game | O jogador mudou uma opção do jogo
+option_changed(id: text<option>, value: any) | The player changed an option of the game | O jogador mudou uma opção do jogo
 level_up(level: num) | The player reached a level | O jogador chegou a um nível
-item_added(id: text, count: num) | Items went into the bag | Itens entraram na bolsa
-item_used(id: text) | An item was used | Um item foi usado
-equipped(slot: text, id: text) | An item was put on | Um item foi vestido
-unequipped(slot: text, id: text) | An item was taken off | Um item foi tirado
-talent_learned(id: text, rank: num) | A talent went up | Um talento subiu
-skill_learned(id: text) | A skill was learned | Uma habilidade foi aprendida
-skill(id: text) | A skill of the bar was pressed and was ready | Uma habilidade da barra foi pressionada e estava pronta
+item_added(id: text<item>, count: num) | Items went into the bag | Itens entraram na bolsa
+item_used(id: text<item>) | An item was used | Um item foi usado
+equipped(slot: text<slot>, id: text<item>) | An item was put on | Um item foi vestido
+unequipped(slot: text<slot>, id: text<item>) | An item was taken off | Um item foi tirado
+talent_learned(id: text<talent>, rank: num) | A talent went up | Um talento subiu
+skill_learned(id: text<skill>) | A skill was learned | Uma habilidade foi aprendida
+skill(id: text<skill>) | A skill of the bar was pressed and was ready | Uma habilidade da barra foi pressionada e estava pronta
 enter() | In a `state`: it began | Em um `state`: ele começou
 exit() | In a `state`: it is ending | Em um `state`: ele está terminando
 

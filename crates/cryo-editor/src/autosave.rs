@@ -22,6 +22,9 @@ pub struct Copy {
     scene: Option<(String, String)>,
     /// Prefabs open by themselves over the scene, one inside the other.
     prefabs: Vec<(String, String)>,
+    scripts: Vec<(String, String)>,
+    /// (what versions before 0.27 wrote)
+    #[serde(skip_serializing)]
     script: Option<(String, String)>,
     /// The mesh being modelled, and the entity it is on.
     mesh: Option<(u64, EditMesh)>,
@@ -44,7 +47,7 @@ impl State {
         if self.game_only || self.autosaved.found.is_some() {
             return;
         }
-        let dirty = self.history.dirty() || self.editor.dirty() || self.mesh_changes().is_some() || self.behind.iter().any(|b| b.history.dirty());
+        let dirty = self.history.dirty() || !self.dirty_scripts().is_empty() || self.mesh_changes().is_some() || self.behind.iter().any(|b| b.history.dirty());
         if !dirty {
             if self.autosaved.last.take().is_some() {
                 std::fs::remove_file(self.autosave_file()).ok();
@@ -68,7 +71,8 @@ impl State {
             time: SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
             scene: layers.next().flatten(),
             prefabs: layers.flatten().collect(),
-            script: self.editor.path.clone().filter(|_| self.editor.dirty()).map(|p| (p, self.editor.text.clone())),
+            scripts: self.dirty_scripts().into_iter().filter_map(|f| Some((f.clone(), self.open_text(&f)?.to_string()))).collect(),
+            script: None,
             mesh: self.mesh_changes().map(|(id, m)| (id, m.clone())),
         };
         let file = self.autosave_file();
@@ -95,14 +99,13 @@ impl State {
         let Ok(text) = std::fs::read_to_string(self.autosave_file()) else { return };
         let Ok(mut copy) = serde_json::from_str::<Copy>(&text) else { return };
         // what reached the disk some other way is not news
-        let same = |f: &Option<(String, String)>| f.as_ref().map(|(p, t)| std::fs::read_to_string(self.project_dir.join(p)).ok().as_ref() == Some(t)).unwrap_or(true);
-        if same(&copy.scene) && copy.mesh.is_none() {
+        let same = |(p, t): &(String, String)| std::fs::read_to_string(self.project_dir.join(p)).ok().as_ref() == Some(t);
+        if copy.scene.as_ref().is_some_and(same) && copy.mesh.is_none() {
             copy.scene = None;
         }
-        if same(&copy.script) {
-            copy.script = None;
-        }
-        if copy.scene.is_none() && copy.script.is_none() && copy.prefabs.is_empty() {
+        copy.scripts.extend(copy.script.take());
+        copy.scripts.retain(|s| !same(s));
+        if copy.scene.is_none() && copy.scripts.is_empty() && copy.prefabs.is_empty() {
             std::fs::remove_file(self.autosave_file()).ok();
             return;
         }
@@ -134,13 +137,8 @@ impl State {
                 self.history.reset(&self.scene, false);
             }
         }
-        if let Some((path, text)) = copy.script {
-            // (the file may be gone: then all of it is new)
-            let saved = std::fs::read_to_string(self.project_dir.join(&path)).unwrap_or_default();
-            self.editor.path = Some(path);
-            self.editor.saved = saved;
-            self.editor.text = text;
-            self.check_script();
+        for (path, text) in copy.scripts {
+            self.recover_script(&path, text);
         }
         if let Some((id, mesh)) = copy.mesh {
             self.resume_mesh_edit(id, mesh);
@@ -162,7 +160,7 @@ impl State {
             7200..=172_799 => tr!("{} hours ago", "há {} horas", ago / 3600),
             _ => tr!("{} days ago", "há {} dias", ago / 86_400),
         };
-        let mut files: Vec<String> = copy.scene.iter().chain(&copy.prefabs).chain(copy.script.iter()).map(|f| f.0.clone()).collect();
+        let mut files: Vec<String> = copy.scene.iter().chain(&copy.prefabs).chain(&copy.scripts).map(|f| f.0.clone()).collect();
         if copy.mesh.is_some() {
             files.push(tr!("the mesh being edited", "a malha em edição").to_string());
         }

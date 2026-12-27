@@ -895,8 +895,8 @@ impl State {
                     for (code, name, tip) in [
                         ("uv_left", "⇠", tr!("Slide the texture", "Desliza a textura")),
                         ("uv_up", "⇡", tr!("Slide the texture", "Desliza a textura")),
-                        ("uv_bigger", "＋", tr!("Bigger", "Maior")),
-                        ("uv_smaller", "－", tr!("Smaller", "Menor")),
+                        ("uv_bigger", "➕", tr!("Bigger", "Maior")),
+                        ("uv_smaller", "➖", tr!("Smaller", "Menor")),
                         ("uv_turn", "⟳", tr!("Turn 90°", "Girar 90°")),
                     ] {
                         if ui.button(name).on_hover_text(tip).clicked() {

@@ -26,6 +26,13 @@ pub struct Item {
     pt: &'static str,
 }
 
+impl Param {
+    /// `ignore?: entity`
+    pub fn written(&self) -> String {
+        format!("{}{}: {}", self.name, if self.optional { "?" } else { "" }, plain(self.ty))
+    }
+}
+
 impl Item {
     pub fn help(&self) -> &'static str {
         if crate::i18n::lang() == crate::i18n::Lang::Pt { self.pt } else { self.en }
@@ -33,12 +40,7 @@ impl Item {
 
     /// `(from: vec3, distance: num, ignore?: entity)`
     pub fn arguments(&self) -> String {
-        let mut list: Vec<String> = self
-            .params
-            .iter()
-            .flatten()
-            .map(|p| format!("{}{}: {}", p.name, if p.optional { "?" } else { "" }, plain(p.ty)))
-            .collect();
+        let mut list: Vec<String> = self.params.iter().flatten().map(Param::written).collect();
         if self.more {
             list.push("...".into());
         }
@@ -63,11 +65,12 @@ impl Item {
 }
 
 /// A type without what is said about it: `text<key>` is `text`, `list<entity>` stays.
-fn plain(ty: &str) -> String {
+pub fn plain(ty: &str) -> String {
     ty.split('|')
-        .map(|t| match t.split_once('<') {
-            Some(("text", _)) => "text",
-            _ => t,
+        .map(|t| match inside(t) {
+            ("text", _) => "text".to_string(),
+            ("list", item) if !item.is_empty() => format!("list<{}>", plain(item)),
+            _ => t.to_string(),
         })
         .collect::<Vec<_>>()
         .join("|")
@@ -76,7 +79,7 @@ fn plain(ty: &str) -> String {
 /// `text<key>` is `text` of `key`, `list<entity>` a `list` of `entity`.
 pub fn inside(ty: &str) -> (&str, &str) {
     match ty.split_once('<') {
-        Some((of, what)) => (of, what.trim_end_matches('>')),
+        Some((of, what)) => (of, what.strip_suffix('>').unwrap_or(what)),
         None => (ty, ""),
     }
 }
@@ -342,7 +345,7 @@ mod tests {
                 for t in used {
                     let (of, what) = inside(t);
                     assert!(types.contains(&of), "{at}: type {t}");
-                    assert!(of != "list" || what.is_empty() || types.contains(&what), "{at}: type {t}");
+                    assert!(of != "list" || what.is_empty() || types.contains(&inside(what).0), "{at}: type {t}");
                 }
                 // what may be left out comes last
                 let optional: Vec<bool> = i.params.iter().flatten().map(|p| p.optional).collect();

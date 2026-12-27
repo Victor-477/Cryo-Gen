@@ -1,7 +1,6 @@
 //! Editor panels: Hierarchy, Inspector, Content, Console and Script Editor.
 
 use crate::app::{PropCache, State, ACCENT};
-use crate::highlight::highlight;
 use crate::project::{self, SCENE_EXT, SCRIPT_EXT};
 use crate::runtime::{value_to_prop, LogLevel};
 use crate::scene::*;
@@ -605,7 +604,7 @@ impl State {
             }
 
             if let Some(a) = &mut e.agent {
-                let remove = component(ui, "agent", tr!("🧭 Nav Agent", "🧭 Agente de navegação"), |ui| {
+                let remove = component(ui, "agent", tr!("🚶 Nav Agent", "🚶 Agente de navegação"), |ui| {
                     row(ui, tr!("Speed", "Velocidade"), |ui| ui.add(num(&mut a.speed).speed(0.05).range(0.0..=50.0).suffix(" m/s")));
                     row(ui, tr!("Radius", "Raio"), |ui| ui.add(num(&mut a.radius).speed(0.01).range(0.05..=5.0).suffix(" m")));
                     row(ui, tr!("Stops at", "Para a"), |ui| ui.add(num(&mut a.stop_distance).speed(0.01).range(0.05..=10.0).suffix(" m")));
@@ -872,7 +871,7 @@ impl State {
                         e.emitter = crate::fx::effect("campfire");
                         ui.close();
                     }
-                    if e.agent.is_none() && ui.button(tr!("🧭 Nav Agent", "🧭 Agente de navegação")).clicked() {
+                    if e.agent.is_none() && ui.button(tr!("🚶 Nav Agent", "🚶 Agente de navegação")).clicked() {
                         e.agent = Some(Default::default());
                         ui.close();
                     }
@@ -915,7 +914,7 @@ impl State {
                 }
             }
             if let Some(rel) = open_script {
-                self.ask(crate::app::Pending::Script(rel));
+                self.open_script(&rel);
             }
         });
     }
@@ -975,7 +974,7 @@ impl State {
         });
 
         ui.add_space(8.0);
-        egui::CollapsingHeader::new(tr!("🧭 Navigation", "🧭 Navegação")).id_salt("nav_settings").default_open(self.show_nav).show(ui, |ui| {
+        egui::CollapsingHeader::new(tr!("🚶 Navigation", "🚶 Navegação")).id_salt("nav_settings").default_open(self.show_nav).show(ui, |ui| {
             ui.label(RichText::new(tr!(
                 "Where Nav Agents can walk, baked from the static colliders. Scripts: self.move_to(point), self.chase(entity), scene.path(a, b).",
                 "Onde os Nav Agents podem andar, calculado dos colisores estáticos. Scripts: self.move_to(ponto), self.chase(entidade), scene.path(a, b)."
@@ -1026,7 +1025,7 @@ impl State {
                 match project::create_script(&self.project_dir, "NewScript") {
                     Ok(rel) => {
                         self.browser_dir = "scripts".into();
-                        self.ask(crate::app::Pending::Script(rel));
+                        self.open_script(&rel);
                     }
                     Err(e) => self.error(tr!("Could not create the script: {e}", "Não foi possível criar o script: {e}")),
                 }
@@ -1174,7 +1173,7 @@ impl State {
             if is_dir {
                 go = Some(rel);
             } else if rel.ends_with(&format!(".{SCRIPT_EXT}")) {
-                self.ask(crate::app::Pending::Script(rel));
+                self.open_script(&rel);
             } else if rel.ends_with(&format!(".{}", crate::scene::PREFAB_EXT)) {
                 self.open_prefab(&rel);
             } else if rel.ends_with(&format!(".{SCENE_EXT}")) {
@@ -1235,105 +1234,6 @@ impl State {
                 };
                 ui.label(RichText::new(format!("{prefix}{}", line.text)).monospace().color(color));
             }
-        });
-    }
-
-    // ------------------------------------------------------------------
-    // Script editor
-    // ------------------------------------------------------------------
-    pub fn script_editor(&mut self, ui: &mut egui::Ui) {
-        let Some(path) = self.editor.path.clone() else {
-            ui.centered_and_justified(|ui| {
-                ui.label(RichText::new(tr!("Open a .cryo file from the Content tab (double-click)", "Abra um arquivo .cryo na aba Conteúdo (duplo clique)")).weak());
-            });
-            return;
-        };
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(&path).strong());
-            if ui.add_enabled(self.editor.dirty(), egui::Button::new(tr!("💾 Save", "💾 Salvar"))).on_hover_text("Ctrl+S").clicked() {
-                self.save_script();
-            }
-            match &self.editor.error {
-                None => ui.colored_label(Color32::from_rgb(110, 210, 130), tr!("✔ no errors", "✔ sem erros")),
-                Some(e) => ui.colored_label(Color32::from_rgb(240, 110, 110), format!("⛔ {e}")),
-            };
-        });
-        ui.separator();
-
-        let font = egui::FontId::monospace(13.5);
-        let error_line = self.editor.error.as_ref().map(|e| e.line);
-        let mut area = ScrollArea::both().auto_shrink([false, false]);
-        if let Some(line) = self.scroll_to_line.take() {
-            // keep the debugger's line a third of the way down
-            let row = ui.fonts_mut(|f| f.row_height(&font));
-            area = area.vertical_scroll_offset((line as f32 * row - ui.available_height() / 3.0).max(0.0));
-        }
-        area.show(ui, |ui| {
-            ui.horizontal_top(|ui| {
-                // line numbers, breakpoints (click a number) and the debugger's line
-                let lines = self.editor.text.matches('\n').count() + 1;
-                let marks = self.breakpoints.get(&path).cloned().unwrap_or_default();
-                let here = self.debug_line(&path);
-                let mut toggle = None;
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.add_space(2.0);
-                    let mut job = egui::text::LayoutJob::default();
-                    for n in 1..=lines {
-                        let color = if Some(n) == here {
-                            Color32::from_rgb(250, 210, 100)
-                        } else if Some(n) == error_line {
-                            Color32::from_rgb(240, 110, 110)
-                        } else {
-                            Color32::from_gray(110)
-                        };
-                        let mark = if Some(n) == here {
-                            ("▶", Color32::from_rgb(250, 210, 100))
-                        } else if marks.contains_key(&n) {
-                            ("●", Color32::from_rgb(235, 70, 70))
-                        } else {
-                            (" ", color)
-                        };
-                        job.append(mark.0, 0.0, egui::TextFormat::simple(font.clone(), mark.1));
-                        job.append(&format!("{n:>4}\n"), 0.0, egui::TextFormat::simple(font.clone(), color));
-                    }
-                    let resp = ui.add(egui::Label::new(job).sense(Sense::click())).on_hover_text(tr!(
-                        "Click a line number to stop the game there (breakpoint); the debugger opens when Play reaches it",
-                        "Clique no número de uma linha para o jogo parar ali (ponto de parada); o depurador abre quando o Play chega nela"
-                    ));
-                    if resp.clicked() {
-                        if let Some(pos) = resp.interact_pointer_pos() {
-                            let row = ui.fonts_mut(|f| f.row_height(&font)).max(1.0);
-                            let n = ((pos.y - resp.rect.top()) / row).floor() as usize + 1;
-                            if (1..=lines).contains(&n) {
-                                toggle = Some(n);
-                            }
-                        }
-                    }
-                });
-                if let Some(n) = toggle {
-                    self.toggle_breakpoint(&path, n);
-                }
-
-                let f = font.clone();
-                let mut layouter = move |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap: f32| {
-                    let mut job = highlight(buf.as_str(), f.clone());
-                    job.wrap.max_width = f32::INFINITY;
-                    ui.fonts_mut(|fonts| fonts.layout_job(job))
-                };
-                let resp = ui.add(
-                    egui::TextEdit::multiline(&mut self.editor.text)
-                        .code_editor()
-                        .font(font.clone())
-                        .desired_width(f32::INFINITY)
-                        .desired_rows(24)
-                        .frame(egui::Frame::NONE)
-                        .layouter(&mut layouter),
-                );
-                if resp.changed() {
-                    self.check_script();
-                }
-            });
         });
     }
 }

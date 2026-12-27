@@ -754,6 +754,28 @@ mod tests {
     }
 
     #[test]
+    fn where_the_debugger_can_stop() {
+        let src = "script T {\n var a = 1\n fn f(x) {\n\n  return x\n }\n on start() {\n  if a == 1 {\n   a = 2\n  } else if a == 2 {\n   a = 3\n  } else {\n   a = 4\n  }\n  match a {\n   1 => { a = 5 }\n   else => {\n    a = 6\n   }\n  }\n }\n state s {\n  on enter() {\n   for i in 0..2 {\n    f(i)\n   }\n  }\n }\n}";
+        let script = parse(src).unwrap();
+        assert_eq!(script.stops(), [5, 8, 9, 10, 11, 13, 15, 16, 18, 24, 25]);
+        // it does stop in each line it goes through
+        let script = Rc::new(script);
+        for (line, stops) in [(8, true), (9, true), (15, true), (18, true), (25, true), (5, true), (7, false), (14, false), (10, false)] {
+            let mut host = NullHost::new();
+            let mut inst = Instance::new(script.clone(), &mut host).unwrap();
+            inst.set_breakpoints(&[Breakpoint { file: None, line, condition: String::new() }]);
+            inst.call_event("start", &[], &mut host).unwrap();
+            assert_eq!(inst.debug.as_ref().is_some_and(|d| d.hit), stops, "line {line}");
+        }
+    }
+
+    #[test]
+    fn a_file_written_by_notepad_is_read() {
+        assert!(parse("\u{feff}script T {}").is_ok());
+        assert!(parse("script \u{feff}T {}").is_err());
+    }
+
+    #[test]
     fn what_is_asked_of_the_engine_is_listed() {
         let src = "script T {\n var own = 1\n fn mine(a) { return a }\n on start() {\n  let self_made = own + mine(PI)\n  self.position.x = input.axis(\"x\")\n  self.tag = lgo\n  if time.dt > min(1, 2) { bar(\"a\", 1) }\n }\n}";
         let list: Vec<(String, Ask, usize)> = asked(&parse(src).unwrap()).into_iter().map(|a| (a.name.to_string(), a.what, a.line)).collect();

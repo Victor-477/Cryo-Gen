@@ -12,13 +12,14 @@ mod extras;
 
 use crate::assets::{self, Assets};
 use crate::project;
+use crate::script_ui::ScriptEditor;
 use crate::settings::Settings;
 use crate::tutorial::{self, Focus};
 use crate::render::Renderer;
 use crate::runtime::{log, InputState, LogLevel, LogLine, Runtime};
 use crate::scene::{LightKind, Scene, Shape};
 use crate::viewport::{EditorCamera, GizmoDrag, Tool};
-use cryo_lang::{CryoError, Type, Value};
+use cryo_lang::{Type, Value};
 use eframe::egui::{self, Color32, Key, RichText};
 use egui_dock::{DockArea, DockState, NodeIndex, Style};
 use std::collections::HashMap;
@@ -52,25 +53,11 @@ pub struct Play {
 pub enum Pending {
     Scene(String),
     NewScene,
-    Script(String),
+    CloseScript(String),
     /// Back from a prefab opened by itself.
     LeavePrefab,
     Project(PathBuf),
     Quit,
-}
-
-#[derive(Default)]
-pub struct ScriptEditor {
-    pub path: Option<String>,
-    pub text: String,
-    pub saved: String,
-    pub error: Option<CryoError>,
-}
-
-impl ScriptEditor {
-    pub fn dirty(&self) -> bool {
-        self.text != self.saved
-    }
 }
 
 pub struct PropCache {
@@ -189,6 +176,11 @@ pub struct State {
     pub debug_step: usize,
     /// The script editor scrolls to show this line (the debugger's).
     pub scroll_to_line: Option<usize>,
+    /// The open scripts that are behind `editor`, and all of them in the order of their tabs.
+    pub scripts: Vec<ScriptEditor>,
+    pub script_tabs: Vec<String>,
+    pub code: crate::script_ui::Code,
+    pub find_all: crate::find::FindAll,
     /// The debugger step the editor last scrolled to.
     pub debug_scrolled: Option<usize>,
     /// When the running game last looked for new versions of its scripts.
@@ -296,6 +288,10 @@ impl State {
             debug_open: false,
             debug_step: 0,
             scroll_to_line: None,
+            scripts: vec![],
+            script_tabs: vec![],
+            code: Default::default(),
+            find_all: Default::default(),
             debug_scrolled: None,
             reloaded: None,
             show_profiler: false,
@@ -396,15 +392,19 @@ impl State {
     /// What would be lost if the editor let go of the open scene and script, by name.
     pub fn unsaved(&self, what: &Pending) -> Vec<String> {
         let mut out = vec![];
+        if let Pending::CloseScript(file) = what {
+            out.extend(self.dirty_scripts().into_iter().filter(|f| f == file));
+            return out;
+        }
         // while the game runs, the scene waiting behind it counts
-        if !matches!(what, Pending::Script(_)) && self.history.dirty() {
+        if self.history.dirty() {
             out.push(self.scene_path.clone());
         }
-        if !matches!(what, Pending::Script(_) | Pending::LeavePrefab) {
+        if !matches!(what, Pending::LeavePrefab) {
             out.extend(self.behind.iter().rev().filter(|b| b.history.dirty()).map(|b| b.scene_path.clone()));
         }
-        if !matches!(what, Pending::Scene(_) | Pending::NewScene | Pending::LeavePrefab) && self.editor.dirty() {
-            out.extend(self.editor.path.clone());
+        if !matches!(what, Pending::Scene(_) | Pending::NewScene | Pending::LeavePrefab) {
+            out.extend(self.dirty_scripts());
         }
         out
     }
@@ -415,13 +415,7 @@ impl State {
         if self.game_only {
             return self.go_on(what);
         }
-        if let Pending::Script(rel) = &what {
-            if self.editor.path.as_ref() == Some(rel) && self.editor.dirty() {
-                // already open, with changes: just show it
-                self.focus_tab = Some(Tab::Script);
-                return;
-            }
-        } else if !self.playing() {
+        if !matches!(what, Pending::CloseScript(_)) && !self.playing() {
             // the mesh being edited is saved as when leaving Edit Mesh mode in any other way
             self.finish_mesh_edit(true);
             self.note_changes();
@@ -443,7 +437,7 @@ impl State {
                 self.load_scene(&rel);
             }
             Pending::NewScene => self.new_scene(),
-            Pending::Script(rel) => self.open_script(&rel),
+            Pending::CloseScript(rel) => self.drop_script(&rel),
             Pending::Project(dir) => self.open_project(dir),
             Pending::Quit => {
                 self.forget_autosave();
@@ -459,10 +453,12 @@ impl State {
         match answer {
             None => return,
             Some(true) => {
-                if !matches!(what, Pending::Scene(_) | Pending::NewScene | Pending::LeavePrefab) && self.editor.dirty() {
-                    self.save_script();
+                match &what {
+                    Pending::Scene(_) | Pending::NewScene | Pending::LeavePrefab => {}
+                    Pending::CloseScript(file) => self.save_one_script(file),
+                    _ => self.save_scripts(),
                 }
-                if !matches!(what, Pending::Script(_)) {
+                if !matches!(what, Pending::CloseScript(_)) {
                     self.stop_play();
                     if what == Pending::LeavePrefab || self.leave_prefabs(true) {
                         if self.history.dirty() {
@@ -534,52 +530,6 @@ impl State {
         self.selected = None;
         self.history.reset(&self.scene, false); // not on disk yet
         self.info(tr!("New scene created (save it with Ctrl+S).", "Nova cena criada (salve com Ctrl+S)."));
-    }
-
-    pub fn open_script(&mut self, rel: &str) {
-        match std::fs::read_to_string(self.project_dir.join(rel)) {
-            Ok(text) => {
-                self.editor.saved = text.clone();
-                self.editor.text = text;
-                self.editor.path = Some(rel.to_string());
-                self.check_script();
-                self.focus_tab = Some(Tab::Script);
-            }
-            Err(e) => self.error(tr!("Could not open {rel}: {e}", "Não foi possível abrir {rel}: {e}")),
-        }
-    }
-
-    /// Looks for mistakes in the open script.
-    pub fn check_script(&mut self) {
-        let dir = &self.project_dir;
-        let path = self.editor.path.as_deref().unwrap_or_default();
-        self.editor.error = match cryo_lang::load_text(path, &self.editor.text, &mut |file| crate::runtime::read_file(dir, file)) {
-            Ok(script) => crate::api::mistakes(&script).into_iter().next(),
-            Err(e) => Some(e),
-        };
-    }
-
-    pub fn save_script(&mut self) {
-        let Some(rel) = self.editor.path.clone() else { return };
-        match project::write_atomic(&self.project_dir.join(&rel), &self.editor.text) {
-            Ok(()) => {
-                self.editor.saved = self.editor.text.clone();
-                self.prop_cache.clear(); // (other scripts may use this one)
-                // the running game takes it right away
-                if let Some(play) = &mut self.play {
-                    play.rt.script_saved(&rel);
-                    self.reloaded = None;
-                }
-                match &self.editor.error {
-                    None => self.info(tr!("Script saved: {rel}", "Script salvo: {rel}")),
-                    Some(e) => {
-                        let msg = tr!("{rel} saved with an error, {e}", "{rel} salvo com erro, {e}");
-                        log(&mut self.logs, LogLevel::Warn, msg);
-                    }
-                }
-            }
-            Err(e) => self.error(tr!("Error saving {rel}: {e}", "Erro ao salvar {rel}: {e}")),
-        }
     }
 
     /// Imports external files into the project (models, textures, sounds).
@@ -777,7 +727,7 @@ impl State {
                 self.forget_autosave();
                 self.project_dir = dir.clone();
                 self.assets = Assets::new(dir.clone());
-                self.editor = ScriptEditor::default();
+                self.close_all_scripts();
                 self.browser_dir.clear();
                 self.prop_cache.clear();
                 self.breakpoints.clear();
@@ -832,6 +782,7 @@ impl State {
         crate::i18n::set_lang(lang);
         self.settings.language = lang.code().to_string();
         self.settings.save();
+        self.check_script(); // (what is wrong in it is told in the new language)
     }
 
     pub fn start_tutorial(&mut self, id: &'static str) {
@@ -1642,9 +1593,7 @@ impl State {
         if !self.leave_prefabs(true) {
             return;
         }
-        if self.editor.dirty() {
-            self.save_script();
-        }
+        self.save_scripts();
         self.note_changes();
         self.autosave(true);
         let backup = self.scene.clone();
@@ -1925,7 +1874,7 @@ impl State {
         use egui::FontFamily;
         let want = (self.menus.style.title_font.clone(), self.menus.style.text_font.clone());
         if want != self.menu_fonts.0 {
-            let mut defs = egui::FontDefinitions::default();
+            let mut defs = fonts();
             let mut ok = (false, false);
             for (i, (file, family)) in [(&want.0, "menu_title"), (&want.1, "menu_text")].into_iter().enumerate() {
                 if file.is_empty() {
@@ -2581,7 +2530,7 @@ impl State {
             ui.close();
         }
         if ui
-            .button(tr!("⛰  Terrain", "⛰  Terreno"))
+            .button(tr!("🗻  Terrain", "🗻  Terreno"))
             .on_hover_text(tr!(
                 "Ground with hills from a heightmap image, with a collider that follows the slopes.",
                 "Chão com morros a partir de uma imagem de altura, com colisor que segue as encostas."
@@ -2803,10 +2752,14 @@ impl State {
         let keys = crate::input::Strokes::of(ctx);
         let (pressed, cmd) = (|k: Key| keys.pressed(k), |k: Key| keys.cmd(k));
 
+        // Esc in the code closes what is open in it, and then leaves it: only then it is the game's
+        let in_code = self.take_code_focus();
+        if keys.0.iter().any(|(k, m)| *k == Key::F && m.command && m.shift) && !self.game_only {
+            let word = in_code.then(|| self.code_word(ctx)).flatten();
+            self.open_find_all(word);
+        }
         if cmd(Key::S) {
-            if self.editor.dirty() {
-                self.save_script();
-            }
+            self.save_scripts();
             if !self.playing() {
                 self.save_scene();
             }
@@ -2823,7 +2776,7 @@ impl State {
             // Esc closed the inventory or talents
         } else if self.playing() {
             let menus_on = self.game_only || (self.menus.preview_in_editor && self.menus_for == self.project_dir);
-            if pressed(Key::Escape) || (menus_on && self.raw_pressed.contains("pad_start")) {
+            if (pressed(Key::Escape) && !in_code) || (menus_on && self.raw_pressed.contains("pad_start")) {
                 if menus_on {
                     // a game pauses and shows its menu instead of closing at once
                     if self.show_controls {
@@ -3417,6 +3370,7 @@ impl App {
                     (tr!("Group", "Agrupar"), "Ctrl+G", 1, "group"),
                     (tr!("Drop to the floor", "Encostar no chão"), "End", 1, "floor"),
                     (tr!("Select all", "Selecionar tudo"), "Ctrl+A", 0, "all"),
+                    (tr!("Find in scripts…", "Localizar nos scripts…"), "Ctrl+Shift+F", 0, "find"),
                 ] {
                     if ui.add_enabled(editing && count >= min, egui::Button::new(label).shortcut_text(keys)).clicked() {
                         match act {
@@ -3424,6 +3378,7 @@ impl App {
                             "del" => st.delete_selected(),
                             "group" => st.group_selected(),
                             "floor" => st.drop_to_floor(),
+                            "find" => st.open_find_all(None),
                             _ => st.select_all(st.scene.entities.iter().map(|e| e.id).collect()),
                         }
                         ui.close();
@@ -3810,7 +3765,9 @@ impl App {
                 });
         }
 
+        self.st.find_all_ui(&ctx);
         self.st.watch_prefabs();
+        self.st.watch_scripts();
         self.st.keep_prefab_top();
         self.st.track_history(&ctx);
         self.st.autosave(false);
@@ -3869,7 +3826,7 @@ impl egui_dock::TabViewer for State {
             Tab::Scene => tr!("🌐 Scene", "🌐 Cena").into(),
             Tab::Game => tr!("🎮 Game", "🎮 Jogo").into(),
             Tab::Script => {
-                let star = if self.editor.dirty() { " *" } else { "" };
+                let star = if self.dirty_scripts().is_empty() { "" } else { " *" };
                 let name = self.editor.path.as_deref().and_then(|p| p.rsplit('/').next()).unwrap_or("Script");
                 format!("📜 {name}{star}").into()
             }
@@ -3911,7 +3868,16 @@ impl egui_dock::TabViewer for State {
     }
 }
 
+/// The fonts of egui. The one of the code, which has arrows and other signs, also draws what
+/// the one of the interface does not have.
+pub fn fonts() -> egui::FontDefinitions {
+    let mut defs = egui::FontDefinitions::default();
+    defs.families.entry(egui::FontFamily::Proportional).or_default().push("Hack".into());
+    defs
+}
+
 fn apply_theme(ctx: &egui::Context) {
+    ctx.set_fonts(fonts());
     let mut v = egui::Visuals::dark();
     let panel = Color32::from_rgb(36, 36, 39);
     v.panel_fill = panel;

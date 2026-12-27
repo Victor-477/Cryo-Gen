@@ -1,134 +1,218 @@
-//! Cryo syntax highlighting for the script editor.
+//! The pieces of a script, however unfinished it is, and their colours in the script editor.
 
 use cryo_lang::lexer::{KEYWORDS, TYPES};
 use eframe::egui::{text::LayoutJob, Color32, FontId, TextFormat};
 
-const ENGINE: &[&str] = &[
-    "self", "input", "scene", "time", "audio", "anim", "qte", "global", "fx", "save",
-    "hud", "bar", "banner", "crosshair", "emit", "after", "every", "cancel",
-    "video", "menu", "inventory", "level", "skills", "talents", "PI", "TAU", "E",
-];
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Word,
+    Number,
+    /// `"..."`, to the end of the line when it is not closed.
+    Text,
+    /// A part of `f"..."` outside of its `{ }`.
+    Format,
+    Comment,
+    Sign,
+}
 
-pub fn highlight(src: &str, font: FontId) -> LayoutJob {
-    let mut job = LayoutJob::default();
-    let plain = Color32::from_rgb(212, 212, 212);
-    let comment = Color32::from_rgb(106, 153, 85);
-    let string = Color32::from_rgb(206, 145, 120);
-    let number = Color32::from_rgb(181, 206, 168);
-    let keyword = Color32::from_rgb(86, 156, 214);
-    let ty = Color32::from_rgb(78, 201, 176);
-    let builtin = Color32::from_rgb(220, 220, 170);
-    let engine = Color32::from_rgb(156, 220, 254);
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Token {
+    pub kind: Kind,
+    pub start: usize,
+    pub end: usize,
+}
 
-    let chars: Vec<(usize, char)> = src.char_indices().collect();
-    let n = chars.len();
-    let at = |i: usize| if i < n { chars[i].0 } else { src.len() };
-    let mut push = |a: usize, b: usize, color: Color32| {
-        if b > a {
-            job.append(&src[at(a)..at(b)], 0.0, TextFormat::simple(font.clone(), color));
-        }
-    };
+const SIGNS: [&str; 16] = ["**", "..", "->", "=>", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "%=", "??", "<<", ">>"];
 
+/// Splits a script into its pieces; the spaces between them are left out.
+pub fn tokens(src: &str) -> Vec<Token> {
+    let b = src.as_bytes();
+    let mut out = Vec::with_capacity(src.len() / 4);
+    // inside the `{ }` of a f"...": how many other `{` are open there
+    let mut inside: Vec<usize> = vec![];
     let mut i = 0;
-    while i < n {
-        let c = chars[i].1;
+    while let Some(c) = src[i..].chars().next() {
         let start = i;
-        if c == '/' && i + 1 < n && chars[i + 1].1 == '/' {
-            while i < n && chars[i].1 != '\n' {
-                i += 1;
+        let rest = &src[i..];
+        let kind = match c {
+            c if c.is_whitespace() => {
+                if c == '\n' {
+                    inside.clear(); // (it was not closed)
+                }
+                i += c.len_utf8();
+                continue;
             }
-            push(start, i, comment);
-        } else if c == '/' && i + 1 < n && chars[i + 1].1 == '*' {
-            i += 2;
-            while i + 1 < n && !(chars[i].1 == '*' && chars[i + 1].1 == '/') {
-                i += 1;
+            '/' if rest.starts_with("//") => {
+                i += rest.find('\n').unwrap_or(rest.len());
+                Kind::Comment
             }
-            i = (i + 2).min(n);
-            push(start, i, comment);
-        } else if c == '"' || (c == 'f' && i + 1 < n && chars[i + 1].1 == '"') {
-            let is_f = c == 'f';
-            i += if is_f { 2 } else { 1 };
-            let mut brace = 0usize;
-            let mut inner_str = false;
-            while i < n && chars[i].1 != '\n' {
-                let ch = chars[i].1;
-                if ch == '\\' {
-                    i += 2;
-                    continue;
-                }
-                if is_f && brace > 0 {
-                    if ch == '"' {
-                        inner_str = !inner_str;
-                    } else if !inner_str {
-                        if ch == '{' {
-                            brace += 1;
-                        } else if ch == '}' {
-                            brace -= 1;
-                        }
-                    }
-                    i += 1;
-                    continue;
-                }
-                if is_f && ch == '{' {
-                    brace += 1;
-                    i += 1;
-                    continue;
-                }
-                if ch == '"' {
-                    i += 1;
-                    break;
-                }
-                i += 1;
+            '/' if rest.starts_with("/*") => {
+                i += rest.find("*/").map_or(rest.len(), |n| n + 2);
+                Kind::Comment
             }
-            push(start, i.min(n), string);
-        } else if c.is_ascii_digit() {
-            if c == '0' && i + 1 < n && matches!(chars[i + 1].1, 'x' | 'X') {
-                i += 2;
-                while i < n && (chars[i].1.is_ascii_hexdigit() || chars[i].1 == '_') {
-                    i += 1;
-                }
-            } else {
-                while i < n && (chars[i].1.is_ascii_digit() || chars[i].1 == '_') {
-                    i += 1;
-                }
-                if i + 1 < n && chars[i].1 == '.' && chars[i + 1].1.is_ascii_digit() {
-                    i += 1;
-                    while i < n && (chars[i].1.is_ascii_digit() || chars[i].1 == '_') {
-                        i += 1;
+            '"' => {
+                i = text_end(b, i + 1, None);
+                Kind::Text
+            }
+            'f' if rest.starts_with("f\"") => {
+                i = text_end(b, i + 2, Some(&mut inside));
+                Kind::Format
+            }
+            '}' if inside.last() == Some(&0) => {
+                inside.pop();
+                i = text_end(b, i + 1, Some(&mut inside));
+                Kind::Format
+            }
+            '0'..='9' => {
+                i = number_end(b, i);
+                Kind::Number
+            }
+            c if c.is_alphabetic() || c == '_' => {
+                i += rest.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(rest.len());
+                Kind::Word
+            }
+            _ => {
+                if let Some(open) = inside.last_mut() {
+                    match c {
+                        '{' => *open += 1,
+                        '}' => *open -= 1,
+                        _ => {}
                     }
                 }
+                i += SIGNS.iter().find(|s| rest.starts_with(**s)).map_or(c.len_utf8(), |s| s.len());
+                Kind::Sign
             }
-            push(start, i, number);
-        } else if c.is_alphabetic() || c == '_' {
-            while i < n && (chars[i].1.is_alphanumeric() || chars[i].1 == '_') {
-                i += 1;
+        };
+        out.push(Token { kind, start, end: i });
+    }
+    out
+}
+
+/// Where a text ends, from inside of it. One with values (`f"..."`) also ends at a `{`.
+fn text_end(b: &[u8], mut i: usize, values: Option<&mut Vec<usize>>) -> usize {
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 1,
+            b'"' => return i + 1,
+            b'\n' => return i,
+            b'{' if values.is_some() => {
+                values.into_iter().for_each(|v| v.push(0));
+                return i + 1;
             }
-            let word = &src[at(start)..at(i)];
-            let color = if KEYWORDS.contains(&word) {
-                keyword
-            } else if TYPES.contains(&word) {
-                ty
-            } else if ENGINE.contains(&word) {
-                engine
-            } else if cryo_lang::is_builtin(word) {
-                builtin
-            } else {
-                plain
-            };
-            push(start, i, color);
-        } else {
-            while i < n {
-                let c = chars[i].1;
-                if c.is_alphanumeric() || c == '_' || c == '"' || c == '/' {
-                    break;
-                }
-                i += 1;
-            }
-            if i == start {
-                i += 1; // a lone `/`
-            }
-            push(start, i, plain);
+            _ => {}
+        }
+        i += 1;
+    }
+    // (a `\` before a letter of several bytes, or at the very end)
+    i.min(b.len())
+}
+
+fn number_end(b: &[u8], mut i: usize) -> usize {
+    let run = |mut i: usize, ok: fn(&u8) -> bool| {
+        while b.get(i).is_some_and(|c| ok(c) || *c == b'_') {
+            i += 1;
+        }
+        i
+    };
+    let digit = |i: usize| b.get(i).is_some_and(u8::is_ascii_digit);
+    if b[i] == b'0' && matches!(b.get(i + 1), Some(b'x' | b'X')) {
+        return run(i + 2, u8::is_ascii_hexdigit);
+    }
+    i = run(i, u8::is_ascii_digit);
+    if b.get(i) == Some(&b'.') && digit(i + 1) {
+        i = run(i + 1, u8::is_ascii_digit);
+    }
+    if matches!(b.get(i), Some(b'e' | b'E')) {
+        let sign = usize::from(matches!(b.get(i + 1), Some(b'+' | b'-')));
+        if digit(i + 1 + sign) {
+            i = run(i + 1 + sign, u8::is_ascii_digit);
         }
     }
+    i
+}
+
+/// Names that every script sees: `self`, `input`, `PI`...
+fn is_engine(word: &str) -> bool {
+    matches!(word, "self" | "PI" | "TAU" | "E") || crate::api::is_object(word)
+}
+
+pub fn highlight(src: &str, font: FontId) -> LayoutJob {
+    let plain = Color32::from_rgb(212, 212, 212);
+    let builtin = Color32::from_rgb(220, 220, 170);
+    let mut job = LayoutJob::default();
+    let mut push = |from: usize, to: usize, color: Color32| {
+        if to > from {
+            job.append(&src[from..to], 0.0, TextFormat::simple(font.clone(), color));
+        }
+    };
+    let mut done = 0;
+    let mut after_dot = false;
+    for t in tokens(src) {
+        let word = &src[t.start..t.end];
+        let color = match t.kind {
+            Kind::Comment => Color32::from_rgb(106, 153, 85),
+            Kind::Text | Kind::Format => Color32::from_rgb(206, 145, 120),
+            Kind::Number => Color32::from_rgb(181, 206, 168),
+            Kind::Sign => plain,
+            // `doors.in` is a member, whatever its name
+            Kind::Word if after_dot && src[t.end..].starts_with('(') => builtin,
+            Kind::Word if after_dot => plain,
+            Kind::Word if KEYWORDS.contains(&word) => Color32::from_rgb(86, 156, 214),
+            Kind::Word if TYPES.contains(&word) => Color32::from_rgb(78, 201, 176),
+            Kind::Word if is_engine(word) => Color32::from_rgb(156, 220, 254),
+            Kind::Word if src[t.end..].starts_with('(') => builtin,
+            Kind::Word => plain,
+        };
+        push(done, t.start, plain);
+        push(t.start, t.end, color);
+        done = t.end;
+        after_dot = word == ".";
+    }
+    push(done, src.len(), plain);
     job
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(src: &str) -> Vec<(&str, Kind)> {
+        tokens(src).iter().map(|t| (&src[t.start..t.end], t.kind)).collect()
+    }
+
+    #[test]
+    fn a_script_is_split_into_its_pieces() {
+        use Kind::*;
+        assert_eq!(
+            words("let a_1 = 0xFF ?? 1.5e-3 .. b // é\n/* x\n */ \"ol\\\"á\""),
+            [("let", Word), ("a_1", Word), ("=", Sign), ("0xFF", Number), ("??", Sign), ("1.5e-3", Number), ("..", Sign), ("b", Word), ("// é", Comment), ("/* x\n */", Comment), ("\"ol\\\"á\"", Text)]
+        );
+        assert_eq!(words("0..10"), [("0", Number), ("..", Sign), ("10", Number)]);
+        assert_eq!(
+            words("f\"a \\{ {m.get(\"k\") + {x: 1}.x} b{c}\" d"),
+            [
+                ("f\"a \\{ {", Format), ("m", Word), (".", Sign), ("get", Word), ("(", Sign), ("\"k\"", Text), (")", Sign), ("+", Sign),
+                ("{", Sign), ("x", Word), (":", Sign), ("1", Number), ("}", Sign), (".", Sign), ("x", Word), ("} b{", Format), ("c", Word), ("}\"", Format), ("d", Word)
+            ]
+        );
+        // what is not finished ends with its line
+        assert_eq!(words("\"abc\nx"), [("\"abc", Text), ("x", Word)]);
+        assert_eq!(words("f\"a {b\n}"), [("f\"a {", Format), ("b", Word), ("}", Sign)]);
+        assert_eq!(words("/* é"), [("/* é", Comment)]);
+        assert_eq!(words("\"\\"), [("\"\\", Text)]);
+        assert_eq!(words("\"a\\é"), [("\"a\\é", Text)]);
+    }
+
+    #[test]
+    fn colours_never_change_the_text() {
+        let font = FontId::monospace(12.0);
+        let long = include_str!("../template/ashen_scripts/Hero.cryo");
+        for src in ["", "é", "a\\\"b", "\"\\", "f\"{", "f\"{\"", "//", "/*", "/", "1.", "1..", "0x", "🎮 script { on", "f\"a{b}c\n\"é\\", long] {
+            assert_eq!(highlight(src, font.clone()).text, src);
+        }
+        // cut anywhere, as while it is being written
+        for (i, _) in long.char_indices().step_by(7) {
+            assert_eq!(highlight(&long[..i], font.clone()).text, &long[..i]);
+        }
+    }
 }

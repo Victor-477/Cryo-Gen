@@ -145,6 +145,8 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CryoError> {
                 i += 1;
             }
             ' ' | '\t' | '\r' => i += 1,
+            // what some Windows programs write at the start of a file
+            '\u{feff}' if i == 0 => i += 1,
             '/' if next == '/' => {
                 while i < chars.len() && chars[i] != '\n' {
                     i += 1;

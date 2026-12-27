@@ -156,9 +156,7 @@ impl State {
     }
 
     fn save_all_for_export(&mut self) {
-        if self.editor.dirty() {
-            self.save_script();
-        }
+        self.save_scripts();
         self.leave_prefabs(true);
         if self.scene_dirty() {
             self.save_scene();

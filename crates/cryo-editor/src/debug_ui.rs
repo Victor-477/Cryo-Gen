@@ -21,8 +21,13 @@ impl State {
     /// Called every frame: keeps the game's breakpoints in step with the editor's and jumps
     /// to the script when one is reached.
     pub fn debug_sync(&mut self) {
+        if self.play.is_none() {
+            return;
+        }
+        // (the game has the lines of the files, not of what is being written)
+        let breakpoints = self.saved_breakpoints();
         let Some(play) = &mut self.play else { return };
-        play.rt.set_breakpoints(&self.breakpoints);
+        play.rt.set_breakpoints(&breakpoints);
         match &play.rt.debug_hit {
             Some(_) if !self.debug_open => {
                 self.debug_open = true;
@@ -48,7 +53,7 @@ impl State {
     /// The line the debugger is showing in the given script, if stopped in it.
     pub fn debug_line(&self, script: &str) -> Option<usize> {
         let (file, line) = self.play.as_ref()?.rt.debug_hit.as_ref()?.place(self.debug_step)?;
-        (file == script).then_some(line)
+        if file == script { self.line_in_editor(file, line) } else { None }
     }
 
     /// The debugger window, while the game is stopped at a breakpoint.
@@ -143,14 +148,8 @@ impl State {
             });
         if !go_on && self.debug_scrolled != Some(self.debug_step) {
             if let Some((file, line)) = hit.place(self.debug_step) {
-                if self.editor.path.as_deref() != Some(file) {
-                    // as when the game starts, a script being edited is saved, never dropped
-                    if self.editor.dirty() {
-                        self.save_script();
-                    }
-                    self.open_script(file);
-                }
-                self.scroll_to_line = Some(line);
+                self.open_script(file);
+                self.scroll_to_line = self.line_in_editor(file, line);
             }
             self.debug_scrolled = Some(self.debug_step);
         }
@@ -161,7 +160,7 @@ impl State {
             if let Some(p) = &mut self.play {
                 p.rt.debug_continue();
                 if clear {
-                    p.rt.set_breakpoints(&self.breakpoints);
+                    p.rt.set_breakpoints(&Default::default());
                 }
             }
             self.debug_step = 0;
