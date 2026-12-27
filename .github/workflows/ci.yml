@@ -30,11 +30,13 @@ jobs:
         shell: bash
         run: |
           cargo build -p cryo-editor
-          target/debug/cryo target/export/Outpost --outpost --export target/export/out
+          # (not inside target: that is kept from one run to the next, and a game is never exported
+          # over a folder that is already there)
+          target/debug/cryo "$RUNNER_TEMP/Outpost" --outpost --export "$RUNNER_TEMP/out"
           if [ "$RUNNER_OS" = Windows ]; then
-            target/export/out/Outpost/Outpost.exe --help
+            "$RUNNER_TEMP/out/Outpost/Outpost.exe" --help
           else
-            target/export/out/Outpost.app/Contents/MacOS/Outpost --help
+            "$RUNNER_TEMP/out/Outpost.app/Contents/MacOS/Outpost" --help
           fi
 
   examples:
