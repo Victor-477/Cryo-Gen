@@ -1,0 +1,489 @@
+//! The programs that the graphics card runs for each corner and each pixel.
+
+/// What the programs that draw meshes share: finding the numbers of each copy in the lists of the
+/// frame (see `Numbers` and `batch::describe`), and moving corners with them.
+const COPIES: &str = r#"
+in vec3 a_pos;
+in vec3 a_normal;
+in vec2 a_uv;
+in vec4 a_joints;
+in vec4 a_weights;
+uniform sampler2D u_numbers;
+uniform usampler2D u_lists;
+// where the list of the copies of this call begins
+uniform int u_first;
+// where the joints of this part begin among those of the copy; -1 = no skeleton moves it
+uniform int u_skin;
+vec4 number(int i) { return texelFetch(u_numbers, ivec2(i & 1023, i >> 10), 0); }
+int listed(int i) { return int(texelFetch(u_lists, ivec2(i & 1023, i >> 10), 0).r); }
+// the rows of a matrix that say something: the last one is always 0 0 0 1
+struct Move { vec4 x; vec4 y; vec4 z; };
+Move move_at(int i) { return Move(number(i), number(i + 1), number(i + 2)); }
+vec3 moved(Move m, vec3 p) { vec4 q = vec4(p, 1.0); return vec3(dot(m.x, q), dot(m.y, q), dot(m.z, q)); }
+vec3 turned(Move m, vec3 v) { return vec3(dot(m.x.xyz, v), dot(m.y.xyz, v), dot(m.z.xyz, v)); }
+// the mix of the joints that hold this corner
+Move held(int joints) {
+    Move a = move_at(joints + int(a_joints.x) * 3), b = move_at(joints + int(a_joints.y) * 3);
+    Move c = move_at(joints + int(a_joints.z) * 3), d = move_at(joints + int(a_joints.w) * 3);
+    vec4 w = a_weights;
+    return Move(a.x * w.x + b.x * w.y + c.x * w.z + d.x * w.w,
+                a.y * w.x + b.y * w.y + c.y * w.z + d.y * w.w,
+                a.z * w.x + b.z * w.y + c.z * w.z + d.z * w.w);
+}
+"#;
+
+pub fn mesh_vs() -> String {
+    format!(
+        "{COPIES}{}",
+        r#"
+uniform mat4 u_view_proj;
+uniform float u_outline;
+out vec3 v_world;
+out vec3 v_normal;
+out vec2 v_uv;
+flat out vec4 v_look;
+flat out int v_lamps;
+void main() {
+    int copy = listed(u_first + gl_InstanceID) * 8;
+    Move m = move_at(copy);
+    vec4 more = number(copy + 3);
+    vec3 p = a_pos, n = a_normal;
+    if (u_skin >= 0 && more.x >= 0.0) {
+        Move s = held(int(more.x) + u_skin);
+        p = moved(s, p);
+        n = turned(s, n);
+    }
+    v_world = moved(m, p);
+    // normals turn like the faces: by the cofactors of the matrix, which exist even for an object
+    // flattened to nothing (a mirrored object needs the opposite sign)
+    vec3 side = cross(m.y.xyz, m.z.xyz);
+    n = vec3(dot(side, n), dot(cross(m.z.xyz, m.x.xyz), n), dot(cross(m.x.xyz, m.y.xyz), n));
+    if (dot(side, m.x.xyz) < 0.0) n = -n;
+    float len2 = dot(n, n);
+    v_normal = len2 > 0.0 ? n * inversesqrt(len2) : vec3(0.0);
+    v_uv = a_uv;
+    v_look = number(copy + 4);
+    v_lamps = int(more.z);
+    gl_Position = u_view_proj * vec4(v_world, 1.0);
+    if (u_outline > 0.0) {
+        v_world += v_normal * u_outline * max(gl_Position.w, 0.1);
+        gl_Position = u_view_proj * vec4(v_world, 1.0);
+    }
+}
+"#
+    )
+}
+
+pub fn depth_vs() -> String {
+    format!(
+        "{COPIES}{}",
+        r#"
+uniform mat4 u_view_proj;
+void main() {
+    int copy = listed(u_first + gl_InstanceID) * 8;
+    vec3 p = a_pos;
+    if (u_skin >= 0) {
+        float joints = number(copy + 3).x;
+        if (joints >= 0.0) p = moved(held(int(joints) + u_skin), p);
+    }
+    gl_Position = u_view_proj * vec4(moved(move_at(copy), p), 1.0);
+}
+"#
+    )
+}
+
+pub const DEPTH_FS: &str = r#"
+void main() {}
+"#;
+
+pub const MESH_FS: &str = r#"
+in vec3 v_world;
+in vec3 v_normal;
+in vec2 v_uv;
+// what changes from one copy to the next: its colour and shininess, and the lamps that reach it
+flat in vec4 v_look;
+flat in int v_lamps;
+out vec4 frag;
+uniform vec3 u_color;
+uniform vec3 u_cam;
+uniform vec3 u_ambient;
+uniform float u_fog;
+uniform vec3 u_fog_color;
+uniform float u_relief;
+uniform vec3 u_sky_top;
+uniform int u_ndir;
+uniform vec3 u_ldir[4];
+uniform vec3 u_ldir_color[4];
+uniform int u_npoints;
+uniform vec3 u_ppos[16];
+uniform vec3 u_pcolor[16];
+uniform float u_prange[16];
+uniform vec3 u_pdir[16];
+uniform float u_pcone[16];
+uniform int u_mode; // 0 = lit, 1 = unlit, 2 = flat colour (outline)
+uniform sampler2D u_tex;
+uniform int u_has_tex;
+uniform sampler2DShadow u_shadow;
+uniform mat4 u_light_vp;
+uniform int u_has_shadow;
+uniform sampler2DShadow u_spot_shadow;
+uniform mat4 u_spot_vp[16];
+uniform int u_pshadow[16];
+uniform int u_post;
+uniform sampler2D u_normal_tex;
+uniform int u_has_normal;
+// terrains: a second texture mixed in where the ground is steep
+uniform int u_blend;
+uniform sampler2D u_tex2;
+uniform sampler2D u_normal_tex2;
+uniform int u_has_normal2;
+uniform float u_blend_steep;
+uniform float u_blend_scale;
+uniform float u_normal_scale;
+uniform float u_rough;
+uniform float u_metal;
+// red: how much of the light of the surroundings gets there; green and blue: roughness and metal
+uniform sampler2D u_finish;
+uniform int u_has_finish;
+uniform vec3 u_emissive;
+uniform sampler2D u_glow;
+uniform int u_has_glow;
+uniform float u_opacity;
+uniform float u_indirect;
+
+float spot_shadow(int i, vec3 n) {
+    int tile = u_pshadow[i];
+    if (tile < 0) return 1.0;
+    if (u_pcone[i] < -1.5) {
+        // a point light: the face of its shadow cube that looks towards this point
+        vec3 d = v_world - u_ppos[i];
+        vec3 a = abs(d);
+        tile += a.x >= a.y && a.x >= a.z ? (d.x > 0.0 ? 0 : 1) : (a.y >= a.z ? (d.y > 0.0 ? 2 : 3) : (d.z > 0.0 ? 4 : 5));
+    }
+    vec4 lp = u_spot_vp[tile] * vec4(v_world + n * 0.05, 1.0);
+    if (lp.w <= 0.0) return 1.0;
+    vec3 p = lp.xyz / lp.w * 0.5 + 0.5;
+    if (p.z >= 1.0) return 1.0;
+    float texel = 1.0 / float(textureSize(u_spot_shadow, 0).x);
+    vec2 inner = clamp(p.xy, vec2(texel * 6.0), vec2(1.0 - texel * 6.0));
+    if (u_pcone[i] > -1.5 && (p.x <= 0.0 || p.x >= 1.0 || p.y <= 0.0 || p.y >= 1.0)) return 1.0;
+    vec2 base = (inner + vec2(float(tile - (tile / 4) * 4), float(tile / 4))) * 0.25;
+    float sum = 0.0;
+    for (int x = -1; x <= 1; x++)
+        for (int y = -1; y <= 1; y++)
+            sum += texture(u_spot_shadow, vec3(base + vec2(float(x), float(y)) * texel, p.z - 0.0008));
+    return sum / 9.0;
+}
+
+// surface finish of the pixel being shaded (set in main)
+float g_rough;
+float g_metal;
+vec3 g_f0;
+
+// a direction with length 1, or `other` when `v` has no length: normalizing zero gives "not a
+// number", which spreads through every later step and shows as black specks
+vec3 safe_normal(vec3 v, vec3 other) {
+    float len2 = dot(v, v);
+    return len2 > 1e-20 ? v * inversesqrt(len2) : other;
+}
+
+// physically based light: GGX microfacets, Smith shadowing, Schlick Fresnel
+vec3 shade(vec3 n, vec3 v, vec3 l, vec3 lc, vec3 base) {
+    float ndl = max(dot(n, l), 0.0);
+    if (ndl <= 0.0) return vec3(0.0);
+    // rounding takes these products a hair over 1, and `pow` of a negative number is undefined
+    vec3 h = safe_normal(l + v, n);
+    float ndh = clamp(dot(n, h), 0.0, 1.0);
+    float ndv = clamp(dot(n, v), 0.001, 1.0);
+    float vdh = clamp(dot(v, h), 0.0, 1.0);
+    float a = g_rough * g_rough;
+    float a2 = a * a;
+    float d = ndh * ndh * (a2 - 1.0) + 1.0;
+    float D = a2 / (3.14159 * d * d);
+    float k = (g_rough + 1.0) * (g_rough + 1.0) / 8.0;
+    float G = ndl / (ndl * (1.0 - k) + k) * ndv / (ndv * (1.0 - k) + k);
+    vec3 F = g_f0 + (1.0 - g_f0) * pow(1.0 - vdh, 5.0);
+    vec3 spec = D * G * F / (4.0 * ndl * ndv);
+    vec3 kd = (1.0 - F) * (1.0 - g_metal);
+    return lc * (kd * base + spec * 3.14159) * ndl;
+}
+
+// normal mapping without stored tangents: the frame comes from screen-space derivatives
+vec3 perturb(sampler2D map, vec3 N, vec3 p, vec2 uv) {
+    // only red and green are read (blue is rebuilt), so two-channel BC5 normal maps work too
+    vec2 xy = texture(map, uv).xy * 2.0 - 1.0;
+    vec3 m = vec3(xy * u_normal_scale, sqrt(max(0.0, 1.0 - dot(xy, xy))));
+    vec3 dp1 = dFdx(p);
+    vec3 dp2 = dFdy(p);
+    vec2 duv1 = dFdx(uv);
+    vec2 duv2 = dFdy(uv);
+    vec3 dp2perp = cross(dp2, N);
+    vec3 dp1perp = cross(N, dp1);
+    vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+    vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+    float invmax = inversesqrt(max(max(dot(T, T), dot(B, B)), 1e-20));
+    return safe_normal(mat3(T * invmax, B * invmax, N) * m, N);
+}
+
+float shadow_factor(vec3 n) {
+    if (u_has_shadow == 0) return 1.0;
+    vec4 lp = u_light_vp * vec4(v_world + n * 0.06, 1.0);
+    vec3 p = lp.xyz / lp.w * 0.5 + 0.5;
+    if (p.x <= 0.0 || p.x >= 1.0 || p.y <= 0.0 || p.y >= 1.0 || p.z >= 1.0) return 1.0;
+    float texel = 1.0 / float(textureSize(u_shadow, 0).x);
+    float sum = 0.0;
+    for (int x = -1; x <= 1; x++)
+        for (int y = -1; y <= 1; y++)
+            sum += texture(u_shadow, vec3(p.xy + vec2(float(x), float(y)) * texel * 1.3, p.z - 0.0015));
+    // softens the edge of the covered area
+    vec2 e = abs(p.xy * 2.0 - 1.0);
+    float fade = smoothstep(0.85, 1.0, max(e.x, e.y));
+    return mix(sum / 9.0, 1.0, fade);
+}
+
+void main() {
+    if (u_mode == 2) { frag = vec4(u_post == 1 ? pow(u_color, vec3(2.2)) : u_color, 0.0); return; }
+    vec3 tint = u_color * v_look.rgb;
+    vec3 albedo = tint;
+    bool see_through = u_opacity < 0.999;
+    float tex_alpha = 1.0;
+    if (u_has_tex == 1) {
+        vec4 t = texture(u_tex, v_uv);
+        // solid things have holes where the picture is clear; see-through ones fade with it
+        if (t.a < (see_through ? 0.004 : 0.3)) discard;
+        if (see_through) tex_alpha = t.a;
+        albedo *= t.rgb;
+    }
+    float steepness = 0.0;
+    if (u_blend == 1) {
+        // the mix follows the slope, with the textures' own detail breaking up the edge
+        float flat_y = safe_normal(v_normal, vec3(0.0, 1.0, 0.0)).y;
+        vec3 rock = texture(u_tex2, v_uv * u_blend_scale).rgb;
+        float detail = (dot(rock, vec3(0.333)) - 0.35) * 0.12;
+        steepness = 1.0 - smoothstep(u_blend_steep - 0.07, u_blend_steep + 0.07, flat_y + detail);
+        albedo = mix(albedo, tint * rock, steepness);
+    }
+    // unlit things (flames, lamps, screens) glow when there is bloom
+    if (u_mode == 1) { frag = u_post == 1 ? vec4(pow(albedo, vec3(2.2)) * 3.0, 0.0) : vec4(albedo, 1.0); return; }
+    vec3 base = pow(max(albedo, vec3(0.0)), vec3(2.2));
+    // models can carry vertices without a normal: the face itself tells where it looks
+    vec3 n = dot(v_normal, v_normal) > 1e-12 ? normalize(v_normal) : safe_normal(cross(dFdx(v_world), dFdy(v_world)), vec3(0.0, 1.0, 0.0));
+    if (!gl_FrontFacing) n = -n;
+    if (u_blend == 1 && (u_has_normal == 1 || u_has_normal2 == 1)) {
+        vec3 n_flat = u_has_normal == 1 ? perturb(u_normal_tex, n, v_world, v_uv) : n;
+        vec3 n_steep = u_has_normal2 == 1 ? perturb(u_normal_tex2, n, v_world, v_uv * u_blend_scale) : n_flat;
+        n = safe_normal(mix(n_flat, n_steep, steepness), n);
+    } else if (u_has_normal == 1) {
+        n = perturb(u_normal_tex, n, v_world, v_uv);
+    } else if (u_relief > 0.0 && u_has_tex == 1) {
+        // bump mapping without a normal map: the brightness of the texture is the height,
+        // and screen-space derivatives give the slope (Mikkelsen's method)
+        float h = dot(texture(u_tex, v_uv).rgb, vec3(0.333));
+        vec3 dpx = dFdx(v_world);
+        vec3 dpy = dFdy(v_world);
+        float dhx = dFdx(h);
+        float dhy = dFdy(h);
+        vec3 r1 = cross(dpy, n);
+        vec3 r2 = cross(n, dpx);
+        float det = dot(dpx, r1);
+        vec3 grad = sign(det) * (dhx * r1 + dhy * r2);
+        n = safe_normal(abs(det) * n - u_relief * 0.06 * grad, n);
+    }
+    vec3 v = safe_normal(u_cam - v_world, n);
+    // surface finish: from the material, or from the entity's Shininess for older content
+    g_rough = u_rough >= 0.0 ? u_rough : clamp(1.0 - v_look.a * 0.9, 0.08, 1.0);
+    if (u_relief > 0.0 && u_has_tex == 1 && u_has_normal == 0) {
+        // darker spots of a texture (grime, joints) are rougher than the polished ones
+        float bright = dot(albedo, vec3(0.333)) / max(dot(tint, vec3(0.333)), 0.05);
+        g_rough = clamp(g_rough + (0.6 - bright) * 0.35, 0.05, 1.0);
+    }
+    g_metal = clamp(u_metal, 0.0, 1.0);
+    float open = 1.0;
+    if (u_has_finish == 1) {
+        vec3 finish = texture(u_finish, v_uv).rgb;
+        open = finish.r;
+        g_rough *= finish.g;
+        g_metal *= finish.b;
+    }
+    // a perfect mirror would divide zero by zero in the highlight
+    g_rough = max(g_rough, 0.03);
+    g_f0 = mix(vec3(0.04), base, g_metal);
+    vec3 amb = mix(u_ambient * 0.45, u_ambient, n.y * 0.5 + 0.5) * open;
+    vec3 col = base * (1.0 - g_metal) * amb;
+    for (int i = 0; i < 4; i++) {
+        if (i >= u_ndir) break;
+        float s = i == 0 ? shadow_factor(n) : 1.0;
+        col += shade(n, v, normalize(-u_ldir[i]), u_ldir_color[i], base) * s;
+    }
+    for (int i = 0; i < 16; i++) {
+        if (i >= u_npoints) break;
+        if ((v_lamps & (1 << i)) == 0) continue;
+        vec3 d = u_ppos[i] - v_world;
+        float dist = length(d);
+        vec3 l = d / max(dist, 0.0001);
+        float att = clamp(1.0 - dist / u_prange[i], 0.0, 1.0);
+        att *= att;
+        if (u_pcone[i] > -1.5) {
+            float c = dot(-l, u_pdir[i]);
+            att *= smoothstep(u_pcone[i], mix(u_pcone[i], 1.0, 0.25), c);
+        }
+        if (att > 0.0) att *= spot_shadow(i, n);
+        col += shade(n, v, l, u_pcolor[i] * att, base);
+        if (u_indirect > 0.0) {
+            // light bounced off the surroundings: a soft fill around each lamp, from all sides
+            float soft = clamp(1.0 - dist / (u_prange[i] * 1.4), 0.0, 1.0);
+            col += base * (1.0 - g_metal) * u_pcolor[i] * soft * soft * u_indirect * 0.18 * open;
+        }
+    }
+    // the surroundings mirrored in the surface: sharp on smooth materials, a soft
+    // average of the sky on rough ones, strongest at grazing angles (Fresnel)
+    vec3 r = reflect(-v, n);
+    vec3 env = r.y >= 0.0 ? mix(u_fog_color, u_sky_top, clamp(r.y * 1.5, 0.0, 1.0))
+                          : u_fog_color * mix(1.0, 0.2, clamp(-r.y * 3.0, 0.0, 1.0));
+    vec3 env_lin = mix(pow(env, vec3(2.2)), pow(mix(u_fog_color, u_sky_top, 0.5), vec3(2.2)) * 0.6, g_rough);
+    float ndv = clamp(dot(n, v), 0.0, 1.0);
+    vec3 fr = g_f0 + (max(vec3(1.0 - g_rough), g_f0) - g_f0) * pow(1.0 - ndv, 5.0);
+    col += env_lin * fr * mix(1.6, 0.5, g_rough) * open;
+    float reflectivity = max(fr.r, max(fr.g, fr.b)) * (1.0 - g_rough) * (1.0 - g_rough) * open;
+    vec3 own = u_emissive;
+    if (u_has_glow == 1) own *= pow(texture(u_glow, v_uv).rgb, vec3(2.2));
+    col += own;
+    // see-through materials turn more opaque at grazing angles, like real glass
+    float alpha = see_through ? mix(u_opacity, 1.0, pow(1.0 - ndv, 4.0)) * tex_alpha : 1.0;
+    if (u_post == 1) {
+        // post-processing does the tone curve; this pass stays in linear light
+        float fd = length(u_cam - v_world) * u_fog;
+        col = mix(col, pow(u_fog_color, vec3(2.2)), 1.0 - exp(-fd * fd));
+        frag = vec4(col, see_through ? alpha : reflectivity);
+        return;
+    }
+    if (u_relief > 0.0) {
+        // filmic tone curve: deep shadows, highlights that roll off instead of clipping
+        col *= 1.5;
+        col = clamp((col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14), 0.0, 1.0);
+    } else {
+        col = col / (col + vec3(0.6)) * 1.6; // soft tone mapping
+    }
+    col = pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2));
+    float fog_d = length(u_cam - v_world) * u_fog;
+    col = mix(col, u_fog_color, 1.0 - exp(-fog_d * fog_d));
+    frag = vec4(col, alpha);
+}
+"#;
+
+pub const FX_VS: &str = r#"
+in vec3 a_pos;
+in vec4 a_color;
+in vec2 a_uv;
+in float a_shape;
+uniform mat4 u_view_proj;
+out vec4 v_color;
+out vec2 v_uv;
+flat out int v_shape;
+out float v_seed;
+void main() {
+    v_color = a_color;
+    v_uv = a_uv;
+    v_shape = int(a_shape + 0.5) & 7;
+    v_seed = floor(a_shape / 8.0);
+    gl_Position = u_view_proj * vec4(a_pos, 1.0);
+}
+"#;
+
+pub const FX_FS: &str = r#"
+in vec4 v_color;
+in vec2 v_uv;
+flat in int v_shape;
+in float v_seed;
+out vec4 frag;
+uniform int u_post;
+uniform int u_glow;
+uniform vec3 u_light;
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+// 1 up to `near`, falling smoothly to 0 at `far` (smoothstep with its limits swapped is undefined)
+float fall(float far, float near, float x) { return 1.0 - smoothstep(near, far, x); }
+float noise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
+}
+void main() {
+    vec2 q = v_uv * 2.0 - 1.0;
+    float d = length(q);
+    float a;
+    if (v_shape == 1) {
+        // spark: a thin bright streak with a hot core (the quad is stretched along the motion)
+        a = fall(1.0, 0.0, abs(q.y)) * fall(1.0, 0.6, abs(q.x));
+        a = a * a;
+    } else if (v_shape == 2) {
+        // smoke: a billowing puff, different for each particle
+        float n = noise(q * 2.2 + v_seed * 13.7) * 0.6 + noise(q * 4.7 - v_seed * 7.1) * 0.4;
+        a = fall(1.0, 0.2, d + (0.5 - n) * 0.7);
+    } else if (v_shape == 3) {
+        // star: a glowing point with four rays
+        float rays = max(fall(0.16, 0.0, abs(q.x)) * (1.0 - abs(q.y)), fall(0.16, 0.0, abs(q.y)) * (1.0 - abs(q.x)));
+        a = max(exp(-d * d * 9.0), rays * 0.85);
+    } else if (v_shape == 4) {
+        // ring
+        a = fall(0.2, 0.0, abs(d - 0.7));
+    } else if (v_shape == 5) {
+        // flame: a tongue, narrow at the top, licking with noise
+        vec2 p = vec2(q.x * (1.3 + q.y * 0.5), q.y);
+        float n = noise(vec2(q.x * 3.0, q.y * 2.0 - v_seed * 3.1) + v_seed);
+        a = fall(1.0, 0.3, length(p * vec2(1.0, 0.85)) + (n - 0.5) * 0.55);
+    } else {
+        a = fall(1.0, 0.25, d);
+    }
+    a *= v_color.a;
+    if (a < 0.003) discard;
+    vec3 c = v_color.rgb;
+    // smoke and dust take the light of the scene; glowing particles make their own
+    if (u_glow == 0) c *= u_light;
+    if (u_post == 1) c = pow(max(c, vec3(0.0)), vec3(2.2)) * (u_glow == 1 ? 4.0 : 1.0);
+    frag = u_glow == 1 ? vec4(c * a, 1.0) : vec4(c, a);
+}
+"#;
+
+pub const LINE_VS: &str = r#"
+in vec3 a_pos;
+in vec4 a_color;
+uniform mat4 u_view_proj;
+out vec4 v_color;
+void main() {
+    v_color = a_color;
+    gl_Position = u_view_proj * vec4(a_pos, 1.0);
+}
+"#;
+
+pub const LINE_FS: &str = r#"
+in vec4 v_color;
+out vec4 frag;
+void main() { frag = v_color; }
+"#;
+
+pub const SKY_VS: &str = r#"
+uniform mat4 u_inv_view_proj;
+out vec3 v_dir;
+void main() {
+    vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)) * 2.0 - 1.0;
+    vec4 near = u_inv_view_proj * vec4(p, -1.0, 1.0);
+    vec4 far = u_inv_view_proj * vec4(p, 1.0, 1.0);
+    v_dir = far.xyz / far.w - near.xyz / near.w;
+    gl_Position = vec4(p, 0.9999, 1.0);
+}
+"#;
+
+pub const SKY_FS: &str = r#"
+in vec3 v_dir;
+out vec4 frag;
+uniform vec3 u_top;
+uniform vec3 u_horizon;
+uniform int u_post;
+void main() {
+    float y = normalize(v_dir).y;
+    vec3 ground = u_horizon * 0.35;
+    vec3 c = y >= 0.0 ? mix(u_horizon, u_top, pow(y, 0.55))
+                      : mix(u_horizon, ground, pow(min(-y * 4.0, 1.0), 0.6));
+    frag = u_post == 1 ? vec4(pow(c, vec3(2.2)), 0.0) : vec4(c, 1.0);
+}
+"#;

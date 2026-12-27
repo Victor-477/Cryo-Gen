@@ -201,11 +201,20 @@ impl State {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(format!("{fps:.0} FPS")).strong().color(ACCENT));
                     ui.label(tr!(
-                        "game {:.2} ms · drawing {:.2} ms (graphics card {:.2} ms) · {} objects drawn, {} triangles",
-                        "jogo {:.2} ms · desenho {:.2} ms (placa de vídeo {:.2} ms) · {} objetos desenhados, {} triângulos",
-                        avg.total, avg.render, avg.gpu, self.draw_stats.0, self.draw_stats.1
+                        "game {:.2} ms · drawing {:.2} ms (graphics card {:.2} ms)",
+                        "jogo {:.2} ms · desenho {:.2} ms (placa de vídeo {:.2} ms)",
+                        avg.total, avg.render, avg.gpu
                     ));
                 });
+                ui.label(RichText::new(tr!(
+                    "{} objects in {} draw calls, {} triangles (shadows included)",
+                    "{} objetos em {} chamadas de desenho, {} triângulos (com as sombras)",
+                    self.objects_drawn, self.drawn.calls, self.drawn.triangles
+                )).small().weak())
+                .on_hover_text(tr!(
+                    "Copies of the same mesh are drawn by one call for each of its materials, even with different colours.",
+                    "As cópias da mesma malha são desenhadas por uma chamada para cada material, mesmo com cores diferentes."
+                ));
                 let (plain, packed, count) = self.tex_mem;
                 ui.label(RichText::new(tr!(
                     "Textures: {count} on the graphics card, {:.1} MB ({:.1} MB compressed, {:.1} MB plain)",

@@ -153,7 +153,8 @@ crates/
     src/prefab.rs    linked prefabs: overrides, variants, nested prefabs
     src/prefab_ui.rs prefab bar in the Inspector, Apply / Revert / Unpack
     src/prefab_edit.rs editing a prefab by itself
-    src/render.rs    OpenGL renderer: meshes, textures, lights, shadows, sky, grid
+    src/render/      OpenGL renderer: what a frame shows (mod.rs), copies drawn together (batch.rs),
+                     meshes and pictures on the card (gpu.rs), shaders and effects (post.rs)
     src/physics.rs   gravity and collisions (oriented boxes and spheres)
     src/audio.rs     sound effects and music
     src/anim.rs      animation clips: tracks, keys, timed events
@@ -199,7 +200,7 @@ The example games ship free fonts (Cinzel Decorative, Alegreya Sans, Orbitron, R
 
 What comes next is in the [development plan](docs/plano.md) (in Portuguese).
 
-- Skeletal animation: up to 64 joints on the graphics card (more fall back to the CPU); no morph targets. IK is two-bone (legs and arms) plus the head; no full-body solver, and bones are found by name unless chosen in the Inspector.
+- Skeletal animation: up to 1,024 joints on the graphics card (more fall back to the CPU); no morph targets. IK is two-bone (legs and arms) plus the head; no full-body solver, and bones are found by name unless chosen in the Inspector.
 - Modelling: `.obj` models. Booleans work on closed solids and may leave thin slivers on faces that touch exactly; UVs are projections (no seam unwrapping or UV editor yet).
 - Bounced light is screen-space: light from things outside the view, or hidden behind others, does not bounce.
 - Terrains blend two textures by slope (ground and rock); no texture painting yet.

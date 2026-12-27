@@ -808,16 +808,18 @@ impl Scene {
     }
 
     fn unique_name(&self, base: &str) -> String {
-        if !self.entities.iter().any(|e| e.name == base) {
-            return base.to_string();
-        }
-        let mut i = 2;
-        loop {
-            let n = format!("{base} {i}");
-            if !self.entities.iter().any(|e| e.name == n) {
-                return n;
+        // which of "base", "base 2", "base 3"... exist: with n names, one of the first n + 1 is free
+        let mut taken = vec![false; self.entities.len() + 2];
+        for e in &self.entities {
+            let Some(rest) = e.name.strip_prefix(base) else { continue };
+            let number = rest.strip_prefix(' ').and_then(|r| r.parse().ok().filter(|n: &usize| *n > 1 && n.to_string() == r));
+            if let Some(place) = if rest.is_empty() { Some(1) } else { number }.and_then(|n| taken.get_mut(n)) {
+                *place = true;
             }
-            i += 1;
+        }
+        match taken.iter().skip(1).position(|t| !t) {
+            None | Some(0) => base.to_string(),
+            Some(i) => format!("{base} {}", i + 1),
         }
     }
 
@@ -1210,6 +1212,27 @@ pub const PREFAB_EXT: &str = "cryoprefab";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_objects_get_names_of_their_own_quickly() {
+        let mut s = Scene::empty();
+        let name = |s: &Scene, id| s.get(id).unwrap().name.clone();
+        let ids: Vec<u64> = (0..5).map(|_| s.add_empty("Box")).collect();
+        assert_eq!(ids.iter().map(|i| name(&s, *i)).collect::<Vec<_>>(), ["Box", "Box 2", "Box 3", "Box 4", "Box 5"]);
+        // the first free number, and only names written like that count
+        s.remove(ids[1]);
+        s.get_mut(ids[3]).unwrap().name = "Box 04".into();
+        s.get_mut(ids[4]).unwrap().name = "Box +5".into();
+        assert_eq!(s.unique_name("Box"), "Box 2");
+        s.add_empty("Box");
+        assert_eq!(s.unique_name("Box"), "Box 4");
+        s.remove(ids[0]);
+        assert_eq!((s.unique_name("Box"), s.unique_name("Box 3"), s.unique_name("Bo")), ("Box".into(), "Box 3 2".into(), "Bo".into()));
+        let t = std::time::Instant::now();
+        (0..3000).for_each(|_| _ = s.add_empty("Tree"));
+        assert_eq!(s.unique_name("Tree"), "Tree 3001");
+        assert!(t.elapsed().as_secs_f32() < 3.0, "{:?}", t.elapsed());
+    }
 
     #[test]
     fn id_index_stays_consistent_across_mutations_and_serde() {

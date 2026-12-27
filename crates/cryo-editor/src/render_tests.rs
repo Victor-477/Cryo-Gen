@@ -4,7 +4,8 @@ use crate::assets::{finish_map, model_of, Assets, FinishPart, Material, SubMesh,
 use crate::offscreen::{camera, Canvas, Picture};
 use crate::render::RenderFrame;
 use crate::scene::{LightKind, Scene, Shape};
-use glam::{Vec2, Vec3};
+use crate::skel::{Channel, SkClip, Skeleton, Skin, SkinData, Target};
+use glam::{Mat4, Quat, Vec2, Vec3};
 use std::sync::Arc;
 
 /// A scene and the camera that looks at it.
@@ -49,16 +50,20 @@ impl Stage {
     /// A light like the sun, travelling along `dir`.
     fn sun(&mut self, dir: Vec3, intensity: f32) -> u64 {
         let id = self.scene.add_light(LightKind::Directional);
-        self.scene.set_world_pose(id, Vec3::ZERO, glam::Quat::from_rotation_arc(Vec3::NEG_Z, dir.normalize()));
+        self.scene.set_world_pose(id, Vec3::ZERO, Quat::from_rotation_arc(Vec3::NEG_Z, dir.normalize()));
         let light = self.scene.get_mut(id).unwrap().light.as_mut().unwrap();
         (light.color, light.intensity) = ([1.0; 3], intensity);
         id
     }
 
     fn frame(&mut self) -> RenderFrame {
+        self.frame_with(&[])
+    }
+
+    fn frame_with(&mut self, selected: &[u64]) -> RenderFrame {
         let (w, h) = self.canvas.size;
         let (view, proj) = camera(self.eye, self.target, self.fov, w as f32 / h as f32);
-        RenderFrame::from_scene(&self.scene, &mut self.assets, view, proj, &[])
+        RenderFrame::from_scene(&self.scene, &mut self.assets, view, proj, selected)
     }
 
     fn draw(&mut self) -> Picture {
@@ -151,4 +156,149 @@ fn finish_maps_come_from_any_channel_of_any_picture() {
     let packed = finish_map([part(&rough, 0), part(&rough, 1), part(&rough, 2)]).unwrap();
     assert!(Arc::ptr_eq(&packed, &rough));
     assert!(finish_map([None, None, None]).is_none());
+}
+
+#[test]
+fn many_copies_take_few_calls() {
+    let Some(mut s) = Stage::new() else { return };
+    s.scene.ambient = [1.0; 3];
+    // a tree: a trunk and a crown, each with its own material
+    let part = |color| square(Vec2::splat(0.3), Material { color, ..Default::default() });
+    s.assets.overrides.insert("tree".into(), Arc::new(model_of(vec![part([0.4, 0.2, 0.1]), part([0.1, 0.6, 0.1])]).unwrap()));
+    for i in 0..5000 {
+        let id = s.shape(Shape::Cube, Vec3::new((i % 100) as f32 - 50.0, (i / 100) as f32 - 25.0, -80.0), Vec3::ONE);
+        s.scene.get_mut(id).unwrap().mesh.as_mut().unwrap().model = Some("tree".into());
+    }
+    (s.eye, s.target) = (Vec3::ZERO, Vec3::NEG_Z);
+    let p = s.draw();
+    p.keep("many_copies");
+    let stats = std::mem::take(&mut s.canvas.renderer.stats);
+    assert_eq!((stats.calls, stats.copies, stats.triangles), (2, 10_000, 20_000));
+    assert!(p.light(0.5, 0.5, 20) > 20.0, "they are there");
+    // copies may have colours of their own, without costing more calls
+    for (i, e) in s.scene.entities.iter_mut().enumerate() {
+        e.mesh.as_mut().unwrap().color = if i % 100 < 50 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    }
+    let p = s.draw();
+    assert_eq!(std::mem::take(&mut s.canvas.renderer.stats).calls, 2);
+    let (left, right) = (p.mean(0.3, 0.5, 8), p.mean(0.7, 0.5, 8));
+    assert!(left[0] > 10.0 && left[1] < 1.0 && right[1] > 10.0 && right[0] < 1.0, "{left:?} {right:?}");
+    // a texture, no shading or a mirror make another group
+    for (i, e) in s.scene.entities.iter_mut().enumerate() {
+        let m = e.mesh.as_mut().unwrap();
+        m.unlit = i % 3 == 1;
+        e.scale.x = if i % 3 == 2 { -1.0 } else { 1.0 };
+    }
+    s.draw();
+    assert_eq!(std::mem::take(&mut s.canvas.renderer.stats).calls, 6);
+}
+
+#[test]
+fn mirrored_objects_are_lit_from_outside() {
+    let Some(mut s) = Stage::new() else { return };
+    s.sun(Vec3::new(0.3, -0.4, -1.0), 1.0);
+    let (cube, cone) = (s.shape(Shape::Cube, Vec3::NEG_X, Vec3::ONE), s.shape(Shape::Cone, Vec3::X, Vec3::ONE));
+    let plain = s.draw();
+    assert!(plain.light(0.33, 0.5, 3) > 60.0);
+    for scale in [Vec3::new(-1.0, 1.0, 1.0), Vec3::new(1.0, 1.0, -1.0), Vec3::splat(-1.0)] {
+        s.scene.get_mut(cube).unwrap().scale = scale;
+        // (the cone has a top: it stays upright)
+        s.scene.get_mut(cone).unwrap().scale = Vec3::new(scale.x, 1.0, scale.z);
+        let p = s.draw();
+        for at in [0.33, 0.67] {
+            assert!(near(p.mean(at, 0.5, 2), plain.mean(at, 0.5, 2), 8.0), "{scale} at {at}: {:?} {:?}", p.mean(at, 0.5, 2), plain.mean(at, 0.5, 2));
+        }
+    }
+}
+
+#[test]
+fn the_outline_of_what_is_selected_is_seen_against_things_behind_it() {
+    let Some(mut s) = Stage::sized(320, 240) else { return };
+    s.scene.ambient = [0.5; 3];
+    let id = s.shape(Shape::Cube, Vec3::ZERO, Vec3::ONE);
+    s.shape(Shape::Cube, Vec3::new(0.0, 0.0, -3.0), Vec3::new(8.0, 8.0, 0.2));
+    let orange = |s: &mut Stage, selected: &[u64]| {
+        let frame = s.frame_with(selected);
+        let p = s.canvas.draw(&frame);
+        p.keep("outline");
+        p.rgb.iter().filter(|c| c[0] > 200 && c[2] < 60).count()
+    };
+    assert_eq!(orange(&mut s, &[]), 0);
+    let around = orange(&mut s, &[id]);
+    assert!(around > 300, "{around}");
+    // not through something in front
+    s.shape(Shape::Cube, Vec3::new(1.0, 0.0, 1.0), Vec3::new(2.0, 4.0, 0.1));
+    let half = orange(&mut s, &[id]);
+    assert!(half > around / 4 && half < around * 3 / 4, "{half} of {around}");
+}
+
+/// A ribbon that hangs from a chain of `joints` joints, with a clip that curls it.
+fn ribbon(skeleton: &mut Skeleton, joints: usize, y: f32, color: [f32; 3]) -> SubMesh {
+    const STEP: f32 = 0.02;
+    let first = skeleton.rest.len();
+    let clip = &mut skeleton.clips[0];
+    let mut skin = SkinData { skin: skeleton.skins.len(), positions: vec![], normals: vec![], joints: vec![], weights: vec![] };
+    let mut indices = vec![];
+    for i in 0..joints {
+        let at = Vec3::new(i as f32 * STEP, y, 0.0);
+        skeleton.names.push(format!("joint {i}"));
+        skeleton.parents.push((i > 0).then(|| first + i - 1));
+        skeleton.order.push(first + i);
+        skeleton.rest.push((if i == 0 { at } else { Vec3::X * STEP }, Quat::IDENTITY, Vec3::ONE));
+        let turn = Quat::from_rotation_z(3.0 / joints as f32).to_array();
+        clip.channels.push(Channel { node: first + i, target: Target::Rotation, times: vec![0.0], values: vec![turn], step: true });
+        for side in [-0.1, 0.1] {
+            skin.positions.push(at + Vec3::Y * side);
+            skin.normals.push(Vec3::Z);
+            // held by this joint and the one before it, so that both must be right
+            skin.joints.push([i as u16, i.saturating_sub(1) as u16, 0, 0]);
+            skin.weights.push([0.75, 0.25, 0.0, 0.0]);
+        }
+        if i > 0 {
+            let a = i as u32 * 2;
+            indices.extend([a - 2, a, a + 1, a - 2, a + 1, a - 1]);
+        }
+    }
+    let inverse_bind = (0..joints).map(|i| Mat4::from_translation(-Vec3::new(i as f32 * STEP, y, 0.0))).collect();
+    skeleton.skins.push(Skin { joints: (first..first + joints).collect(), inverse_bind });
+    let vertices = skin.positions.iter().flat_map(|p| [p.x, p.y, p.z, 0.0, 0.0, 1.0, 0.0, 0.0]).collect();
+    SubMesh { vertices, indices, skin: Some(Arc::new(skin)), material: Material { color, ..Default::default() } }
+}
+
+#[test]
+fn the_card_poses_long_skeletons_like_the_processor() {
+    let Some(mut s) = Stage::sized(240, 180) else { return };
+    s.scene.ambient = [1.0; 3];
+    let mut skeleton = Skeleton {
+        names: vec![],
+        rest: vec![],
+        parents: vec![],
+        order: vec![],
+        skins: vec![],
+        clips: vec![SkClip { name: "Curl".into(), duration: 1.0, channels: vec![] }],
+    };
+    let subs = vec![ribbon(&mut skeleton, 100, 0.0, [1.0, 0.2, 0.2]), ribbon(&mut skeleton, 70, -0.6, [0.2, 0.2, 1.0])];
+    let mut model = model_of(subs).unwrap();
+    model.skeleton = Some(Arc::new(skeleton));
+    let model = Arc::new(model);
+    s.assets.overrides.insert("ribbons".into(), model.clone());
+    let id = s.shape(Shape::Cube, Vec3::new(-0.8, -0.3, 0.0), Vec3::ONE);
+    let mesh = s.scene.get_mut(id).unwrap().mesh.as_mut().unwrap();
+    mesh.model = Some("ribbons".into());
+    let still = s.draw();
+    let mesh = s.scene.get_mut(id).unwrap().mesh.as_mut().unwrap();
+    mesh.play_animation("Curl", false);
+    let mesh = mesh.clone();
+    let frame = s.frame();
+    assert!(frame.items[0].joints.is_some(), "posed on the card");
+    let card = s.canvas.draw(&frame);
+    card.keep("long_skeletons");
+    let posed = s.assets.posed(id, &model, &mesh, None);
+    s.assets.overrides.insert("ribbons".into(), posed);
+    let processor = s.draw();
+    let seen = |p: &Picture| p.rgb.iter().filter(|c| c[0] > 40 || c[2] > 40).count();
+    assert!(seen(&card) > 1000, "{}", seen(&card));
+    let other = |a: &Picture, b: &Picture| a.rgb.iter().zip(&b.rgb).filter(|(a, b)| (0..3).any(|i| a[i].abs_diff(b[i]) > 8)).count();
+    assert!(other(&card, &still) > 1000, "the clip bends them");
+    assert!(other(&card, &processor) < 20, "{} pixels are different", other(&card, &processor));
 }

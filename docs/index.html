@@ -525,7 +525,7 @@ fade(<span class="n">1</span>, <span class="n">0.5</span>)   <span class="c">// 
 <figure><img src="img/debugger.png" alt="The Debugger stopped at line 113 of the platformer's Player script">
 <figcaption>Stopped at line 113 of Player.cryo: the arrow in the editor, the step counter, the local variables and the script's fields.</figcaption></figure>
 <h2 id="profiler">Profiler</h2>
-<p><b>Window &gt; Profiler</b> (<kbd>F4</kbd>) shows, while the game runs, where each frame's time goes: scripts, physics, animation, navigation, particles and preparing the picture, as stacked bars of the last 300 frames against the 60 and 30 FPS lines (hover a bar for its numbers), the averages, the time the graphics card took, how many objects and triangles were drawn, and the ten slowest scripts in milliseconds per frame.</p>
+<p><b>Window &gt; Profiler</b> (<kbd>F4</kbd>) shows, while the game runs, where each frame's time goes: scripts, physics, animation, navigation, particles and preparing the picture, as stacked bars of the last 300 frames against the 60 and 30 FPS lines (hover a bar for its numbers), the averages, the time the graphics card took, how many objects were drawn, in how many draw calls and triangles (copies of the same mesh are drawn by one call for each of its materials, so 5,000 copies of a tree cost a handful), and the ten slowest scripts in milliseconds per frame.</p>
 <figure><img src="img/profiler.png" alt="The Profiler over Ashen Keep">
 <figcaption>The Profiler while Ashen Keep runs (on a computer without a graphics card, hence the long drawing time).</figcaption></figure>
 
@@ -995,7 +995,7 @@ cargo build --profile dist               <span class="c"># the shipped build (th
 
 <h2 id="limits">Known limits</h2>
 <ul>
-  <li>Models with up to 64 joints are posed on the graphics card; larger skeletons fall back to the processor. There are no morph targets. IK is two-bone (legs, arms) plus the head; there is no full-body solver.</li>
+  <li>Models with up to 1,024 joints are posed on the graphics card; larger skeletons fall back to the processor. There are no morph targets. IK is two-bone (legs, arms) plus the head; there is no full-body solver.</li>
   <li>Modelling works on <code>.obj</code> models. Booleans need closed solids and can leave thin slivers where faces touch exactly; texture coordinates come from projections (no seams or UV editor yet).</li>
   <li>Materials: the maps of a material share one set of texture coordinates; a map that uses another set is left out. Clear coat, cloth, glass that bends light and other extras of glTF are not read.</li>
   <li>Bounced light is computed from what is on screen: light from things outside the view, or hidden behind others, does not bounce.</li>

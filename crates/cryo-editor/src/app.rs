@@ -191,7 +191,10 @@ pub struct State {
     /// Prefabs as the scene's copies were last updated from them.
     pub prefabs: crate::prefab_ui::PrefabCache,
     /// Objects drawn and their triangles in the last frame, and the time spent preparing them.
-    pub draw_stats: (usize, usize),
+    /// What the graphics card was asked to draw in the last frame.
+    pub drawn: crate::render::DrawStats,
+    /// Objects of the last picture of the game.
+    pub objects_drawn: usize,
     pub render_cpu_ms: f32,
     /// Texture memory on the graphics card: (plain bytes, compressed bytes, textures).
     pub tex_mem: (usize, usize, usize),
@@ -298,7 +301,8 @@ impl State {
             reloaded: None,
             show_profiler: false,
             prefabs: Default::default(),
-            draw_stats: (0, 0),
+            drawn: Default::default(),
+            objects_drawn: 0,
             render_cpu_ms: 0.0,
             tex_mem: (0, 0, 0),
             preview_fx: true,
@@ -3742,8 +3746,10 @@ impl App {
             self.st.show_profiler = !self.st.show_profiler;
         }
         // what drawing this frame cost, for the profiler
-        let (gpu, tex) = self.st.renderer.as_ref().and_then(|r| r.lock().ok().map(|r| (r.gpu_ms, r.tex_bytes))).unwrap_or((0.0, (0, 0, 0)));
-        self.st.tex_mem = tex;
+        let mut gpu = 0.0;
+        if let Some(mut r) = self.st.renderer.as_ref().and_then(|r| r.lock().ok()) {
+            (gpu, self.st.tex_mem, self.st.drawn) = (r.gpu_ms(), r.tex_bytes(), std::mem::take(&mut r.stats));
+        }
         let cpu = std::mem::take(&mut self.st.render_cpu_ms);
         if let Some(p) = &mut self.st.play {
             p.rt.prof.add_render(cpu, gpu);

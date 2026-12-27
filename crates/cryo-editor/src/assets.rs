@@ -86,6 +86,12 @@ pub struct Material {
     pub blend: Option<Arc<Blend>>,
 }
 
+impl Material {
+    pub fn see_through(&self) -> bool {
+        self.opacity < 0.999
+    }
+}
+
 impl Default for Material {
     fn default() -> Self {
         Material {

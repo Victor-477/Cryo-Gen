@@ -1,0 +1,360 @@
+//! OpenGL 3D renderer (through glow): primitives and imported models, textures,
+//! directional/point/spot lights, shadows, sky, grid and selection outline.
+//!
+//! Here is the description of a frame, put together from the scene; the modules draw it.
+
+mod batch;
+mod gpu;
+mod post;
+mod renderer;
+mod shaders;
+mod shapes;
+
+pub use renderer::{DrawStats, Renderer};
+
+use crate::assets::{Assets, ModelData, TextureData};
+use crate::scene::{LightKind, Scene, Shape};
+use glam::{Mat4, Vec3};
+use std::sync::Arc;
+
+pub const MAX_DIR: usize = 4;
+pub const MAX_POINT: usize = 16;
+/// Joints per skin that the graphics card takes; larger skeletons are posed by the processor.
+pub const MAX_JOINTS: usize = 1024;
+
+pub enum MeshRef {
+    Shape(Shape),
+    Model(Arc<ModelData>),
+}
+
+pub struct DrawItem {
+    pub model: Mat4,
+    pub mesh: MeshRef,
+    pub color: [f32; 3],
+    pub texture: Option<Arc<TextureData>>,
+    pub shininess: f32,
+    pub unlit: bool,
+    pub selected: bool,
+    pub cast_shadow: bool,
+    /// Joint matrices per skin, when the model is animated by its skeleton.
+    pub joints: Option<Arc<Vec<Vec<Mat4>>>>,
+    /// Bounding sphere in world space, used to skip what the camera cannot see.
+    pub center: Vec3,
+    pub radius: f32,
+    pub in_view: bool,
+    pub in_shadow: bool,
+}
+
+impl DrawItem {
+    /// An odd number of negative scales turns an object inside out, like a mirror.
+    fn mirrored(&self) -> bool {
+        self.model.determinant() < 0.0
+    }
+}
+
+/// Point light or spotlight.
+pub struct LocalLight {
+    pub pos: Vec3,
+    pub color: [f32; 3],
+    pub range: f32,
+    /// Spotlight direction (ignored for point lights).
+    pub dir: Vec3,
+    /// Cosine of the cone's outer angle; -2 = point light (no cone).
+    pub cos_outer: f32,
+    /// A spotlight that casts shadows.
+    pub shadow: bool,
+}
+
+/// Everything needed to draw one frame (assembled on the UI thread).
+pub struct RenderFrame {
+    pub view: Mat4,
+    pub proj: Mat4,
+    pub cam_pos: Vec3,
+    pub items: Vec<DrawItem>,
+    /// (direction the light travels, colour * intensity)
+    pub dir_lights: Vec<(Vec3, [f32; 3])>,
+    pub locals: Vec<LocalLight>,
+    pub ambient: [f32; 3],
+    pub sky_top: [f32; 3],
+    pub sky_horizon: [f32; 3],
+    pub fog: f32,
+    /// Size of the 3D picture relative to the panel (1 = full size).
+    pub render_scale: f32,
+    pub relief: f32,
+    /// Post-processing amounts (0 = off): bloom, ambient occlusion, screen-space reflections.
+    pub bloom: f32,
+    pub ssao: f32,
+    pub reflections: f32,
+    pub indirect: f32,
+    /// Lines: x, y, z, r, g, b, a per vertex.
+    pub lines: Vec<f32>,
+    /// Particles to draw.
+    pub particles: Vec<crate::fx::Sprite>,
+    /// Shadows from the first directional light: (centre of the covered area, radius).
+    pub shadow: Option<(Vec3, f32)>,
+}
+
+impl RenderFrame {
+    /// Adds the lights of particle emitters (torches, campfires), keeping the ones that
+    /// matter most when there are too many.
+    pub fn add_fx_lights(&mut self, lights: &[crate::fx::FxLight]) {
+        if lights.is_empty() {
+            return;
+        }
+        for l in lights {
+            self.locals.push(LocalLight { pos: l.pos, color: l.color, range: l.range.max(0.1), dir: Vec3::NEG_Y, cos_outer: -2.0, shadow: false });
+        }
+        if self.locals.len() > MAX_POINT {
+            let cam = self.cam_pos;
+            self.locals.sort_by(|a, b| {
+                let score = |l: &LocalLight| (l.pos.distance(cam) - l.range).max(0.0);
+                score(a).total_cmp(&score(b))
+            });
+            self.locals.truncate(MAX_POINT);
+        }
+    }
+
+    pub fn from_scene(scene: &Scene, assets: &mut Assets, view: Mat4, proj: Mat4, selected: &[u64]) -> Self {
+        let inv_view = view.inverse();
+        let cam_pos = inv_view.w_axis.truncate();
+        let mut items = vec![];
+        let mut dir_lights = vec![];
+        let mut locals = vec![];
+        let mut first_dir_shadows = None;
+        // bodies for the rays of inverse kinematics (gathered once, only when needed)
+        let mut rays: Option<crate::physics::RayWorld> = None;
+        for e in &scene.entities {
+            if !scene.is_visible(e.id) {
+                continue;
+            }
+            let world = scene.world_matrix(e.id);
+            if let Some(m) = &e.mesh {
+                let mut joints = None;
+                let mesh = match &m.model {
+                    Some(path) => assets.model(path).map(|base| {
+                        let ik = base.skeleton.is_some() && crate::pose::uses_ik(m);
+                        let rays = if ik { Some(&*rays.get_or_insert_with(|| crate::physics::RayWorld::new(scene))) } else { None };
+                        let mut ignore = vec![e.id];
+                        let mut up = e.parent;
+                        while let Some(p) = up.filter(|_| ik && ignore.len() < 16) {
+                            ignore.push(p);
+                            up = scene.get(p).and_then(|x| x.parent);
+                        }
+                        let ground = |from: Vec3, max: f32| -> Option<f32> {
+                            rays.and_then(|r| r.cast(from, Vec3::NEG_Y, max, &ignore)).map(|(_, d, _)| from.y - d)
+                        };
+                        let w = crate::pose::World { world, ground: &ground };
+                        let w = if ik { Some(&w) } else { None };
+                        joints = assets.pose_matrices(e.id, &base, m, w);
+                        if joints.is_some() {
+                            MeshRef::Model(base)
+                        } else {
+                            MeshRef::Model(assets.posed(e.id, &base, m, w))
+                        }
+                    }),
+                    None => Some(MeshRef::Shape(m.shape)),
+                };
+                // model that failed to load: show a magenta cube instead
+                let (mesh, color) = match mesh {
+                    Some(mesh) => (mesh, m.color),
+                    None => (MeshRef::Shape(Shape::Cube), [1.0, 0.0, 1.0]),
+                };
+                let (local_center, local_radius) = match &mesh {
+                    // an animated model reaches beyond its rest pose
+                    MeshRef::Model(md) => (md.center, md.half.length() * if md.skeleton.is_some() { 1.6 } else { 1.0 }),
+                    MeshRef::Shape(shape) => (Vec3::ZERO, shape.half_extents().length()),
+                };
+                let stretch = world.x_axis.truncate().length().max(world.y_axis.truncate().length()).max(world.z_axis.truncate().length());
+                items.push(DrawItem {
+                    joints,
+                    center: world.transform_point3(local_center),
+                    radius: local_radius * stretch,
+                    in_view: true,
+                    in_shadow: true,
+                    model: world,
+                    mesh,
+                    color,
+                    texture: m.texture.as_ref().and_then(|t| assets.texture(t)),
+                    shininess: m.shininess,
+                    unlit: m.unlit,
+                    selected: selected.contains(&e.id),
+                    cast_shadow: m.cast_shadow,
+                });
+            }
+            if let Some(l) = &e.light {
+                let c = [l.color[0] * l.intensity, l.color[1] * l.intensity, l.color[2] * l.intensity];
+                let dir = world.transform_vector3(Vec3::NEG_Z).normalize_or_zero();
+                match l.kind {
+                    LightKind::Directional if dir_lights.len() < MAX_DIR => {
+                        if dir_lights.is_empty() {
+                            first_dir_shadows = l.shadows.then_some(l.shadow_distance.clamp(8.0, 150.0));
+                        }
+                        dir_lights.push((dir, c));
+                    }
+                    LightKind::Point | LightKind::Spot => {
+                        locals.push(LocalLight {
+                            pos: world.w_axis.truncate(),
+                            color: c,
+                            range: l.range.max(0.01),
+                            dir,
+                            cos_outer: if l.kind == LightKind::Spot {
+                                (l.angle.clamp(1.0, 89.0)).to_radians().cos()
+                            } else {
+                                -2.0
+                            },
+                            shadow: l.shadows,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // shadow area centred a little ahead of the camera
+        let forward = inv_view.transform_vector3(Vec3::NEG_Z).normalize_or_zero();
+        let shadow = first_dir_shadows.map(|reach| (cam_pos + forward * reach * 0.54, reach));
+        // more lights than the shader takes: keep the ones that matter most to this view
+        if locals.len() > MAX_POINT {
+            locals.sort_by(|a, b| {
+                let score = |l: &LocalLight| (l.pos.distance(cam_pos) - l.range).max(0.0);
+                score(a).total_cmp(&score(b))
+            });
+            locals.truncate(MAX_POINT);
+        }
+        // skip what is outside the camera's view, and shadow casters too far to matter
+        let vp = proj * view;
+        let rows = [vp.row(0), vp.row(1), vp.row(2), vp.row(3)];
+        let planes = [rows[3] + rows[0], rows[3] - rows[0], rows[3] + rows[1], rows[3] - rows[1], rows[3] + rows[2], rows[3] - rows[2]];
+        for item in &mut items {
+            item.in_view = item.selected
+                || planes.iter().all(|p| {
+                    let n = p.truncate();
+                    n.dot(item.center) + p.w >= -item.radius * n.length()
+                });
+            let in_dir_shadow = match shadow {
+                Some((c, reach)) => item.cast_shadow && item.center.distance_squared(c) < (reach * 1.8 + item.radius).powi(2),
+                None => false,
+            };
+            let in_local_shadow = item.cast_shadow
+                && locals.iter().any(|l| l.shadow && item.center.distance_squared(l.pos) < (l.range + item.radius).powi(2));
+            item.in_shadow = in_dir_shadow || in_local_shadow;
+        }
+        // far away, detailed models switch to their simpler versions; specks are skipped
+        let focal = proj.y_axis.y.abs();
+        // without perspective (Top, Front… views) things keep their size however far they are
+        let flat = proj.w_axis.w != 0.0;
+        for item in &mut items {
+            let size = item.radius * focal / if flat { 1.0 } else { item.center.distance(cam_pos).max(0.01) };
+            if size < 0.004 && !item.selected {
+                item.in_view = false;
+                item.in_shadow = false;
+                continue;
+            }
+            if let MeshRef::Model(m) = &item.mesh {
+                // animated models switch too when the graphics card poses them (the joints do not change)
+                if (item.joints.is_some() || m.skeleton.is_none()) && !m.lods.is_empty() {
+                    let pick = if size < 0.06 { m.lods.len() - 1 } else if size < 0.18 { 0 } else { usize::MAX };
+                    if let Some(lod) = m.lods.get(pick) {
+                        item.mesh = MeshRef::Model(lod.clone());
+                    }
+                }
+            }
+        }
+        items.retain(|i| i.in_view || i.in_shadow);
+        RenderFrame {
+            view,
+            proj,
+            cam_pos,
+            items,
+            dir_lights,
+            locals,
+            ambient: scene.ambient,
+            sky_top: scene.sky_top,
+            sky_horizon: scene.sky_horizon,
+            fog: scene.fog,
+            relief: scene.relief,
+            bloom: scene.bloom,
+            ssao: scene.ssao,
+            reflections: scene.reflections,
+            indirect: scene.indirect,
+            render_scale: 1.0,
+            lines: vec![],
+            particles: vec![],
+            shadow,
+        }
+    }
+
+    pub fn line(&mut self, a: Vec3, b: Vec3, c: [f32; 4]) {
+        self.lines.extend_from_slice(&[a.x, a.y, a.z, c[0], c[1], c[2], c[3]]);
+        self.lines.extend_from_slice(&[b.x, b.y, b.z, c[0], c[1], c[2], c[3]]);
+    }
+
+    /// Editor grid on the XZ plane, with the X (red) and Z (blue) axes.
+    pub fn add_grid(&mut self, half: i32) {
+        let h = half as f32;
+        for i in -half..=half {
+            let f = i as f32;
+            let strong = i % 10 == 0;
+            let a = if strong { 0.38 } else { 0.16 };
+            let c = [0.75, 0.75, 0.78, a];
+            if i == 0 {
+                self.line(Vec3::new(-h, 0.0, 0.0), Vec3::new(h, 0.0, 0.0), [0.90, 0.25, 0.25, 0.8]);
+                self.line(Vec3::new(0.0, 0.0, -h), Vec3::new(0.0, 0.0, h), [0.25, 0.45, 0.95, 0.8]);
+            } else {
+                self.line(Vec3::new(-h, 0.0, f), Vec3::new(h, 0.0, f), c);
+                self.line(Vec3::new(f, 0.0, -h), Vec3::new(f, 0.0, h), c);
+            }
+        }
+    }
+
+    /// Draws a camera's view volume or a spotlight's cone (in the editor).
+    pub fn add_frustum(&mut self, world: Mat4, fov_deg: f32, aspect: f32, depth: f32, c: [f32; 4]) {
+        let hh = (fov_deg.to_radians() * 0.5).tan() * depth;
+        let hw = hh * aspect;
+        let (_, r, t) = world.to_scale_rotation_translation();
+        let corners = [
+            Vec3::new(-hw, -hh, -depth),
+            Vec3::new(hw, -hh, -depth),
+            Vec3::new(hw, hh, -depth),
+            Vec3::new(-hw, hh, -depth),
+        ]
+        .map(|p| t + r * p);
+        for i in 0..4 {
+            self.line(t, corners[i], c);
+            self.line(corners[i], corners[(i + 1) % 4], c);
+        }
+    }
+
+    /// Wireframe box (colliders, model bounds).
+    pub fn add_box(&mut self, world: Mat4, center: Vec3, half: Vec3, c: [f32; 4]) {
+        let p = |x: f32, y: f32, z: f32| world.transform_point3(center + half * Vec3::new(x, y, z));
+        for (a, b) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            self.line(p(-1.0, a, b), p(1.0, a, b), c);
+            self.line(p(a, -1.0, b), p(a, 1.0, b), c);
+            self.line(p(a, b, -1.0), p(a, b, 1.0), c);
+        }
+    }
+}
+
+/// View matrix looking along `dir` from `eye`.
+pub fn look_to(eye: Vec3, dir: Vec3, up: Vec3) -> Mat4 {
+    let f = dir.normalize_or_zero();
+    let up = if f.cross(up).length_squared() < 1e-6 { Vec3::X } else { up };
+    let r = f.cross(up).normalize();
+    let u = r.cross(f);
+    Mat4::from_cols_array(&[
+        r.x, u.x, -f.x, 0.0,
+        r.y, u.y, -f.y, 0.0,
+        r.z, u.z, -f.z, 0.0,
+        -r.dot(eye), -u.dot(eye), f.dot(eye), 1.0,
+    ])
+}
+
+/// Symmetric orthographic projection, OpenGL convention.
+pub fn ortho(half_w: f32, half_h: f32, near: f32, far: f32) -> Mat4 {
+    Mat4::from_cols_array(&[
+        1.0 / half_w, 0.0, 0.0, 0.0,
+        0.0, 1.0 / half_h, 0.0, 0.0,
+        0.0, 0.0, -2.0 / (far - near), 0.0,
+        0.0, 0.0, -(far + near) / (far - near), 1.0,
+    ])
+}

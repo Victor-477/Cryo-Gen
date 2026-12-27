@@ -1,0 +1,490 @@
+//! What is kept on the graphics card: programs, meshes, pictures, and the numbers of each frame.
+
+use super::{DrawItem, MeshRef, MAX_JOINTS};
+use crate::assets::{Material, ModelData, PastEdge, SubMesh, TextureData};
+use crate::scene::Shape;
+use crate::texcomp::Kind;
+use eframe::glow::{self, HasContext};
+use glam::{Mat4, Vec3};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+/// How many numbers fit in a row of the pictures that hold lists (see `Numbers`); the shaders
+/// know it too.
+const ROW: usize = 1024;
+
+pub fn bytes<T>(v: &[T]) -> &[u8] {
+    // Safe for f32/u32: plain types, no padding.
+    unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v)) }
+}
+
+/// A program of the graphics card, and where its variables are: they never move, so the driver is
+/// asked only once.
+pub struct Program {
+    pub id: glow::Program,
+    places: RefCell<HashMap<&'static str, Option<glow::UniformLocation>>>,
+}
+
+impl Program {
+    /// `attribs`: names of what each corner of a mesh carries, in the order of the buffers.
+    pub unsafe fn new(gl: &glow::Context, vs: &str, fs: &str, attribs: &[&str]) -> Result<Program, String> {
+        let program = gl.create_program()?;
+        let mut shaders = vec![];
+        for (kind, src) in [(glow::VERTEX_SHADER, vs), (glow::FRAGMENT_SHADER, fs)] {
+            let sh = gl.create_shader(kind)?;
+            gl.shader_source(sh, &format!("#version 150\n{src}"));
+            gl.compile_shader(sh);
+            if !gl.get_shader_compile_status(sh) {
+                return Err(tr!("shader error: {}", "erro de shader: {}", gl.get_shader_info_log(sh)));
+            }
+            gl.attach_shader(program, sh);
+            shaders.push(sh);
+        }
+        for (i, name) in attribs.iter().enumerate() {
+            gl.bind_attrib_location(program, i as u32, name);
+        }
+        gl.link_program(program);
+        if !gl.get_program_link_status(program) {
+            return Err(tr!("shader link error: {}", "erro ao ligar os shaders: {}", gl.get_program_info_log(program)));
+        }
+        for sh in shaders {
+            gl.detach_shader(program, sh);
+            gl.delete_shader(sh);
+        }
+        Ok(Program { id: program, places: RefCell::default() })
+    }
+
+    pub unsafe fn choose(&self, gl: &glow::Context) {
+        gl.use_program(Some(self.id));
+    }
+
+    unsafe fn place(&self, gl: &glow::Context, name: &'static str) -> Option<glow::UniformLocation> {
+        *self.places.borrow_mut().entry(name).or_insert_with(|| gl.get_uniform_location(self.id, name))
+    }
+
+    pub unsafe fn int(&self, gl: &glow::Context, name: &'static str, v: i32) {
+        gl.uniform_1_i32(self.place(gl, name).as_ref(), v);
+    }
+    pub unsafe fn float(&self, gl: &glow::Context, name: &'static str, v: f32) {
+        gl.uniform_1_f32(self.place(gl, name).as_ref(), v);
+    }
+    pub unsafe fn vec2(&self, gl: &glow::Context, name: &'static str, v: [f32; 2]) {
+        gl.uniform_2_f32_slice(self.place(gl, name).as_ref(), &v);
+    }
+    pub unsafe fn vec3(&self, gl: &glow::Context, name: &'static str, v: [f32; 3]) {
+        gl.uniform_3_f32_slice(self.place(gl, name).as_ref(), &v);
+    }
+    /// Several numbers in a row, for an array of the shader (`name` ends in `[0]`).
+    pub unsafe fn floats(&self, gl: &glow::Context, name: &'static str, v: &[f32]) {
+        gl.uniform_1_f32_slice(self.place(gl, name).as_ref(), v);
+    }
+    pub unsafe fn ints(&self, gl: &glow::Context, name: &'static str, v: &[i32]) {
+        gl.uniform_1_i32_slice(self.place(gl, name).as_ref(), v);
+    }
+    pub unsafe fn vec3s(&self, gl: &glow::Context, name: &'static str, v: &[[f32; 3]]) {
+        gl.uniform_3_f32_slice(self.place(gl, name).as_ref(), v.as_flattened());
+    }
+    pub unsafe fn mat4(&self, gl: &glow::Context, name: &'static str, m: &Mat4) {
+        gl.uniform_matrix_4_f32_slice(self.place(gl, name).as_ref(), false, &m.to_cols_array());
+    }
+    pub unsafe fn mat4s(&self, gl: &glow::Context, name: &'static str, m: &[Mat4]) {
+        let flat: Vec<f32> = m.iter().flat_map(|m| m.to_cols_array()).collect();
+        gl.uniform_matrix_4_f32_slice(self.place(gl, name).as_ref(), false, &flat);
+    }
+
+    /// Puts a picture in a place where the program looks for it.
+    pub unsafe fn picture(&self, gl: &glow::Context, name: &'static str, unit: u32, picture: Option<glow::Texture>) {
+        self.int(gl, name, unit as i32);
+        gl.active_texture(glow::TEXTURE0 + unit);
+        gl.bind_texture(glow::TEXTURE_2D, picture);
+    }
+}
+
+/// How long the graphics card takes: the answer arrives a frame or more later.
+#[derive(Default)]
+pub struct Timer {
+    query: Option<glow::Query>,
+    waiting: bool,
+    failed: bool,
+    pub ms: f32,
+}
+
+impl Timer {
+    /// Times what `draw` asks of the card, unless the last answer is still on its way.
+    pub unsafe fn time(&mut self, gl: &glow::Context, draw: impl FnOnce()) {
+        if let (Some(q), true) = (self.query, self.waiting) {
+            if gl.get_query_parameter_u32(q, glow::QUERY_RESULT_AVAILABLE) != 0 {
+                self.ms = gl.get_query_parameter_u64(q, glow::QUERY_RESULT) as f32 / 1.0e6;
+                self.waiting = false;
+            }
+        }
+        if self.query.is_none() && !self.failed {
+            self.query = gl.create_query().ok();
+            self.failed = self.query.is_none();
+        }
+        let query = self.query.filter(|_| !self.waiting);
+        if let Some(q) = query {
+            gl.begin_query(glow::TIME_ELAPSED, q);
+        }
+        draw();
+        if query.is_some() {
+            gl.end_query(glow::TIME_ELAPSED);
+            self.waiting = true;
+        }
+    }
+}
+
+/// A list of numbers that the shaders read by position, kept in a picture because old versions of
+/// OpenGL have nothing better that is large enough. It is sent again every frame; a few pictures
+/// take turns, so that nothing waits for one that the card is still reading.
+pub struct Numbers {
+    /// (format on the card, layout, type)
+    format: (u32, u32, u32),
+    turns: [Option<(glow::Texture, usize)>; 4],
+    turn: usize,
+}
+
+impl Numbers {
+    /// Groups of four decimal numbers.
+    pub fn decimal() -> Numbers {
+        Numbers { format: (glow::RGBA32F, glow::RGBA, glow::FLOAT), turns: [None; 4], turn: 0 }
+    }
+    /// Whole numbers.
+    pub fn whole() -> Numbers {
+        Numbers { format: (glow::R32UI, glow::RED_INTEGER, glow::UNSIGNED_INT), turns: [None; 4], turn: 0 }
+    }
+
+    /// Sends the list (completing its last row) and returns the picture that holds it.
+    pub unsafe fn send<T: Copy + Default>(&mut self, gl: &glow::Context, list: &mut Vec<T>) -> Option<glow::Texture> {
+        let rows = list.len().div_ceil(ROW).max(1);
+        list.resize(rows * ROW, T::default());
+        self.turn = (self.turn + 1) % self.turns.len();
+        let (format, layout, ty) = self.format;
+        let turn = &mut self.turns[self.turn];
+        match turn {
+            Some((picture, room)) if *room >= rows => {
+                gl.bind_texture(glow::TEXTURE_2D, Some(*picture));
+                let data = glow::PixelUnpackData::Slice(Some(bytes(list)));
+                gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, ROW as i32, rows as i32, layout, ty, data);
+            }
+            _ => {
+                let picture = match turn {
+                    Some((picture, _)) => *picture,
+                    None => gl.create_texture().ok()?,
+                };
+                gl.bind_texture(glow::TEXTURE_2D, Some(picture));
+                for (what, how) in [
+                    (glow::TEXTURE_MIN_FILTER, glow::NEAREST),
+                    (glow::TEXTURE_MAG_FILTER, glow::NEAREST),
+                    (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+                    (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+                ] {
+                    gl.tex_parameter_i32(glow::TEXTURE_2D, what, how as i32);
+                }
+                // room to grow, so that a list that gets longer little by little is not remade every time
+                let room = rows + rows / 2;
+                list.resize(room * ROW, T::default());
+                let data = glow::PixelUnpackData::Slice(Some(bytes(list)));
+                gl.tex_image_2d(glow::TEXTURE_2D, 0, format as i32, ROW as i32, room as i32, 0, layout, ty, data);
+                *turn = Some((picture, room));
+            }
+        }
+        turn.map(|(picture, _)| picture)
+    }
+}
+
+/// Part of a model with one material.
+pub struct GpuMesh {
+    pub vao: glow::VertexArray,
+    buffers: [glow::Buffer; 2],
+    pub count: i32,
+    pub material: Material,
+    /// Index of the skin whose joints move this mesh.
+    pub skin: Option<usize>,
+    /// The middle of the part, in the space of the model.
+    pub center: Vec3,
+}
+
+impl GpuMesh {
+    /// `sizes`: how many numbers each thing that a corner carries takes, in the order of the shaders.
+    unsafe fn new(gl: &glow::Context, corners: &[f32], indices: &[u32], sizes: &[i32], material: Material) -> Result<GpuMesh, String> {
+        let vao = gl.create_vertex_array()?;
+        gl.bind_vertex_array(Some(vao));
+        let buffers = [gl.create_buffer()?, gl.create_buffer()?];
+        gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffers[0]));
+        gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes(corners), glow::STATIC_DRAW);
+        gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(buffers[1]));
+        gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, bytes(indices), glow::STATIC_DRAW);
+        attributes(gl, sizes);
+        gl.bind_vertex_array(None);
+        let center = middle(corners, sizes.iter().sum::<i32>() as usize);
+        Ok(GpuMesh { vao, buffers, count: indices.len() as i32, material, skin: None, center })
+    }
+
+    unsafe fn delete(&self, gl: &glow::Context) {
+        gl.delete_vertex_array(self.vao);
+        self.buffers.iter().for_each(|b| gl.delete_buffer(*b));
+    }
+}
+
+/// Describes the buffer in use: decimal numbers packed one after the other, `sizes` at a time.
+pub unsafe fn attributes(gl: &glow::Context, sizes: &[i32]) {
+    let stride = sizes.iter().sum::<i32>() * 4;
+    let mut offset = 0;
+    for (i, size) in sizes.iter().enumerate() {
+        gl.enable_vertex_attrib_array(i as u32);
+        gl.vertex_attrib_pointer_f32(i as u32, *size, glow::FLOAT, false, stride, offset);
+        offset += size * 4;
+    }
+}
+
+/// A buffer whose contents change every frame.
+pub unsafe fn stream(gl: &glow::Context, sizes: &[i32]) -> Result<(glow::VertexArray, glow::Buffer), String> {
+    let vao = gl.create_vertex_array()?;
+    gl.bind_vertex_array(Some(vao));
+    let buffer = gl.create_buffer()?;
+    gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
+    attributes(gl, sizes);
+    gl.bind_vertex_array(None);
+    Ok((vao, buffer))
+}
+
+struct Model {
+    version: u64,
+    /// Frame in which it was last drawn.
+    used: u64,
+    parts: Vec<GpuMesh>,
+}
+
+struct Picture {
+    id: glow::Texture,
+    used: u64,
+    /// Memory it takes: as plain pixels, and compressed.
+    plain: usize,
+    packed: usize,
+}
+
+/// The meshes and the pictures on the card. What is not drawn for a while is thrown away: editing
+/// meshes and reloading files makes new ones on every change.
+pub struct Store {
+    shapes: HashMap<Shape, GpuMesh>,
+    models: HashMap<u64, Model>,
+    pictures: HashMap<u64, Picture>,
+    frame: u64,
+    /// Strongest anisotropic filtering the card offers (sharper textures seen at an angle).
+    anisotropy: f32,
+    /// Block formats the card draws directly (compressed textures).
+    support: crate::texcomp::Support,
+    /// Bytes of texture memory in use: (plain, compressed) and the number of textures.
+    pub tex_bytes: (usize, usize, usize),
+    /// One white pixel, put where a mesh has no texture: some drivers (notably on macOS) complain
+    /// about a sampler with nothing bound even if it is never read.
+    pub white: glow::Texture,
+}
+
+impl Store {
+    pub unsafe fn new(gl: &glow::Context) -> Result<Store, String> {
+        let mut shapes = HashMap::new();
+        for shape in Shape::ALL {
+            let (corners, indices) = super::shapes::build_mesh(shape);
+            shapes.insert(shape, GpuMesh::new(gl, &corners, &indices, &[3, 3, 2], Material::default())?);
+        }
+        let exts = gl.supported_extensions();
+        let has = |names: &[&str]| names.iter().any(|n| exts.contains(*n));
+        let anisotropy = if has(&["GL_EXT_texture_filter_anisotropic", "GL_ARB_texture_filter_anisotropic"]) {
+            gl.get_parameter_f32(0x84FF).min(16.0)
+        } else {
+            0.0
+        };
+        let version = gl.version();
+        let support = crate::texcomp::Support {
+            s3tc: has(&["GL_EXT_texture_compression_s3tc", "GL_S3_s3tc", "GL_EXT_texture_compression_dxt1"]),
+            // core since OpenGL 3.0
+            rgtc: !version.is_embedded || has(&["GL_EXT_texture_compression_rgtc"]),
+            bptc: (!version.is_embedded && (version.major, version.minor) >= (4, 2))
+                || has(&["GL_ARB_texture_compression_bptc", "GL_EXT_texture_compression_bptc"]),
+        };
+        let white = gl.create_texture()?;
+        gl.bind_texture(glow::TEXTURE_2D, Some(white));
+        let pixel = glow::PixelUnpackData::Slice(Some(&[255; 4]));
+        gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, 1, 1, 0, glow::RGBA, glow::UNSIGNED_BYTE, pixel);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
+        gl.bind_texture(glow::TEXTURE_2D, None);
+        Ok(Store {
+            shapes,
+            models: HashMap::new(),
+            pictures: HashMap::new(),
+            frame: 0,
+            anisotropy,
+            support,
+            tex_bytes: (0, 0, 0),
+            white,
+        })
+    }
+
+    /// Sends to the card what the frame needs and is not there yet.
+    pub unsafe fn prepare(&mut self, gl: &glow::Context, items: &[DrawItem]) {
+        self.frame += 1;
+        for item in items {
+            if let MeshRef::Model(m) = &item.mesh {
+                self.keep_model(gl, m);
+                for s in &m.subs {
+                    let (m, b) = (&s.material, s.material.blend.as_deref());
+                    for t in [&m.texture, &m.finish, &m.glow].into_iter().chain(b.map(|b| &b.texture)).flatten() {
+                        self.keep_picture(gl, t, Kind::Color);
+                    }
+                    for t in [&m.normal].into_iter().chain(b.map(|b| &b.normal)).flatten() {
+                        self.keep_picture(gl, t, Kind::Normal);
+                    }
+                }
+            }
+            if let Some(t) = &item.texture {
+                self.keep_picture(gl, t, Kind::Color);
+            }
+        }
+        if self.frame % 240 == 0 {
+            self.clean(gl);
+        }
+    }
+
+    unsafe fn clean(&mut self, gl: &glow::Context) {
+        let old = |used: u64| self.frame - used > 600;
+        self.models.retain(|_, m| {
+            if old(m.used) {
+                m.parts.iter().for_each(|p| p.delete(gl));
+            }
+            !old(m.used)
+        });
+        let bytes = &mut self.tex_bytes;
+        self.pictures.retain(|_, p| {
+            if old(p.used) {
+                gl.delete_texture(p.id);
+                *bytes = (bytes.0 - p.plain, bytes.1 - p.packed, bytes.2 - 1);
+            }
+            !old(p.used)
+        });
+    }
+
+    pub fn parts(&self, mesh: &MeshRef) -> &[GpuMesh] {
+        match mesh {
+            MeshRef::Shape(s) => self.shapes.get(s).map(std::slice::from_ref).unwrap_or_default(),
+            MeshRef::Model(m) => self.models.get(&m.id).map(|m| m.parts.as_slice()).unwrap_or_default(),
+        }
+    }
+
+    pub fn picture(&self, t: Option<&Arc<TextureData>>) -> Option<glow::Texture> {
+        self.pictures.get(&t?.id).map(|p| p.id)
+    }
+
+    unsafe fn keep_model(&mut self, gl: &glow::Context, m: &Arc<ModelData>) {
+        if let Some(known) = self.models.get_mut(&m.id) {
+            known.used = self.frame;
+            if known.version == m.version {
+                return;
+            }
+            // an animated model moved: new corners take the place of the old ones
+            known.parts.iter().for_each(|p| p.delete(gl));
+        }
+        let parts = m.subs.iter().filter_map(|s| upload(gl, s, m.skeleton.is_some()).ok()).collect();
+        self.models.insert(m.id, Model { version: m.version, used: self.frame, parts });
+    }
+
+    unsafe fn keep_picture(&mut self, gl: &glow::Context, t: &Arc<TextureData>, kind: Kind) {
+        if let Some(known) = self.pictures.get_mut(&t.id) {
+            known.used = self.frame;
+            return;
+        }
+        if t.rgba.len() != (t.width as usize) * (t.height as usize) * 4 || t.width == 0 {
+            return;
+        }
+        let Ok(id) = gl.create_texture() else { return };
+        gl.bind_texture(glow::TEXTURE_2D, Some(id));
+        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+        let packed = self.send_packed(gl, t, kind);
+        let plain = if packed > 0 { 0 } else { t.rgba.len() * 4 / 3 };
+        if packed == 0 {
+            let (w, h) = (t.width as i32, t.height as i32);
+            let pixels = glow::PixelUnpackData::Slice(Some(&t.rgba));
+            gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, w, h, 0, glow::RGBA, glow::UNSIGNED_BYTE, pixels);
+            gl.generate_mipmap(glow::TEXTURE_2D);
+        }
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+        if self.anisotropy > 1.0 {
+            gl.tex_parameter_f32(glow::TEXTURE_2D, 0x84FE, self.anisotropy);
+        }
+        for (axis, past) in [glow::TEXTURE_WRAP_S, glow::TEXTURE_WRAP_T].into_iter().zip(t.past_edge) {
+            let mode = match past {
+                PastEdge::Repeat => glow::REPEAT,
+                PastEdge::Mirror => glow::MIRRORED_REPEAT,
+                PastEdge::Stretch => glow::CLAMP_TO_EDGE,
+            };
+            gl.tex_parameter_i32(glow::TEXTURE_2D, axis, mode as i32);
+        }
+        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
+        let bytes = self.tex_bytes;
+        self.tex_bytes = (bytes.0 + plain, bytes.1 + packed, bytes.2 + 1);
+        self.pictures.insert(t.id, Picture { id, used: self.frame, plain, packed });
+    }
+
+    /// Sends a picture in a block format when the card draws it: files already compressed as they
+    /// are, plain pictures compressed once (and cached) unless turned off or too small to matter.
+    /// Returns the bytes it took, 0 = not sent.
+    unsafe fn send_packed(&self, gl: &glow::Context, t: &TextureData, kind: Kind) -> usize {
+        let ready = t.gpu.clone().filter(|g| self.support.has(g.format));
+        let made = || {
+            let worth = t.gpu.is_none() && crate::texcomp::enabled() && t.width.min(t.height) >= 64;
+            let fits = worth && self.support.has(crate::texcomp::format_for(&t.rgba, kind));
+            fits.then(|| Arc::new(crate::texcomp::compressed_for(&t.rgba, t.width, t.height, kind)))
+        };
+        let Some(g) = ready.or_else(made) else { return 0 };
+        while gl.get_error() != glow::NO_ERROR {}
+        for (level, (w, h, data)) in g.levels.iter().enumerate() {
+            let format = g.format.gl_format() as i32;
+            gl.compressed_tex_image_2d(glow::TEXTURE_2D, level as i32, format, *w as i32, *h as i32, 0, data.len() as i32, data);
+        }
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, g.levels.len() as i32 - 1);
+        if gl.get_error() == glow::NO_ERROR {
+            return g.bytes();
+        }
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, 1000);
+        0
+    }
+}
+
+/// Sends a part of a model. The ones moved by a skeleton go in their rest pose, with joints and
+/// weights: the shaders pose them.
+unsafe fn upload(gl: &glow::Context, s: &SubMesh, has_skeleton: bool) -> Result<GpuMesh, String> {
+    let Some(skin) = s.skin.as_ref().filter(|_| has_skeleton) else {
+        return GpuMesh::new(gl, &s.vertices, &s.indices, &[3, 3, 2], s.material.clone());
+    };
+    let mut v = Vec::with_capacity(skin.positions.len() * 16);
+    for i in 0..skin.positions.len() {
+        v.extend_from_slice(&skin.positions[i].to_array());
+        v.extend_from_slice(&skin.normals[i].to_array());
+        v.extend_from_slice(&s.vertices[i * 8 + 6..i * 8 + 8]);
+        v.extend(skin.joints[i].map(|j| (j as usize).min(MAX_JOINTS - 1) as f32));
+        let w = skin.weights[i];
+        let total: f32 = w.iter().sum();
+        v.extend(if total > 1e-6 { w.map(|x| x / total) } else { [1.0, 0.0, 0.0, 0.0] });
+    }
+    let mut mesh = GpuMesh::new(gl, &v, &s.indices, &[3, 3, 2, 4, 4], s.material.clone())?;
+    mesh.skin = Some(skin.skin);
+    Ok(mesh)
+}
+
+/// The middle of the box around the corners of a mesh, each made of `size` numbers.
+fn middle(corners: &[f32], size: usize) -> Vec3 {
+    let (mut min, mut max) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+    for c in corners.chunks_exact(size) {
+        let p = Vec3::new(c[0], c[1], c[2]);
+        (min, max) = (min.min(p), max.max(p));
+    }
+    if min.is_finite() && max.is_finite() {
+        (min + max) * 0.5
+    } else {
+        Vec3::ZERO
+    }
+}

@@ -5,9 +5,11 @@
 //! Turned on per scene (Scene settings > Bloom, Ambient occlusion, Reflections, Bounced light).
 //! `CRYO_POST=0` turns it off everywhere, for very old graphics cards.
 
+use super::gpu::Program;
+use super::RenderFrame;
 use eframe::glow::{self, HasContext};
 
-pub const QUAD_VS: &str = r#"
+const QUAD_VS: &str = r#"
 out vec2 v_uv;
 void main() {
     vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
@@ -45,7 +47,7 @@ float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.545
 /// Screen-space ambient occlusion (alpha: how much nearby geometry hides each point from the
 /// sky) and screen-space global illumination (rgb: light bounced onto each point by the lit
 /// surfaces around it, read from the finished image: sun, lamps, glowing objects, all of them).
-pub fn ao_fs() -> String {
+fn ao_fs() -> String {
     format!(
         "in vec2 v_uv;\nout vec4 frag;\n{VIEW_FN}{}",
         r#"
@@ -118,7 +120,7 @@ void main() {
 }
 
 /// Keeps what is brighter than white, at half resolution: the start of bloom.
-pub const BRIGHT_FS: &str = r#"
+const BRIGHT_FS: &str = r#"
 in vec2 v_uv;
 out vec4 frag;
 uniform sampler2D u_src;
@@ -137,7 +139,7 @@ void main() {
 "#;
 
 /// One direction of a gaussian blur.
-pub const BLUR_FS: &str = r#"
+const BLUR_FS: &str = r#"
 in vec2 v_uv;
 out vec4 frag;
 uniform sampler2D u_src;
@@ -154,7 +156,7 @@ void main() {
 "#;
 
 /// Puts it all together and writes the depth back, so editor lines still sit in the scene.
-pub fn composite_fs() -> String {
+fn composite_fs() -> String {
     format!(
         "in vec2 v_uv;\nout vec4 frag;\n{VIEW_FN}{}",
         r#"
@@ -287,11 +289,11 @@ pub struct Targets {
     pub scene_fbo: glow::Framebuffer,
     pub color: glow::Texture,
     pub depth: glow::Texture,
-    pub ao_fbo: glow::Framebuffer,
-    pub ao: glow::Texture,
-    pub bloom_fbo: [glow::Framebuffer; 2],
-    pub bloom: [glow::Texture; 2],
-    pub last_used: u64,
+    ao_fbo: glow::Framebuffer,
+    ao: glow::Texture,
+    bloom_fbo: [glow::Framebuffer; 2],
+    bloom: [glow::Texture; 2],
+    last_used: u64,
 }
 
 unsafe fn texture(gl: &glow::Context, w: i32, h: i32, internal: u32, format: u32, ty: u32, linear: bool) -> Result<glow::Texture, String> {
@@ -378,15 +380,30 @@ impl Targets {
 }
 
 pub struct Post {
-    pub ao_prog: glow::Program,
-    pub bright_prog: glow::Program,
-    pub blur_prog: glow::Program,
-    pub composite_prog: glow::Program,
-    pub targets: Vec<Targets>,
-    pub samples: i32,
+    ao: Program,
+    bright: Program,
+    blur: Program,
+    composite: Program,
+    targets: Vec<Targets>,
+    samples: i32,
+    /// Triangles that cover the whole picture need no corners of their own.
+    nothing: glow::VertexArray,
 }
 
 impl Post {
+    pub unsafe fn new(gl: &glow::Context) -> Result<Post, String> {
+        let wanted = std::env::var("CRYO_POST_MSAA").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
+        Ok(Post {
+            ao: Program::new(gl, QUAD_VS, &ao_fs(), &[])?,
+            bright: Program::new(gl, QUAD_VS, BRIGHT_FS, &[])?,
+            blur: Program::new(gl, QUAD_VS, BLUR_FS, &[])?,
+            composite: Program::new(gl, QUAD_VS, &composite_fs(), &[])?,
+            targets: vec![],
+            samples: gl.get_parameter_i32(glow::MAX_SAMPLES).min(wanted),
+            nothing: gl.create_vertex_array()?,
+        })
+    }
+
     /// The images for a viewport of this size, made on first use. Sizes not used for a
     /// while are freed (resizing a panel would otherwise pile them up).
     pub unsafe fn targets(&mut self, gl: &glow::Context, w: i32, h: i32, frame: u64) -> Option<usize> {
@@ -406,5 +423,98 @@ impl Post {
         t.last_used = frame;
         self.targets.push(t);
         Some(self.targets.len() - 1)
+    }
+
+    /// Gets ready to draw the scene into the images `target`.
+    pub unsafe fn begin(&self, gl: &glow::Context, target: usize) {
+        let t = &self.targets[target];
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(t.msaa_fbo.unwrap_or(t.scene_fbo)));
+        gl.viewport(0, 0, t.w, t.h);
+        gl.disable(glow::SCISSOR_TEST);
+        gl.clear_color(0.0, 0.0, 0.0, 0.0);
+        gl.clear(glow::COLOR_BUFFER_BIT);
+    }
+
+    /// Occlusion, bloom, reflections and the tone curve: from the images `target` to `screen`.
+    pub unsafe fn finish(&self, gl: &glow::Context, target: usize, f: &RenderFrame, screen: Option<glow::Framebuffer>, viewport: [i32; 4]) {
+        let t = &self.targets[target];
+        let (w, h) = (t.w, t.h);
+        if let Some(ms) = t.msaa_fbo {
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(ms));
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(t.scene_fbo));
+            gl.blit_framebuffer(0, 0, w, h, 0, 0, w, h, glow::COLOR_BUFFER_BIT, glow::NEAREST);
+            gl.blit_framebuffer(0, 0, w, h, 0, 0, w, h, glow::DEPTH_BUFFER_BIT, glow::NEAREST);
+        }
+        gl.disable(glow::DEPTH_TEST);
+        gl.bind_vertex_array(Some(self.nothing));
+        let texel = [1.0 / w as f32, 1.0 / h as f32];
+        let inv_proj = f.proj.inverse();
+        let half = ((w / 2).max(1), (h / 2).max(1));
+        let cover = |fbo: Option<glow::Framebuffer>| {
+            gl.bind_framebuffer(glow::FRAMEBUFFER, fbo);
+            gl.draw_arrays(glow::TRIANGLES, 0, 3);
+        };
+        // ambient occlusion and bounced light, at half size: both are soft, and the last pass smooths them
+        gl.viewport(0, 0, half.0, half.1);
+        if f.ssao > 0.0 || f.indirect > 0.0 {
+            let p = &self.ao;
+            p.choose(gl);
+            p.picture(gl, "u_depth", 0, Some(t.depth));
+            p.picture(gl, "u_color", 1, Some(t.color));
+            p.float(gl, "u_gi", f.indirect.clamp(0.0, 3.0));
+            p.mat4(gl, "u_inv_proj", &inv_proj);
+            p.mat4(gl, "u_proj", &f.proj);
+            p.vec2(gl, "u_texel", texel);
+            p.float(gl, "u_radius", 0.7);
+            cover(Some(t.ao_fbo));
+        }
+        // bloom: bright parts at half size, blurred twice each way
+        if f.bloom > 0.0 {
+            self.bright.choose(gl);
+            self.bright.picture(gl, "u_src", 0, Some(t.color));
+            self.bright.vec2(gl, "u_texel", texel);
+            cover(Some(t.bloom_fbo[0]));
+            self.blur.choose(gl);
+            for pass in 0..4 {
+                let (from, to) = (pass % 2, 1 - pass % 2);
+                self.blur.picture(gl, "u_src", 0, Some(t.bloom[from]));
+                let spread = 1.0 + (pass / 2) as f32 * 1.5;
+                self.blur.vec2(gl, "u_step", if pass % 2 == 0 { [spread / half.0 as f32, 0.0] } else { [0.0, spread / half.1 as f32] });
+                cover(Some(t.bloom_fbo[to]));
+            }
+        } else {
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(t.bloom_fbo[0]));
+            gl.clear_color(0.0, 0.0, 0.0, 0.0);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+        }
+        // into the panel, writing depth so the editor's lines are hidden properly
+        gl.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+        gl.enable(glow::SCISSOR_TEST);
+        gl.enable(glow::DEPTH_TEST);
+        gl.depth_func(glow::ALWAYS);
+        gl.depth_mask(true);
+        let p = &self.composite;
+        p.choose(gl);
+        let pictures = [("u_color", t.color), ("u_depth", t.depth), ("u_ao", t.ao), ("u_bloom", t.bloom[0])];
+        for (unit, (name, picture)) in pictures.into_iter().enumerate() {
+            p.picture(gl, name, unit as u32, Some(picture));
+        }
+        p.mat4(gl, "u_inv_proj", &inv_proj);
+        p.mat4(gl, "u_proj", &f.proj);
+        p.vec2(gl, "u_texel", texel);
+        p.float(gl, "u_ssao", f.ssao);
+        p.float(gl, "u_bloom_amount", f.bloom);
+        p.float(gl, "u_ssr", f.reflections);
+        p.float(gl, "u_gi", f.indirect.clamp(0.0, 3.0));
+        // enlarging a smaller picture: sharp filter, and sharpening that grows with the stretch
+        let scale = w as f32 / viewport[2].max(1) as f32;
+        let sharpen = scale < 0.999 && std::env::var("CRYO_SHARP").as_deref() != Ok("0");
+        p.float(gl, "u_upscale", if sharpen { (0.25 + (1.0 - scale) * 0.6).min(0.55) } else { 0.0 });
+        cover(screen);
+        gl.depth_func(glow::LEQUAL);
+        for unit in (0..4).rev() {
+            gl.active_texture(glow::TEXTURE0 + unit);
+            gl.bind_texture(glow::TEXTURE_2D, None);
+        }
     }
 }
