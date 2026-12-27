@@ -2,7 +2,7 @@
 
 #[cfg(test)]
 #[path = "app_tests.rs"]
-mod tests;
+pub mod tests;
 #[cfg(not(test))]
 use rfd::FileDialog;
 #[cfg(test)]
@@ -53,6 +53,8 @@ pub enum Pending {
     Scene(String),
     NewScene,
     Script(String),
+    /// Back from a prefab opened by itself.
+    LeavePrefab,
     Project(PathBuf),
     Quit,
 }
@@ -83,6 +85,9 @@ pub struct State {
     /// The main selected object; `selection()` gives all of them (see `select.rs`).
     pub selected: Option<u64>,
     pub others: crate::select::Others,
+    /// What was open before the prefabs being edited by themselves, the scene first.
+    pub behind: Vec<crate::prefab_edit::Behind>,
+    pub autosaved: crate::autosave::Autosave,
     /// Where the rectangle that selects objects began, in the Scene.
     pub marquee: Option<egui::Pos2>,
     /// The steps of the gizmo as they are in the settings file.
@@ -152,6 +157,7 @@ pub struct State {
     first_scene: String,
     running_scene: String,
     pub show_menus_editor: bool,
+    pub project_window: crate::project_ui::ProjectWindow,
     /// The game's HUD (hud.json) and the element picked in its editor.
     pub hud: crate::hud::Hud,
     hud_for: PathBuf,
@@ -227,6 +233,8 @@ impl State {
             scene: Scene::default_scene(),
             selected: None,
             others: Default::default(),
+            behind: vec![],
+            autosaved: Default::default(),
             marquee: None,
             snap_saved: settings.snap,
             renderer: None,
@@ -264,6 +272,7 @@ impl State {
             first_scene: String::new(),
             running_scene: String::new(),
             show_menus_editor: false,
+            project_window: Default::default(),
             hud: crate::hud::Hud::default(),
             hud_for: PathBuf::new(),
             hud_sel: 0,
@@ -361,6 +370,9 @@ impl State {
             self.info(tr!("Stop the game before saving the scene.", "Pare o jogo antes de salvar a cena."));
             return;
         }
+        if self.editing_prefab() {
+            return self.save_open_prefab();
+        }
         // remember what each prefab copy changed, for when its prefab changes later
         self.refresh_prefab_overrides();
         let json = self.scene.to_json();
@@ -385,7 +397,10 @@ impl State {
         if !matches!(what, Pending::Script(_)) && self.history.dirty() {
             out.push(self.scene_path.clone());
         }
-        if !matches!(what, Pending::Scene(_) | Pending::NewScene) && self.editor.dirty() {
+        if !matches!(what, Pending::Script(_) | Pending::LeavePrefab) {
+            out.extend(self.behind.iter().rev().filter(|b| b.history.dirty()).map(|b| b.scene_path.clone()));
+        }
+        if !matches!(what, Pending::Scene(_) | Pending::NewScene | Pending::LeavePrefab) && self.editor.dirty() {
             out.extend(self.editor.path.clone());
         }
         out
@@ -406,7 +421,7 @@ impl State {
         } else if !self.playing() {
             // the mesh being edited is saved as when leaving Edit Mesh mode in any other way
             self.finish_mesh_edit(true);
-            self.history.record(&self.scene);
+            self.note_changes();
         }
         if self.unsaved(&what).is_empty() {
             self.go_on(what);
@@ -416,14 +431,21 @@ impl State {
     }
 
     fn go_on(&mut self, what: Pending) {
+        if matches!(what, Pending::Scene(_) | Pending::NewScene | Pending::Project(_)) {
+            self.leave_prefabs(false);
+        }
         match what {
+            Pending::LeavePrefab => self.leave_prefab(),
             Pending::Scene(rel) => {
                 self.load_scene(&rel);
             }
             Pending::NewScene => self.new_scene(),
             Pending::Script(rel) => self.open_script(&rel),
             Pending::Project(dir) => self.open_project(dir),
-            Pending::Quit => self.quit_now = true,
+            Pending::Quit => {
+                self.forget_autosave();
+                self.quit_now = true;
+            }
         }
     }
 
@@ -434,12 +456,16 @@ impl State {
         match answer {
             None => return,
             Some(true) => {
-                if !matches!(what, Pending::Scene(_) | Pending::NewScene) && self.editor.dirty() {
+                if !matches!(what, Pending::Scene(_) | Pending::NewScene | Pending::LeavePrefab) && self.editor.dirty() {
                     self.save_script();
                 }
-                if !matches!(what, Pending::Script(_)) && self.history.dirty() {
+                if !matches!(what, Pending::Script(_)) {
                     self.stop_play();
-                    self.save_scene();
+                    if what == Pending::LeavePrefab || self.leave_prefabs(true) {
+                        if self.history.dirty() {
+                            self.save_scene();
+                        }
+                    }
                 }
                 // something could not be written (the Console says what): nothing is thrown away
                 if !self.unsaved(&what).is_empty() {
@@ -510,17 +536,22 @@ impl State {
     pub fn open_script(&mut self, rel: &str) {
         match std::fs::read_to_string(self.project_dir.join(rel)) {
             Ok(text) => {
-                self.editor.error = match cryo_lang::parse(&text) {
-                    Ok(script) => cryo_lang::validate(&script).into_iter().next(),
-                    Err(e) => Some(e),
-                };
                 self.editor.saved = text.clone();
                 self.editor.text = text;
                 self.editor.path = Some(rel.to_string());
+                self.check_script();
                 self.focus_tab = Some(Tab::Script);
             }
             Err(e) => self.error(tr!("Could not open {rel}: {e}", "Não foi possível abrir {rel}: {e}")),
         }
+    }
+
+    /// Looks for mistakes in the open script.
+    pub fn check_script(&mut self) {
+        self.editor.error = match cryo_lang::parse(&self.editor.text) {
+            Ok(script) => cryo_lang::validate(&script).into_iter().next(),
+            Err(e) => Some(e),
+        };
     }
 
     pub fn save_script(&mut self) {
@@ -704,46 +735,6 @@ impl State {
         }
     }
 
-    pub fn export_dialog(&mut self) {
-        self.export_with(false);
-    }
-
-    /// `other_system`: first asks for the engine program of the system to export for.
-    pub fn export_with(&mut self, other_system: bool) {
-        if self.editor.dirty() {
-            self.save_script();
-        }
-        if self.scene_dirty() {
-            self.save_scene();
-        }
-        let runtime = if other_system {
-            let picked = FileDialog::new()
-                .set_title(tr!(
-                    "Choose the `cryo` program downloaded for the other system (cryo.exe, or cryo from the Linux or macOS download)",
-                    "Escolha o programa `cryo` baixado para o outro sistema (cryo.exe, ou cryo do download de Linux ou macOS)"
-                ))
-                .pick_file();
-            match picked {
-                Some(p) => Some(p),
-                None => return,
-            }
-        } else {
-            None
-        };
-        let Some(dest) = FileDialog::new().set_title(tr!("Choose where to save the exported game", "Escolha onde salvar o jogo exportado")).pick_folder()
-        else {
-            return;
-        };
-        let title = self.project_dir.file_name().and_then(|n| n.to_str()).unwrap_or("Game").to_string();
-        match project::export_game_with(&self.project_dir, &self.scene_path, &title, &dest, runtime.as_deref()) {
-            Ok(out) => {
-                self.info(tr!("Game exported: {}", "Jogo exportado: {}", out.display()));
-                self.focus_tab = Some(Tab::Console);
-            }
-            Err(e) => self.error(e),
-        }
-    }
-
     /// Keeps the bounding box saved in the scene equal to the model on disk and reports loading errors.
     fn sync_assets(&mut self) {
         let paths: Vec<(u64, String)> = self
@@ -773,6 +764,7 @@ impl State {
         let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
         match project::ensure_project(&dir) {
             Ok(scene) => {
+                self.forget_autosave();
                 self.project_dir = dir.clone();
                 self.assets = Assets::new(dir.clone());
                 self.editor = ScriptEditor::default();
@@ -787,6 +779,7 @@ impl State {
                 self.settings.last_project = Some(dir.to_string_lossy().to_string());
                 self.settings.save();
                 self.info(tr!("Project opened: {}", "Projeto aberto: {}", dir.display()));
+                self.look_for_autosave();
             }
             Err(e) => self.error(e),
         }
@@ -848,7 +841,7 @@ impl State {
 
     /// Tutorial list, the running tutorial's card and the highlight around what it talks about.
     /// Files of the project with these extensions, for the pickers of the Menus window.
-    fn project_files(&self, exts: &[&str]) -> Vec<String> {
+    pub fn project_files(&self, exts: &[&str]) -> Vec<String> {
         let mut out: Vec<String> = exts.iter().flat_map(|e| crate::project::list_files(&self.project_dir, e)).filter(|f| !f.starts_with("export")).collect();
         out.sort();
         out
@@ -1635,9 +1628,15 @@ impl State {
             return;
         }
         self.finish_mesh_edit(true);
+        // the game is played in the scene, with the prefab as it is now
+        if !self.leave_prefabs(true) {
+            return;
+        }
         if self.editor.dirty() {
             self.save_script();
         }
+        self.note_changes();
+        self.autosave(true);
         let backup = self.scene.clone();
         self.fill_mesh_colliders();
         self.info(tr!("▶ Game started", "▶ Jogo iniciado"));
@@ -2232,6 +2231,10 @@ impl State {
     /// a linked copy of it. On the top of a prefab copy this makes a *variant* of that prefab.
     pub fn save_prefab(&mut self) {
         let Some(id) = self.selected else { return };
+        if self.prefab_top() == Some(id) {
+            self.info(tr!("This is already a prefab. Select something inside it to make another.", "Isto já é um prefab. Selecione algo dentro dele para fazer outro."));
+            return;
+        }
         let variant_of = self.scene.get(id).and_then(|e| e.prefab.as_ref()).filter(|l| l.root).map(|l| l.file.clone());
         // what inner copies changed goes into the file with them
         self.refresh_prefab_overrides();
@@ -2265,8 +2268,8 @@ impl State {
                         "Variante salva: {rel} (baseada em {base}). Mudanças em {base} chegam nela, menos o que esta cópia mudou."
                     )),
                     None => self.info(tr!(
-                        "Prefab saved: {rel}. This entity is now a linked copy (blue in the Hierarchy). Double-click the prefab in Content to place more, or use scene.spawn_prefab(\"{rel}\", position) in a script.",
-                        "Prefab salvo: {rel}. Esta entidade agora é uma cópia vinculada (azul na Hierarquia). Dê dois cliques no prefab em Conteúdo para colocar mais, ou use scene.spawn_prefab(\"{rel}\", posição) num script."
+                        "Prefab saved: {rel}. This entity is now a linked copy (blue in the Hierarchy). Drag the prefab from Content to the Scene to place more, double-click it to edit it by itself, or use scene.spawn_prefab(\"{rel}\", position) in a script.",
+                        "Prefab salvo: {rel}. Esta entidade agora é uma cópia vinculada (azul na Hierarquia). Arraste o prefab de Conteúdo para a Cena para colocar mais, dê dois cliques para editá-lo sozinho, ou use scene.spawn_prefab(\"{rel}\", posição) num script."
                     )),
                 }
             }
@@ -2276,6 +2279,10 @@ impl State {
 
     /// Places a linked copy of a prefab where new things go.
     pub fn add_prefab_to_scene(&mut self, rel: &str) {
+        if self.editing_prefab() && crate::prefab::has_inside(&self.project_dir, rel, &self.scene_path) {
+            self.error(tr!("{rel} has {} inside it: a prefab cannot contain itself.", "{rel} tem {} dentro dele: um prefab não pode conter a si mesmo.", self.scene_path));
+            return;
+        }
         let source = match self.prefab_source(rel) {
             Ok(s) => s,
             Err(e) => {
@@ -2306,14 +2313,40 @@ impl State {
     }
 
     pub fn undo(&mut self) {
-        if !self.playing() && self.history.undo(&mut self.scene).is_some() {
-            self.fix_selection();
+        if self.playing() {
+            return;
+        }
+        self.note_changes();
+        if self.history.undo(&mut self.scene).is_some() {
+            self.after_undo();
         }
     }
 
     pub fn redo(&mut self) {
-        if !self.playing() && self.history.redo(&mut self.scene).is_some() {
-            self.fix_selection();
+        if self.playing() {
+            return;
+        }
+        self.note_changes();
+        if self.history.redo(&mut self.scene).is_some() {
+            self.after_undo();
+        }
+    }
+
+    fn after_undo(&mut self) {
+        // what came back is from before some prefab changed: it follows the prefab as it is now
+        if self.history.absorbed {
+            self.sync_copies();
+            self.history.absorb(&self.scene);
+        }
+        self.fix_selection();
+    }
+
+    /// Notes what was done since the last time, as a step that can be undone.
+    pub fn note_changes(&mut self) {
+        if self.history.changed(&self.scene) {
+            // (a step knows what each copy of a prefab had of its own)
+            self.refresh_prefab_overrides();
+            self.history.record(&self.scene);
         }
     }
 
@@ -2338,7 +2371,7 @@ impl State {
         if busy {
             return;
         }
-        self.history.record(&self.scene);
+        self.note_changes();
     }
 
     /// Places a newly created object in front of the editor camera.
@@ -2908,13 +2941,14 @@ pub fn shape_name(shape: Shape) -> String {
 
 pub struct App {
     dock: DockState<Tab>,
-    st: State,
+    pub st: State,
     frames: u32,
     fps_at: Instant,
     fps: f32,
     /// Graphics card and driver, as OpenGL reports them (for the benchmark report).
-    gpu: String,
+    pub gpu: String,
     bench: Option<Bench>,
+    pub check: Option<crate::check::Check>,
     /// F3 in a game: frame rate and frame time in the corner.
     show_fps: bool,
     /// When the last frame of a running game started (for the frame-rate limit).
@@ -3189,7 +3223,10 @@ impl App {
             Ok("rpg") => st.show_rpg_editor = true,
             _ => {}
         }
-        if autoplay || game_only {
+        if !game_only {
+            st.look_for_autosave();
+        }
+        if (autoplay && st.autosaved.found.is_none()) || game_only {
             st.start_play();
         }
         let gpu = gl
@@ -3206,7 +3243,7 @@ impl App {
             cpu: vec![],
             pixels: [0.0; 2],
         });
-        App { dock: default_layout(), st, frames: 0, fps_at: Instant::now(), fps: 0.0, gpu, bench, show_fps: false, last_frame: Instant::now() }
+        App { dock: default_layout(), st, frames: 0, fps_at: Instant::now(), fps: 0.0, gpu, bench, check: crate::check::Check::new(), show_fps: false, last_frame: Instant::now() }
     }
 
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
@@ -3295,9 +3332,13 @@ impl App {
                     ui.close();
                     st.show_rpg_editor = true;
                 }
+                if ui.button(tr!("Project settings…", "Configurações do projeto…")).on_hover_text(tr!("Title, icon, version and first scene of the game", "Título, ícone, versão e cena inicial do jogo")).clicked() {
+                    ui.close();
+                    st.project_window.open = true;
+                }
                 if ui.button(tr!("Export game…", "Exportar jogo…")).on_hover_text(tr!("Creates a folder with the game ready to run without the editor", "Gera uma pasta com o jogo pronto para rodar sem o editor")).clicked() {
                     ui.close();
-                    st.export_dialog();
+                    st.export_with(false);
                 }
                 if ui
                     .button(tr!("Export for another system…", "Exportar para outro sistema…"))
@@ -3688,6 +3729,7 @@ impl App {
                 painter.text(pos, egui::Align2::RIGHT_TOP, &text, font, Color32::from_rgb(140, 255, 140));
             }
             self.bench_frame(&ctx, frame_start);
+            self.check_frame(&ctx);
             return;
         }
 
@@ -3724,6 +3766,7 @@ impl App {
         }
         self.st.tutorial_ui(&ctx);
         self.st.menus_editor_ui(&ctx);
+        self.st.project_window_ui(&ctx);
         self.st.hud_editor_ui(&ctx);
         self.st.rpg_editor_ui(&ctx);
         self.st.animator_ui(&ctx);
@@ -3760,7 +3803,10 @@ impl App {
         }
 
         self.st.watch_prefabs();
+        self.st.keep_prefab_top();
         self.st.track_history(&ctx);
+        self.st.autosave(false);
+        self.st.autosave_ui(&ctx);
         // closing the window asks about unsaved work first
         if ctx.input(|i| i.viewport().close_requested()) && !self.st.quit_now {
             self.st.ask(Pending::Quit);

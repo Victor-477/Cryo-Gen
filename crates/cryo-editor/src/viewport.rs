@@ -858,6 +858,10 @@ impl State {
         let chosen = self.selection();
         let mut frame = RenderFrame::from_scene(&self.scene, &mut self.assets, view, proj, &chosen);
         self.render_cpu_ms += t.elapsed().as_secs_f32() * 1000.0;
+        if self.editing_prefab() && frame.dir_lights.is_empty() {
+            // only to see it: a prefab has no sun of its own
+            frame.dir_lights.push((Vec3::new(-0.45, -0.8, -0.4).normalize(), [0.95, 0.92, 0.85]));
+        }
         self.apply_quality(&mut frame, rect.height() * ui.ctx().pixels_per_point());
         if let Some(play) = &self.play {
             frame.particles = play.rt.fx.sprites();
@@ -1076,6 +1080,26 @@ impl State {
         child.label(
             egui::RichText::new(format!("{:.0} m/s", self.cam.speed)).small().color(Color32::from_white_alpha(170)),
         );
+        if self.editing_prefab() {
+            let bar = Rect::from_min_size(rect.left_top() + egui::vec2(8.0, 38.0), egui::vec2(rect.width() - 110.0, 34.0));
+            let mut child = ui.new_child(UiBuilder::new().max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Min)));
+            self.prefab_edit_bar(&mut child);
+        }
+
+        // a file dragged here from Content
+        if let Some(file) = resp.dnd_release_payload::<crate::panels::ContentFile>() {
+            if let Some(p) = resp.hover_pos().or(ctx.pointer_interact_pos()) {
+                let (o, d) = screen_ray(vp, rect, p);
+                let hit = crate::physics::RayWorld::new(&self.scene).cast(o, d, 1000.0, &[]);
+                // the solid thing under the pointer, else the ground, else a few metres ahead
+                let ground = (d.y < -0.05).then(|| -o.y / d.y).filter(|t| (0.0..500.0).contains(t));
+                let place = o + d * hit.map(|h| h.1).or(ground).unwrap_or(8.0);
+                let under = self.pick(o, d, if self.cam.ortho { f32::NEG_INFINITY } else { 0.0 });
+                self.drop_content(&file.0, under.map(|id| (id, place)), place);
+            }
+        } else if resp.dnd_hover_payload::<crate::panels::ContentFile>().is_some() {
+            ui.painter_at(rect).rect_stroke(rect.shrink(1.0), 0.0, Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
+        }
     }
 
     pub fn game_view(&mut self, ui: &mut egui::Ui) {

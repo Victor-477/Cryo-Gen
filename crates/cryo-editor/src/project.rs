@@ -43,7 +43,7 @@ pub fn ensure_project(dir: &Path) -> Result<String, String> {
     std::fs::create_dir_all(dir.join("scripts")).map_err(err)?;
     std::fs::create_dir_all(dir.join("scenes")).map_err(err)?;
 
-    if let Some(first) = list_files(dir, SCENE_EXT).into_iter().next() {
+    if let Some(first) = ProjectFile::load(dir).first_scene(dir) {
         return Ok(first);
     }
     if used {
@@ -771,6 +771,7 @@ pub fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()>
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
     let old = std::fs::metadata(&path).ok();
+    let created = old.is_none();
     if old.as_ref().map(|m| m.permissions().readonly()).unwrap_or(false) {
         return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "the file is read-only"));
     }
@@ -782,6 +783,8 @@ pub fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()>
     });
     if done.is_err() {
         std::fs::remove_file(&tmp).ok();
+    } else if created {
+        invalidate_file_cache();
     }
     done
 }
@@ -789,7 +792,13 @@ pub fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()>
 /// Things that went wrong while reading files, for the console (see `take_problems`).
 static PROBLEMS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
 
-/// What `read_config` had to say since the last call.
+fn note_problem(text: String) {
+    if let Ok(mut p) = PROBLEMS.lock() {
+        p.push(text);
+    }
+}
+
+/// What reading and exporting had to say since the last call.
 pub fn take_problems() -> Vec<String> {
     PROBLEMS.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default()
 }
@@ -798,8 +807,17 @@ pub fn take_problems() -> Vec<String> {
 /// defaults when there is none. A file that cannot be understood is not lost when the defaults
 /// are saved over it: a copy stays beside it, called `.broken`.
 pub fn read_config<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
+    read_config_with(path, |text| serde_json::from_str(text).map_err(|e| e.to_string()))
+}
+
+/// The same for a file that says the version of its format (see `format.rs`).
+pub fn read_versioned<T: serde::de::DeserializeOwned + Default>(path: &Path, key: &str, steps: &[crate::format::Step]) -> T {
+    read_config_with(path, |text| crate::format::read(text, key, steps))
+}
+
+fn read_config_with<T: Default>(path: &Path, parse: impl Fn(&str) -> Result<T, String>) -> T {
     let Ok(bytes) = std::fs::read(path) else { return T::default() };
-    let error = match serde_json::from_slice(&bytes) {
+    let error = match std::str::from_utf8(&bytes).map_err(|e| e.to_string()).and_then(|t| parse(t)) {
         Ok(v) => return v,
         Err(e) => e,
     };
@@ -808,12 +826,10 @@ pub fn read_config<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
         copy.push(".broken");
         std::fs::write(&copy, &bytes).ok();
         let (file, copy) = (path.display(), Path::new(&copy).display());
-        if let Ok(mut p) = PROBLEMS.lock() {
-            p.push(tr!(
-                "{file} could not be understood ({error}); starting from the defaults, a copy is in {copy}",
-                "não foi possível entender {file} ({error}); começando com os valores padrão, há uma cópia em {copy}"
-            ));
-        }
+        note_problem(tr!(
+            "{file} could not be understood ({error}); starting from the defaults, a copy is in {copy}",
+            "não foi possível entender {file} ({error}); começando com os valores padrão, há uma cópia em {copy}"
+        ));
     }
     T::default()
 }
@@ -827,6 +843,81 @@ pub fn project_key(dir: &Path) -> String {
     }
     let named = dir.file_name().and_then(|n| n.to_str()).map(str::to_string);
     named.or_else(|| real_path(dir).file_name().and_then(|n| n.to_str()).map(str::to_string)).unwrap_or_else(|| "game".into())
+}
+
+pub const PROJECT_FILE: &str = "project.json";
+
+/// What the project is, in its `project.json` (File > Project settings…).
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct ProjectFile {
+    /// The format of the file (see `format.rs`).
+    format: u32,
+    /// The game's title; empty: the name of the folder.
+    pub title: String,
+    /// The version of the game, as players see it.
+    pub version: String,
+    pub author: String,
+    /// A picture of the project, for the window and the exported program; empty: Cryo's.
+    pub icon: String,
+    /// The scene the game starts on; empty: the first one.
+    pub start_scene: String,
+}
+
+impl Default for ProjectFile {
+    fn default() -> Self {
+        ProjectFile {
+            format: crate::format::current(crate::format::PROJECT),
+            title: String::new(),
+            version: "1.0".into(),
+            author: String::new(),
+            icon: String::new(),
+            start_scene: String::new(),
+        }
+    }
+}
+
+impl ProjectFile {
+    pub fn load(dir: &Path) -> ProjectFile {
+        read_versioned(&dir.join(PROJECT_FILE), "format", crate::format::PROJECT)
+    }
+
+    pub fn save(&self, dir: &Path) -> std::io::Result<()> {
+        write_atomic(&dir.join(PROJECT_FILE), serde_json::to_string_pretty(self).unwrap_or_default())
+    }
+
+    pub fn title_in(&self, dir: &Path) -> String {
+        let named = self.title.trim();
+        if named.is_empty() {
+            real_path(dir).file_name().and_then(|n| n.to_str()).unwrap_or("Game").to_string()
+        } else {
+            named.to_string()
+        }
+    }
+
+    /// The scene the game starts on: the chosen one if it still exists, else the first.
+    pub fn first_scene(&self, dir: &Path) -> Option<String> {
+        let chosen = Some(self.start_scene.clone()).filter(|s| !s.is_empty() && dir.join(s).is_file());
+        chosen.or_else(|| list_files(dir, SCENE_EXT).into_iter().next())
+    }
+
+    /// The icon, and what went wrong with the picture chosen for it.
+    pub fn icon_in(&self, dir: &Path) -> (image::RgbaImage, Option<String>) {
+        if self.icon.is_empty() {
+            return (crate::icon::cryo(), None);
+        }
+        match crate::icon::load(&dir.join(&self.icon)) {
+            Ok(i) => (i, None),
+            Err(e) => (crate::icon::cryo(), Some(e)),
+        }
+    }
+}
+
+/// Exports the game as its `project.json` says: title, version, icon and first scene.
+pub fn export_project(project: &Path, dest: &Path, runtime: Option<&Path>) -> Result<PathBuf, String> {
+    let info = ProjectFile::load(project);
+    let scene = info.first_scene(project).ok_or_else(|| format!("`{}` is not a project: it has no scenes", project.display()))?;
+    export_game_with(project, &scene, &info.title_in(project), dest, runtime)
 }
 
 /// Configuration written alongside the exported game.
@@ -941,7 +1032,19 @@ pub fn export_game_with(
         _ if exe_dir.join(&safe) == game_dir => format!("{safe}.run"),
         _ => safe.clone(),
     };
+    let info = ProjectFile::load(project);
+    let (icon, problem) = info.icon_in(project);
+    if let Some(e) = problem {
+        note_problem(tr!("The icon of the game could not be read ({e}); it has Cryo's.", "Não foi possível ler o ícone do jogo ({e}); ele ficou com o da Cryo."));
+    }
     std::fs::copy(&exe, exe_dir.join(&exe_name)).map_err(io)?;
+    if os == TargetOs::Windows {
+        // (a program that cannot be changed still runs: only its icon is not the game's)
+        match std::fs::read(&exe).map_err(|e| e.to_string()).and_then(|b| crate::icon::brand_exe(b, &icon, title, &info.version, &info.author)) {
+            Ok(program) => std::fs::write(exe_dir.join(&exe_name), program).map_err(io)?,
+            Err(e) => note_problem(tr!("The program kept its own icon: {e}", "O programa ficou com o ícone original: {e}")),
+        }
+    }
     #[cfg(unix)]
     if os != TargetOs::Windows {
         // a runtime downloaded as a plain file may have lost its "executable" mark
@@ -953,14 +1056,12 @@ pub fn export_game_with(
     std::fs::write(game_dir.join(GAME_CONFIG), serde_json::to_string_pretty(&config).unwrap_or_default())
         .map_err(io)?;
     if os == TargetOs::MacOs {
-        let xml_title = title
-            .replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-            .replace('"', "&quot;")
-            .replace('\'', "&apos;");
+        let xml = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;");
+        let xml_title = xml(title);
+        let version = xml(if info.version.trim().is_empty() { "1.0" } else { info.version.trim() });
+        std::fs::write(root.join("Contents/Resources/icon.icns"), crate::icon::icns(&icon)).map_err(io)?;
         let plist = format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>CFBundleName</key><string>{xml_title}</string>\n<key>CFBundleExecutable</key><string>{safe}</string>\n<key>CFBundleIdentifier</key><string>com.cryoengine.{safe}</string>\n<key>CFBundlePackageType</key><string>APPL</string>\n<key>CFBundleVersion</key><string>1.0</string>\n<key>NSHighResolutionCapable</key><true/>\n</dict></plist>\n"
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>CFBundleName</key><string>{xml_title}</string>\n<key>CFBundleExecutable</key><string>{safe}</string>\n<key>CFBundleIdentifier</key><string>com.cryoengine.{safe}</string>\n<key>CFBundlePackageType</key><string>APPL</string>\n<key>CFBundleShortVersionString</key><string>{version}</string>\n<key>CFBundleVersion</key><string>{version}</string>\n<key>CFBundleIconFile</key><string>icon</string>\n<key>NSHighResolutionCapable</key><true/>\n</dict></plist>\n"
         );
         std::fs::write(root.join("Contents").join("Info.plist"), plist).map_err(io)?;
     }

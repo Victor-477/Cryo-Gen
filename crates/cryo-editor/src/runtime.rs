@@ -267,8 +267,13 @@ pub struct Saves {
 }
 
 impl Saves {
+    /// Where the file says the version of its format.
+    const VERSION: &'static str = "cryo_save";
+
     pub fn open(path: Option<std::path::PathBuf>) -> Saves {
-        let data = path.as_ref().map(|p| crate::project::read_config(p)).unwrap_or_default();
+        let read = |p: &std::path::PathBuf| crate::project::read_versioned(p, Self::VERSION, crate::format::SAVE);
+        let mut data: std::collections::BTreeMap<String, serde_json::Value> = path.as_ref().map(read).unwrap_or_default();
+        data.remove(Self::VERSION);
         Saves { path, data }
     }
     fn write(&self) -> Result<(), String> {
@@ -276,7 +281,9 @@ impl Saves {
         if let Some(dir) = p.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("could not save: {e}"))?;
         }
-        crate::project::write_atomic(p, serde_json::to_string_pretty(&self.data).unwrap_or_default()).map_err(|e| format!("could not save: {e}"))
+        let mut file = self.data.clone();
+        file.insert(Self::VERSION.into(), crate::format::current(crate::format::SAVE).into());
+        crate::project::write_atomic(p, serde_json::to_string_pretty(&file).unwrap_or_default()).map_err(|e| format!("could not save: {e}"))
     }
 }
 

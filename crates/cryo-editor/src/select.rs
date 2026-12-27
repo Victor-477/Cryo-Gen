@@ -76,6 +76,10 @@ impl State {
     }
 
     pub fn delete_selected(&mut self) {
+        if self.prefab_top().map(|t| self.is_selected(t)).unwrap_or(false) {
+            self.info(tr!("The top object of a prefab stays; delete what is inside it.", "O objeto do topo de um prefab fica; exclua o que está dentro dele."));
+            return;
+        }
         for id in self.selection_tops() {
             self.scene.remove(id);
         }
@@ -106,6 +110,38 @@ impl State {
             self.set_parent(id, Some(group));
         }
         self.selected = Some(group);
+    }
+
+    /// A file dragged from Content onto the Scene: placed (models, prefabs), or put on the
+    /// object under the pointer (pictures, scripts).
+    pub fn drop_content(&mut self, rel: &str, hit: Option<(u64, Vec3)>, place: Vec3) {
+        if self.playing() {
+            return self.info(tr!("Stop the game before adding objects to the scene.", "Pare o jogo antes de adicionar objetos à cena."));
+        }
+        let ext = crate::assets::ext_of(rel);
+        let ext = ext.as_str();
+        let count = self.scene.entities.len();
+        if crate::assets::MODEL_EXTS.contains(&ext) {
+            self.add_model_to_scene(rel);
+        } else if ext == crate::scene::PREFAB_EXT {
+            self.add_prefab_to_scene(rel);
+        } else if crate::assets::IMAGE_EXTS.contains(&ext) || ext == crate::project::SCRIPT_EXT {
+            let Some(e) = hit.and_then(|(id, _)| self.scene.get_mut(id)) else {
+                return self.info(tr!("Drop it on an object.", "Solte sobre um objeto."));
+            };
+            if ext == crate::project::SCRIPT_EXT {
+                e.script = Some(crate::scene::ScriptRef { path: rel.to_string(), ..Default::default() });
+            } else if let Some(m) = &mut e.mesh {
+                m.texture = Some(rel.to_string());
+            }
+            self.selected = hit.map(|h| h.0);
+            return;
+        }
+        // rests on the place under the pointer
+        if let Some(id) = self.selected.filter(|_| self.scene.entities.len() > count) {
+            let (lo, hi) = self.world_box(id);
+            self.scene.move_world(id, place - Vec3::new((lo.x + hi.x) / 2.0, lo.y, (lo.z + hi.z) / 2.0));
+        }
     }
 
     /// World box of an object and everything under it: (lowest corner, highest corner).

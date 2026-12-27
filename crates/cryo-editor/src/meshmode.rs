@@ -184,6 +184,22 @@ impl State {
         self.drag = None;
     }
 
+    /// The mesh being edited and the entity it is on, when it is not as in its file.
+    pub fn mesh_changes(&self) -> Option<(u64, &EditMesh)> {
+        self.mesh_edit.as_ref().filter(|s| s.mesh != s.original).map(|s| (s.entity, &s.mesh))
+    }
+
+    /// Goes back to editing a mesh that was not saved.
+    pub fn resume_mesh_edit(&mut self, entity: u64, mesh: EditMesh) {
+        self.start_mesh_edit(entity);
+        if let Some(s) = self.mesh_edit.as_mut().filter(|s| s.entity == entity) {
+            s.checkpoint();
+            s.mesh = mesh;
+            s.mesh.sync();
+        }
+        self.refresh_mesh_preview();
+    }
+
     pub fn mesh_undo(&mut self) {
         if let Some(s) = &mut self.mesh_edit {
             if let Some((mesh, selection, mode)) = s.undo.pop() {

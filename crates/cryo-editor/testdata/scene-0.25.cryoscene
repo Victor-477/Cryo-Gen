@@ -1,0 +1,706 @@
+{
+  "entities": [
+    {
+      "id": 1,
+      "name": "Setting Sun",
+      "tag": "",
+      "parent": null,
+      "position": [
+        -30.0,
+        30.0,
+        40.0
+      ],
+      "rotation": [
+        -26.0,
+        -52.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": {
+        "kind": "Directional",
+        "color": [
+          0.78,
+          0.83,
+          0.92
+        ],
+        "intensity": 0.95,
+        "range": 12.0,
+        "angle": 35.0,
+        "shadows": true,
+        "shadow_distance": 46.0
+      },
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 3,
+      "name": "Keep",
+      "tag": "",
+      "parent": null,
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 4,
+      "name": "Hills",
+      "tag": "",
+      "parent": 3,
+      "position": [
+        0.0,
+        0.0,
+        -5.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/keep.terrain",
+        "texture": null,
+        "color": [
+          0.8,
+          0.8,
+          0.8
+        ],
+        "shininess": 0.08,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            17.936142,
+            0.0
+          ],
+          [
+            140.0,
+            18.782207,
+            140.0
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Mesh",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 49,
+      "name": "Bailey Gate",
+      "tag": "",
+      "parent": null,
+      "position": [
+        0.0,
+        0.0,
+        2.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/portcullis.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.08,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            2.5874999,
+            -0.0029999986
+          ],
+          [
+            2.8,
+            2.8875,
+            0.153
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Gate.cryo",
+        "props": {
+          "area": {
+            "Text": "bailey"
+          }
+        }
+      }
+    },
+    {
+      "id": 51,
+      "name": "Props",
+      "tag": "",
+      "parent": null,
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 53,
+      "name": "Flame",
+      "tag": "",
+      "parent": 51,
+      "position": [
+        -3.4,
+        2.4578032,
+        5.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.16,
+        0.22,
+        0.16
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Sphere",
+        "model": null,
+        "texture": null,
+        "color": [
+          1.0,
+          0.8,
+          0.4
+        ],
+        "shininess": 0.3,
+        "unlit": true,
+        "cast_shadow": false,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": {
+        "path": "scripts/Flame.cryo",
+        "props": {}
+      },
+      "emitter": {
+        "playing": true,
+        "rate": 34.0,
+        "burst": 0,
+        "looping": true,
+        "duration": 2.0,
+        "shape": "sphere",
+        "radius": 0.06,
+        "box_size": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "cone": 12.0,
+        "speed": [
+          0.4,
+          1.0
+        ],
+        "life": [
+          0.35,
+          0.7
+        ],
+        "size_start": 0.22,
+        "size_end": 0.06,
+        "color_start": [
+          1.0,
+          0.72,
+          0.28
+        ],
+        "color_end": [
+          0.85,
+          0.18,
+          0.03
+        ],
+        "alpha": 1.0,
+        "gravity": 2.4,
+        "drag": 1.5,
+        "glow": true,
+        "sprite": "flame",
+        "stretch": 0.0,
+        "spin": 60.0,
+        "collide": false,
+        "floor": 0.0,
+        "bounce": 0.4,
+        "follow": true,
+        "light": 3.4,
+        "light_range": 13.0,
+        "flicker": 0.3,
+        "max": 120
+      }
+    },
+    {
+      "id": 131,
+      "name": "Hero",
+      "tag": "player",
+      "parent": null,
+      "position": [
+        0.0,
+        0.94119483,
+        51.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.8,
+        1.8,
+        0.8
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Dynamic",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.0,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Hero.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 132,
+      "name": "HeroModel",
+      "tag": "",
+      "parent": 131,
+      "position": [
+        0.0,
+        -0.5,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.25,
+        0.5555556,
+        1.25
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/knight.gltf",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.35,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            -0.031440005,
+            0.91565824,
+            -0.39787257
+          ],
+          [
+            0.42776,
+            0.91757894,
+            0.70212746
+          ]
+        ],
+        "animation": "Idle",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0,
+        "ik": {
+          "feet": true,
+          "left_foot": "",
+          "right_foot": "",
+          "foot_height": 0.08,
+          "max_step": 0.45,
+          "look": false,
+          "head": "",
+          "look_limit": 70.0,
+          "weight": 1.0
+        }
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 179,
+      "name": "Camera",
+      "tag": "",
+      "parent": null,
+      "position": [
+        0.0,
+        3.4,
+        57.0
+      ],
+      "rotation": [
+        -14.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": null,
+      "camera": {
+        "fov": 62.0,
+        "near": 0.1,
+        "far": 400.0
+      },
+      "physics": null,
+      "script": {
+        "path": "scripts/ActionCamera.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 180,
+      "name": "Intro Camera",
+      "tag": "",
+      "parent": null,
+      "position": [
+        14.0,
+        26.0,
+        -10.0
+      ],
+      "rotation": [
+        -32.0,
+        150.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": null,
+      "camera": {
+        "fov": 55.0,
+        "near": 0.1,
+        "far": 400.0
+      },
+      "physics": null,
+      "script": null
+    },
+    {
+      "tag": "",
+      "parent": null,
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Dynamic",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": true,
+        "layer": 2,
+        "mask": 5,
+        "ccd": true,
+        "joint": {
+          "kind": "Hinge",
+          "other": 1,
+          "anchor": [
+            0.0,
+            0.5,
+            0.0
+          ],
+          "axis": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "limits": [
+            -45.0,
+            45.0
+          ],
+          "length": 1.0,
+          "stiffness": 40.0,
+          "damping": 2.0
+        }
+      },
+      "script": null,
+      "id": 300,
+      "name": "Hanging lamp",
+      "position": [
+        0.0,
+        3.0,
+        0.0
+      ]
+    },
+    {
+      "tag": "enemy",
+      "parent": null,
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null,
+      "id": 301,
+      "name": "Guard",
+      "position": [
+        4.0,
+        0.0,
+        2.0
+      ],
+      "agent": {
+        "speed": 2.5,
+        "radius": 0.4,
+        "stop_distance": 1.0,
+        "avoid": true,
+        "turn": true
+      },
+      "prefab": {
+        "file": "prefabs/Guard.cryoprefab",
+        "key": 1,
+        "root": true,
+        "overrides": [
+          "name"
+        ]
+      }
+    }
+  ],
+  "next_id": 302,
+  "ambient": [
+    0.3,
+    0.34,
+    0.42
+  ],
+  "sky_top": [
+    0.07,
+    0.09,
+    0.13
+  ],
+  "sky_horizon": [
+    0.4,
+    0.44,
+    0.47
+  ],
+  "gravity": -24.0,
+  "fog": 0.021,
+  "relief": 1.2,
+  "bloom": 0.5,
+  "ssao": 1.0,
+  "reflections": 0.5,
+  "indirect": 0.6,
+  "animations": [
+    {
+      "name": "Intro",
+      "duration": 7.0,
+      "looping": false,
+      "autoplay": true,
+      "cutscene": true,
+      "tracks": [
+        {
+          "entity": 180,
+          "property": "Position",
+          "keys": [
+            {
+              "t": 0.0,
+              "value": [
+                10.0,
+                24.0,
+                -44.0
+              ],
+              "ease": "Smooth"
+            },
+            {
+              "t": 3.5,
+              "value": [
+                -6.0,
+                15.0,
+                6.0
+              ],
+              "ease": "Smooth"
+            }
+          ]
+        },
+        {
+          "entity": 180,
+          "property": "Rotation",
+          "keys": [
+            {
+              "t": 0.0,
+              "value": [
+                -38.0,
+                200.0,
+                0.0
+              ],
+              "ease": "Smooth"
+            },
+            {
+              "t": 3.5,
+              "value": [
+                -22.0,
+                80.0,
+                0.0
+              ],
+              "ease": "Smooth"
+            }
+          ]
+        }
+      ],
+      "markers": [
+        {
+          "t": 0.0,
+          "action": {
+            "Camera": {
+              "entity": 180
+            }
+          }
+        },
+        {
+          "t": 0.6,
+          "action": {
+            "Broadcast": {
+              "event": "title",
+              "arg": ""
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "navigation": {
+    "cell": 0.4,
+    "agent_radius": 0.4,
+    "agent_height": 1.8,
+    "max_slope": 40.0,
+    "step": 0.45
+  },
+  "physics_engine": "Rapier"
+}

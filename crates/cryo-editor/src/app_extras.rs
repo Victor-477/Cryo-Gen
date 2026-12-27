@@ -5,7 +5,7 @@ use crate::rpg::{Act, Page, Rpg, Steps};
 
 impl State {
     /// A picture of the project as a texture, loaded once.
-    pub(super) fn picture(&mut self, ctx: &egui::Context, rel: &str) -> Option<egui::TextureId> {
+    pub fn picture(&mut self, ctx: &egui::Context, rel: &str) -> Option<egui::TextureId> {
         if rel.is_empty() {
             return None;
         }

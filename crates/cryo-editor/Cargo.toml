@@ -29,3 +29,4 @@ ddsfile = "0.6"
 ktx2 = "0.5"
 ruzstd = "0.9"
 texture2ddecoder = "0.1"
+editpe = { version = "0.2.4", default-features = false, features = ["std"] }

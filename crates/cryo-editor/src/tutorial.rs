@@ -589,8 +589,8 @@ pub fn all() -> Vec<Tutorial> {
                 step(
                     tr!("Check the game camera", "Confira a câmera do jogo"),
                     tr!(
-                        "The Game tab shows what players will see: the first Camera in the scene. The scene that is open when you export is the one the game starts in.",
-                        "A aba Jogo mostra o que os jogadores vão ver: a primeira Câmera da cena. A cena aberta no momento da exportação é a que o jogo inicia."
+                        "The Game tab shows what players will see: the first Camera in the scene. File > Project settings… says which scene the game starts in, with its title, version and icon.",
+                        "A aba Jogo mostra o que os jogadores vão ver: a primeira Câmera da cena. Arquivo > Configurações do projeto… diz em qual cena o jogo começa, com o título, a versão e o ícone."
                     ),
                     Focus::Tab(Tab::Game),
                 ),
@@ -605,8 +605,8 @@ pub fn all() -> Vec<Tutorial> {
                 step(
                     tr!("Share it", "Compartilhe"),
                     tr!(
-                        "Zip that folder and send it. The export is for the system you are using now: export on Windows for Windows players, on macOS for Mac players, and so on.",
-                        "Compacte essa pasta e envie. A exportação vale para o sistema que você está usando: exporte no Windows para quem joga no Windows, no macOS para quem usa Mac, e assim por diante."
+                        "Zip that folder and send it. The export is for the system you are using now; File > Export for another system… makes one for Windows, macOS or Linux from here.",
+                        "Compacte essa pasta e envie. A exportação vale para o sistema que você está usando; Arquivo > Exportar para outro sistema… gera para Windows, macOS ou Linux a partir daqui."
                     ),
                     Focus::None,
                 ),

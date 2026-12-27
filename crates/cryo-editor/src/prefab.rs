@@ -63,20 +63,19 @@ pub fn field_label(key: &str) -> String {
 
 #[derive(Serialize, Deserialize)]
 struct File {
+    /// The format of the file (see `format.rs`).
     cryo_prefab: u32,
     entities: Vec<Entity>,
 }
 
-pub const FORMAT: u32 = 2;
-
 /// The JSON of a prefab file.
 pub fn to_json(entities: Vec<Entity>) -> String {
-    serde_json::to_string_pretty(&File { cryo_prefab: FORMAT, entities }).unwrap_or_default()
+    serde_json::to_string_pretty(&File { cryo_prefab: crate::format::current(crate::format::PREFAB), entities }).unwrap_or_default()
 }
 
 /// The entities of a prefab as stored (links to nested prefabs still in place).
 pub fn parse(json: &str) -> Result<Vec<Entity>, String> {
-    let f: File = serde_json::from_str(json).map_err(|e| format!("invalid prefab: {e}"))?;
+    let f: File = crate::format::read(json, "cryo_prefab", crate::format::PREFAB).map_err(|e| format!("invalid prefab: {e}"))?;
     if f.entities.is_empty() {
         return Err("the prefab is empty".into());
     }
@@ -116,6 +115,29 @@ fn load_linked(project: &Path, rel: &str, stack: &mut Vec<String>) -> Result<Vec
     resolve(project, &mut ents, stack)?;
     stack.pop();
     Ok(ents)
+}
+
+/// A prefab file to be edited by itself: its parts, the top one first.
+pub fn load_to_edit(project: &Path, rel: &str) -> Result<Vec<Entity>, String> {
+    let mut ents = load_linked(project, rel, &mut vec![])?;
+    let top = ents.iter().position(|e| e.parent.is_none()).ok_or("the prefab has no top object")?;
+    ents.swap(0, top);
+    Ok(ents)
+}
+
+/// Whether a prefab is `other`, or has it inside (at any depth).
+pub fn has_inside(project: &Path, rel: &str, other: &str) -> bool {
+    let (mut todo, mut seen) = (vec![rel.to_string()], HashSet::new());
+    while let Some(file) = todo.pop() {
+        if file == other {
+            return true;
+        }
+        if seen.insert(file.clone()) {
+            let parts = read_raw(project, &file).unwrap_or_default();
+            todo.extend(instance_roots(&parts).into_iter().map(|r| r.1));
+        }
+    }
+    false
 }
 
 /// Updates the instances inside a list of entities (a prefab file being read).

@@ -12,6 +12,8 @@ mod app;
 mod ashen;
 mod assets;
 mod audio;
+mod autosave;
+mod check;
 mod mesh_edit;
 mod mesh_ops;
 mod pose;
@@ -25,6 +27,7 @@ mod outpost;
 mod panels;
 mod physics;
 mod physics_rapier;
+mod format;
 mod fx;
 mod fbx;
 mod texcomp;
@@ -32,8 +35,10 @@ mod nav;
 mod navmesh;
 mod post;
 mod prefab;
+mod prefab_edit;
 mod prefab_ui;
 mod project;
+mod project_ui;
 mod qte;
 mod render;
 mod runtime;
@@ -42,6 +47,7 @@ mod select;
 mod settings;
 mod skel;
 mod timeline;
+mod icon;
 mod input;
 mod menus;
 mod hud;
@@ -66,24 +72,48 @@ struct Args {
     help: bool,
     /// Seconds to measure for, with `--bench`.
     bench: Option<f32>,
+    /// Seconds to play for, with `--check`.
+    check: Option<f32>,
+    /// Folder to export the game to, and the engine program to put in it.
+    export: Option<PathBuf>,
+    runtime: Option<PathBuf>,
 }
 
 const USAGE: &str = "Cryo Engine
 
-Usage: cryo [project_folder] [--play | --game | --bench[=seconds]] [--ashen | --outpost]
+Usage: cryo [project_folder] [--play | --game | --bench[=seconds] | --check[=seconds]] [--ashen | --outpost]
+       cryo project_folder --export folder [--runtime program]
 
   project_folder   opens that project (an empty or new folder gets the example game);
                    without it, the last project opened
   --play           opens the editor with the game running
   --game           runs only the game, as when exported
   --bench[=secs]   runs the game, measures it, writes bench-report.txt in the project and quits
+  --check[=secs]   plays the game by itself (10 seconds) and tells if something is wrong: errors
+                   in the Console or a black screen; ends with code 1 then, for automatic tests
+  --export folder  writes the game to that folder, ready to run without the editor, with the
+                   title, icon, version and first scene of its Project settings; opens no window
+  --runtime file   with --export: the `cryo` program of another system, to export for it
   --ashen          creates the Ashen Keep example game in the folder (if it has no scene) and opens it
   --outpost        the same with the Outpost Kestrel example";
 
-fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
+fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut out = Args::default();
     let mut only_paths = false;
-    for arg in args {
+    let seconds = |arg: &str, name: &str, default: f32| -> Result<f32, String> {
+        let Some(text) = arg[name.len()..].strip_prefix('=') else { return Ok(default) };
+        let secs: f32 = text.parse().map_err(|_| format!("`{arg}`: the time is a number of seconds, as in {name}={default}"))?;
+        Ok(if secs.is_finite() { secs.clamp(1.0, 600.0) } else { default })
+    };
+    // `--name value` or `--name=value`
+    let path = |arg: &str, name: &str, next: &mut dyn Iterator<Item = String>| -> Result<PathBuf, String> {
+        let value = match arg[name.len()..].strip_prefix('=') {
+            Some(v) => Some(v.to_string()),
+            None => next.next().filter(|v| !v.starts_with('-')),
+        };
+        value.filter(|v| !v.is_empty()).map(PathBuf::from).ok_or_else(|| format!("`{name}` needs a path after it"))
+    };
+    while let Some(arg) = args.next() {
         match arg.as_str() {
             _ if only_paths => out.project = Some(PathBuf::from(arg)),
             "--" => only_paths = true,
@@ -92,11 +122,10 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--ashen" => out.ashen = true,
             "--outpost" => out.outpost = true,
             "-h" | "--help" => out.help = true,
-            "--bench" => out.bench = Some(20.0),
-            b if b.starts_with("--bench=") => {
-                let secs: f32 = b["--bench=".len()..].parse().map_err(|_| format!("`{b}`: the time is a number of seconds, as in --bench=20"))?;
-                out.bench = Some(if secs.is_finite() { secs.clamp(1.0, 600.0) } else { 20.0 });
-            }
+            b if b == "--bench" || b.starts_with("--bench=") => out.bench = Some(seconds(b, "--bench", 20.0)?),
+            c if c == "--check" || c.starts_with("--check=") => out.check = Some(seconds(c, "--check", 10.0)?),
+            e if e == "--export" || e.starts_with("--export=") => out.export = Some(path(e, "--export", &mut args)?),
+            r if r == "--runtime" || r.starts_with("--runtime=") => out.runtime = Some(path(r, "--runtime", &mut args)?),
             // the Finder of older macOS versions adds this to every program it opens
             p if p.starts_with("-psn_") => {}
             // a mistyped option must not become the name of a new project folder
@@ -104,10 +133,50 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
             _ => out.project = Some(PathBuf::from(arg)),
         }
     }
+    if out.export.is_some() && out.project.is_none() {
+        return Err("`--export` needs the folder of the project: cryo project_folder --export folder".into());
+    }
+    if out.runtime.is_some() && out.export.is_none() {
+        return Err("`--runtime` goes with `--export`".into());
+    }
     Ok(out)
 }
 
+/// `cryo project --export folder`: the code the program ends with.
+fn export(project: &std::path::Path, dest: &std::path::Path, runtime: Option<&std::path::Path>) -> i32 {
+    let done = project::export_project(project, dest, runtime);
+    for p in project::take_problems() {
+        eprintln!("{p}");
+    }
+    match done {
+        Ok(out) => {
+            println!("{}", tr!("Game exported: {}", "Jogo exportado: {}", out.display()));
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+/// A Windows program with windows has no console of its own: what it writes goes to the one it
+/// was called from.
+#[cfg(windows)]
+fn use_console_of_caller() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn AttachConsole(process: u32) -> i32;
+    }
+    unsafe { AttachConsole(u32::MAX) };
+}
+#[cfg(not(windows))]
+fn use_console_of_caller() {}
+
 fn main() -> eframe::Result {
+    if std::env::args().skip(1).any(|a| a.starts_with('-')) {
+        use_console_of_caller();
+    }
     let args = match parse_args(std::env::args().skip(1)) {
         Ok(a) => a,
         Err(e) => {
@@ -122,8 +191,11 @@ fn main() -> eframe::Result {
     if let Some(secs) = args.bench {
         let _ = app::BENCH_SECONDS.set(secs);
     }
+    if let Some(secs) = args.check {
+        let _ = check::SECONDS.set(secs);
+    }
     let mut project_dir = args.project;
-    let (autoplay, game_flag) = (args.play, args.game || args.bench.is_some());
+    let (autoplay, game_flag) = (args.play, args.game || args.bench.is_some() || args.check.is_some());
     let (ashen_flag, outpost_flag) = (args.ashen, args.outpost);
     if ashen_flag {
         let dir = project_dir.clone().unwrap_or_else(|| settings::default_project_dir().with_file_name("AshenKeep"));
@@ -143,6 +215,10 @@ fn main() -> eframe::Result {
         }
         project_dir = Some(dir);
     }
+    if let (Some(dir), Some(dest)) = (&project_dir, &args.export) {
+        i18n::set_lang(i18n::Lang::from_code(&settings::Settings::load().language));
+        std::process::exit(export(dir, dest, args.runtime.as_deref()));
+    }
     // Exported executable: finds the `game/` folder next to it and opens straight into the game.
     let bundled = if project_dir.is_none() { project::bundled_game() } else { None };
     let settings = settings::Settings::load();
@@ -161,7 +237,7 @@ fn main() -> eframe::Result {
         project::read_game_config(&project_dir)
     } else if game_flag {
         Some(project::read_game_config(&project_dir).unwrap_or_else(|| project::GameConfig {
-            title: project_dir.file_name().and_then(|n| n.to_str()).unwrap_or("Game").to_string(),
+            title: project::ProjectFile::load(&project_dir).title_in(&project_dir),
             // the same scene the editor would open (a new folder gets the example game)
             scene: project::ensure_project(&project_dir).unwrap_or_default(),
         }))
@@ -172,6 +248,10 @@ fn main() -> eframe::Result {
         Some(g) => g.title.clone(),
         None => "Cryo Engine".to_string(),
     };
+    let icon = match &game {
+        Some(_) => project::ProjectFile::load(&project_dir).icon_in(&project_dir).0,
+        None => icon::cryo(),
+    };
 
     // Anti-aliasing (MSAA). If the graphics card does not support it, run with CRYO_MSAA=0.
     let msaa: u16 = std::env::var("CRYO_MSAA").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
@@ -179,6 +259,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(title)
+            .with_icon(icon::window(&icon))
             .with_inner_size([1440.0, 880.0])
             .with_min_inner_size([900.0, 560.0]),
         depth_buffer: 24,
@@ -194,6 +275,10 @@ fn main() -> eframe::Result {
     );
     if result.is_err() && msaa > 0 {
         eprintln!("Hint: if this is a graphics configuration error, try again with CRYO_MSAA=0");
+    }
+    if result.is_ok() {
+        // what `--check` found
+        std::process::exit(check::EXIT.load(std::sync::atomic::Ordering::Relaxed));
     }
     result
 }
@@ -217,7 +302,14 @@ mod tests {
         assert_eq!(args(&["-psn_0_12345"]).unwrap(), Args::default());
         assert_eq!(args(&["--", "--odd-folder"]).unwrap().project, Some("--odd-folder".into()));
         assert!(args(&["--help"]).unwrap().help);
-        for flag in ["--play", "--game", "--bench", "--ashen", "--outpost"] {
+        assert_eq!(args(&["x", "--check=3"]).unwrap().check, Some(3.0));
+        assert_eq!(args(&["x", "--check"]).unwrap().check, Some(10.0));
+        let export = args(&["x", "--export", "out", "--runtime=cryo.exe"]).unwrap();
+        assert_eq!((export.export, export.runtime), (Some("out".into()), Some("cryo.exe".into())));
+        assert!(args(&["x", "--export"]).is_err() && args(&["x", "--export", "--play"]).is_err(), "needs a folder");
+        assert!(args(&["--export", "out"]).is_err(), "needs a project");
+        assert!(args(&["x", "--runtime", "cryo.exe"]).is_err(), "only with --export");
+        for flag in ["--play", "--game", "--bench", "--check", "--export", "--runtime", "--ashen", "--outpost"] {
             assert!(USAGE.contains(flag), "{flag} is explained");
         }
     }

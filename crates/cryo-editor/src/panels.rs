@@ -106,6 +106,9 @@ fn component(ui: &mut egui::Ui, id_key: &str, title: impl AsRef<str>, body: impl
     remove
 }
 
+/// A file of the project being dragged from Content.
+pub struct ContentFile(pub String);
+
 impl State {
     // ------------------------------------------------------------------
     // Hierarchy
@@ -921,6 +924,9 @@ impl State {
     }
 
     fn scene_settings(&mut self, ui: &mut egui::Ui) {
+        if self.editing_prefab() {
+            return self.prefab_note(ui);
+        }
         ui.label(RichText::new(tr!("Scene settings", "Configurações da cena")).strong());
         ui.label(RichText::new(tr!("Select an object to see its components.", "Selecione um objeto para ver os componentes.")).weak().small());
         ui.add_space(6.0);
@@ -1008,6 +1014,7 @@ impl State {
     // ------------------------------------------------------------------
     pub fn content_browser(&mut self, ui: &mut egui::Ui) {
         let mut go: Option<String> = None;
+        let mut place: Option<String> = None;
         ui.horizontal(|ui| {
             if ui.add_enabled(!self.browser_dir.is_empty(), egui::Button::new("⬆")).clicked() {
                 go = Some(match self.browser_dir.rsplit_once('/') {
@@ -1073,7 +1080,7 @@ impl State {
                     };
                     let current = self.editor.path.as_deref() == Some(entry.rel.as_str())
                         || (self.scene_path == entry.rel);
-                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(92.0, 78.0), Sense::click());
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(92.0, 78.0), if entry.is_dir { Sense::click() } else { Sense::click_and_drag() });
                     let bg = if resp.hovered() {
                         Color32::from_rgb(62, 62, 68)
                     } else {
@@ -1112,15 +1119,35 @@ impl State {
                     } else if crate::assets::IMAGE_EXTS.contains(&ext) {
                         tr!("{}\nDouble-click: apply as a texture to the selected object\nRight-click: compress to .dds", "{}\nDuplo clique: aplicar como textura no objeto selecionado\nBotão direito: comprimir em .dds", entry.rel)
                     } else if ext == crate::scene::PREFAB_EXT {
-                        tr!("{}\nDouble-click: place a linked copy in the scene", "{}\nDuplo clique: colocar uma cópia vinculada na cena", entry.rel)
+                        tr!("{}\nDouble-click: edit it by itself\nDrag to the Scene: place a linked copy", "{}\nDuplo clique: editar sozinho\nArraste para a Cena: colocar uma cópia vinculada", entry.rel)
                     } else {
                         entry.rel.clone()
                     };
+                    if !entry.is_dir {
+                        resp.dnd_set_drag_payload(ContentFile(entry.rel.clone()));
+                        if resp.dragged() {
+                            if let Some(p) = ui.ctx().pointer_interact_pos() {
+                                let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("dragged_file"));
+                                ui.ctx().layer_painter(layer).text(p + egui::vec2(14.0, 0.0), egui::Align2::LEFT_CENTER, format!("{icon} {}", entry.name), egui::FontId::proportional(14.0), Color32::WHITE);
+                            }
+                        }
+                    }
                     let resp = resp.on_hover_text(tip);
                     if resp.double_clicked() || (resp.clicked() && entry.is_dir) {
                         open = Some((entry.rel.clone(), entry.is_dir));
                     }
-                    if ["png", "jpg", "jpeg"].contains(&ext) {
+                    if ext == crate::scene::PREFAB_EXT {
+                        resp.context_menu(|ui| {
+                            if ui.button(tr!("Edit by itself", "Editar sozinho")).clicked() {
+                                open = Some((entry.rel.clone(), false));
+                                ui.close();
+                            }
+                            if ui.button(tr!("Place a copy in the scene", "Colocar uma cópia na cena")).clicked() {
+                                place = Some(entry.rel.clone());
+                                ui.close();
+                            }
+                        });
+                    } else if ["png", "jpg", "jpeg"].contains(&ext) {
                         resp.context_menu(|ui| {
                             if ui.button(tr!("Compress to .dds (colour: BC1 / BC3)", "Comprimir em .dds (cor: BC1 / BC3)")).clicked() {
                                 compress = Some((entry.rel.clone(), crate::texcomp::Kind::Color));
@@ -1136,6 +1163,13 @@ impl State {
             });
         });
 
+        if let Some(rel) = place {
+            if self.playing() {
+                self.info(tr!("Stop the game before adding objects to the scene.", "Pare o jogo antes de adicionar objetos à cena."));
+            } else {
+                self.add_prefab_to_scene(&rel);
+            }
+        }
         if let Some((rel, kind)) = compress {
             self.compress_texture_file(&rel, kind);
         }
@@ -1145,11 +1179,7 @@ impl State {
             } else if rel.ends_with(&format!(".{SCRIPT_EXT}")) {
                 self.ask(crate::app::Pending::Script(rel));
             } else if rel.ends_with(&format!(".{}", crate::scene::PREFAB_EXT)) {
-                if self.playing() {
-                    self.info(tr!("Stop the game before adding objects to the scene.", "Pare o jogo antes de adicionar objetos à cena."));
-                } else {
-                    self.add_prefab_to_scene(&rel);
-                }
+                self.open_prefab(&rel);
             } else if rel.ends_with(&format!(".{SCENE_EXT}")) {
                 if self.playing() {
                     self.info(tr!("Stop the game before opening another scene.", "Pare o jogo antes de abrir outra cena."));
@@ -1304,10 +1334,7 @@ impl State {
                         .layouter(&mut layouter),
                 );
                 if resp.changed() {
-                    self.editor.error = match cryo_lang::parse(&self.editor.text) {
-                        Ok(script) => cryo_lang::validate(&script).into_iter().next(),
-                        Err(e) => Some(e),
-                    };
+                    self.check_script();
                 }
             });
         });

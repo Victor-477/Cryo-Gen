@@ -20,6 +20,8 @@ pub struct PrefabCache {
     /// Size and time of every prefab file, to notice changes.
     pub stamp: u64,
     pub checked: Option<std::time::Instant>,
+    /// A prefab was saved from this editor: the copies follow it without waiting for the check.
+    pub saved: bool,
 }
 
 impl State {
@@ -43,15 +45,18 @@ impl State {
         if reload {
             self.prefabs.loaded.clear();
         }
-        let dir = self.project_dir.clone();
-        let loaded = &mut self.prefabs.loaded;
-        let problems = self
-            .scene
-            .sync_prefabs_with(&mut |file| loaded.entry(file.to_string()).or_insert_with(|| prefab::load(&dir, file)).clone());
-        for p in problems {
+        for p in self.sync_copies() {
             self.error(p);
         }
         self.fix_selection_pub();
+    }
+
+    /// The same without a word about prefabs that cannot be read: gives the problems.
+    pub fn sync_copies(&mut self) -> Vec<String> {
+        let dir = self.project_dir.clone();
+        let loaded = &mut self.prefabs.loaded;
+        self.scene
+            .sync_prefabs_with(&mut |file| loaded.entry(file.to_string()).or_insert_with(|| prefab::load(&dir, file)).clone())
     }
 
     fn prefab_stamp(&self) -> u64 {
@@ -75,22 +80,25 @@ impl State {
         if self.playing() || self.game_only {
             return;
         }
-        if self.prefabs.checked.map(|t| t.elapsed().as_secs_f32() < 1.0).unwrap_or(false) {
+        let saved = std::mem::take(&mut self.prefabs.saved);
+        if !saved && self.prefabs.checked.map(|t| t.elapsed().as_secs_f32() < 1.0).unwrap_or(false) {
             return;
         }
         self.prefabs.checked = Some(std::time::Instant::now());
         let stamp = self.prefab_stamp();
-        if stamp == self.prefabs.stamp {
+        if stamp == self.prefabs.stamp && !saved {
             return;
         }
-        let first = self.prefabs.stamp == 0;
+        let first = self.prefabs.stamp == 0 && !saved;
         self.prefabs.stamp = stamp;
         if first || prefab::instance_roots(&self.scene.entities).is_empty() {
             self.prefabs.loaded.clear();
             return;
         }
+        self.note_changes();
         self.refresh_prefab_overrides();
         self.resync_prefabs(true);
+        self.history.absorb(&self.scene);
     }
 
     /// After opening a scene: copies take any change made to their prefabs since it was saved.
@@ -106,6 +114,7 @@ impl State {
     /// (and every prefab that nests or varies it) follows.
     pub fn apply_prefab(&mut self, id: u64) {
         let Some(root) = prefab::root_of(&self.scene.entities, id) else { return };
+        self.note_changes();
         self.refresh_prefab_overrides();
         match prefab::apply_json(&self.project_dir, &self.scene.entities, root) {
             Ok((file, json)) => {
@@ -121,6 +130,7 @@ impl State {
                     }
                 }
                 self.resync_prefabs(true);
+                self.history.absorb(&self.scene);
                 self.prefabs.stamp = self.prefab_stamp();
                 self.info(crate::tr!("Applied to {file}: every copy was updated.", "Aplicado em {file}: todas as cópias foram atualizadas."));
             }
@@ -210,6 +220,9 @@ impl State {
                 ui.label(RichText::new(crate::tr!("{removed} part(s) of the prefab deleted from this copy", "{removed} parte(s) do prefab excluída(s) desta cópia")).small().weak());
             }
             ui.horizontal_wrapped(|ui| {
+                if ui.button(crate::tr!("Edit prefab", "Editar prefab")).on_hover_text(crate::tr!("Open the prefab by itself", "Abrir o prefab sozinho")).clicked() {
+                    act = Some("edit");
+                }
                 if ui.button(crate::tr!("Apply to prefab", "Aplicar no prefab")).on_hover_text(crate::tr!("Save this copy's changes into the prefab: every copy changes", "Salvar as mudanças desta cópia no prefab: todas as cópias mudam")).clicked() {
                     act = Some("apply");
                 }
@@ -230,6 +243,7 @@ impl State {
         }
         match act {
             Some("top") => self.selected = Some(root),
+            Some("edit") => self.open_prefab(&link.file),
             Some("apply") => self.apply_prefab(id),
             Some("revert") => self.revert_prefab(id, None),
             Some("variant") => {

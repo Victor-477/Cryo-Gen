@@ -31,11 +31,13 @@ pub struct History {
     given: u64,
     /// The state that is on disk.
     saved: Option<u64>,
+    /// Something changed that is not a step (see `absorb`).
+    pub absorbed: bool,
 }
 
 impl Default for History {
     fn default() -> Self {
-        History { last: Scene::empty(), undo: vec![], redo: vec![], floor: 0, given: 0, saved: Some(0) }
+        History { last: Scene::empty(), undo: vec![], redo: vec![], floor: 0, given: 0, saved: Some(0), absorbed: false }
     }
 }
 
@@ -61,6 +63,20 @@ impl History {
 
     pub fn mark_saved(&mut self) {
         self.saved = Some(self.state());
+    }
+
+    /// The scene is not as last seen.
+    pub fn changed(&self, scene: &Scene) -> bool {
+        *scene != self.last
+    }
+
+    /// The scene changed, but not by the user's hand (copies following their prefab): it is not
+    /// a step, and Undo passes over it.
+    pub fn absorb(&mut self, scene: &Scene) {
+        if self.changed(scene) {
+            self.last.clone_from(scene);
+            self.absorbed = true;
+        }
     }
 
     /// Notes what changed since the last time. True if something did.
@@ -194,10 +210,14 @@ impl Step {
         let mut keys: Vec<String> = vec![];
         for (a, b) in &both {
             for k in crate::prefab::changed_fields(a, b) {
-                if !keys.contains(&k) {
+                // (the link of a prefab copy lists its changes: it goes with any other change)
+                if k != "prefab" && !keys.contains(&k) {
                     keys.push(k);
                 }
             }
+        }
+        if keys.is_empty() {
+            keys.push("prefab".into());
         }
         let has = |k: &str| keys.iter().any(|x| x == k);
         let only = |of: &[&str]| keys.iter().all(|k| of.contains(&k.as_str()));

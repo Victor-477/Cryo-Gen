@@ -680,6 +680,9 @@ impl PartialEq for IdIndex {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Scene {
+    /// The format of the file (see `format.rs`).
+    #[serde(default)]
+    pub version: u32,
     pub entities: Vec<Entity>,
     pub next_id: u64,
     pub ambient: [f32; 3],
@@ -733,6 +736,7 @@ pub fn inverse_of(m: Mat4) -> Option<Mat4> {
 impl Scene {
     pub fn empty() -> Self {
         Scene {
+            version: crate::format::current(crate::format::SCENE),
             entities: vec![],
             next_id: 1,
             ambient: [0.30, 0.33, 0.40],
@@ -1039,6 +1043,7 @@ impl Scene {
     /// undoing something never gives an id again).
     pub fn settings(&self) -> Scene {
         Scene {
+            version: self.version,
             entities: vec![],
             next_id: 0,
             ambient: self.ambient,
@@ -1152,7 +1157,41 @@ impl Scene {
     }
 
     pub fn from_json(s: &str) -> Result<Scene, String> {
-        serde_json::from_str(s).map_err(|e| format!("invalid scene: {e}"))
+        let mut scene: Scene = crate::format::read(s, "version", crate::format::SCENE).map_err(|e| tr!("invalid scene: {e}", "cena inválida: {e}"))?;
+        scene.heal();
+        Ok(scene)
+    }
+
+    /// Puts right what a file changed outside the editor may bring (two versions of a level
+    /// joined by git, for one): two objects with the same id, parents that do not exist or are
+    /// inside their own children.
+    fn heal(&mut self) {
+        let mut top = self.entities.iter().map(|e| e.id).max().unwrap_or(0);
+        self.next_id = self.next_id.max(top + 1);
+        let mut seen = std::collections::HashSet::new();
+        for e in &mut self.entities {
+            if !seen.insert(e.id) {
+                top = self.next_id;
+                self.next_id += 1;
+                e.id = top;
+                seen.insert(top);
+            }
+        }
+        let mut parents: std::collections::HashMap<u64, Option<u64>> = self.entities.iter().map(|e| (e.id, e.parent)).collect();
+        for e in &mut self.entities {
+            let mut up = e.parent;
+            for step in 0..=parents.len() {
+                let Some(p) = up else { break };
+                let above = parents.get(&p).copied();
+                if p == e.id || (step == 0 && above.is_none()) {
+                    // (one cut opens the circle: the others in it keep their parents)
+                    e.parent = None;
+                    parents.insert(e.id, None);
+                    break;
+                }
+                up = above.flatten();
+            }
+        }
     }
 }
 
@@ -1190,6 +1229,60 @@ mod tests {
         assert_eq!(back, s);
         assert_eq!(back.get(c).unwrap().name, "MovedC");
         assert_eq!(back.get(d).unwrap().id, d);
+    }
+
+    #[test]
+    fn scenes_of_before_open_and_say_their_version_when_saved() {
+        // a level of the first version (no materials, animations, layers, choice of physics...)
+        let old = r#"{
+          "entities": [
+            { "id": 1, "name": "Ground", "parent": null, "position": [0.0, -0.25, 0.0], "rotation": [0.0, 0.0, 0.0], "scale": [20.0, 0.5, 20.0],
+              "mesh": { "shape": "Cube", "color": [0.35, 0.42, 0.36], "shininess": 0.2 }, "light": null, "camera": null,
+              "physics": { "kind": "Static", "collider": "Box", "use_gravity": true, "bounciness": 0.0, "friction": 0.5, "is_trigger": false }, "script": null }
+          ],
+          "next_id": 2, "ambient": [0.3, 0.33, 0.4], "sky_top": [0.16, 0.32, 0.58], "sky_horizon": [0.66, 0.78, 0.9]
+        }"#;
+        let s = Scene::from_json(old).unwrap();
+        assert_eq!((s.version, s.entities.len(), s.physics_engine), (1, 1, PhysicsEngine::Classic));
+        let json = s.to_json();
+        assert!(json.contains("\"version\": 1"));
+        assert_eq!(Scene::from_json(&json).unwrap(), s);
+        let newer = json.replace("\"version\": 1", "\"version\": 99");
+        assert!(Scene::from_json(&newer).unwrap_err().contains("newer version"));
+        // one of version 0.25, with every kind of component
+        let s = Scene::from_json(include_str!("../testdata/scene-0.25.cryoscene")).unwrap();
+        assert_eq!((s.version, s.next_id, s.physics_engine), (1, 302, PhysicsEngine::Rapier));
+        let named = |n: &str| s.get(s.find_by_name(n).unwrap()).unwrap();
+        assert!(named("Setting Sun").light.is_some() && named("Camera").camera.is_some() && named("Flame").emitter.is_some());
+        assert!(named("Hills").mesh.as_ref().unwrap().model.is_some() && named("HeroModel").mesh.as_ref().unwrap().ik.feet);
+        assert!(!named("Bailey Gate").script.as_ref().unwrap().props.is_empty());
+        let joint = named("Hanging lamp").physics.as_ref().unwrap().joint.clone().unwrap();
+        assert_eq!((joint.kind, joint.other, joint.limits), (JointKind::Hinge, named("Setting Sun").id, [-45.0, 45.0]));
+        assert_eq!((named("Guard").agent.as_ref().unwrap().speed, named("Guard").prefab.as_ref().unwrap().overrides.len()), (2.5, 1));
+        assert_eq!((s.animations[0].name.as_str(), s.animations[0].markers.len()), ("Intro", 2));
+        assert_eq!(Scene::from_json(&s.to_json()).unwrap(), s);
+        let parts = crate::prefab::parse(include_str!("../testdata/prefab-0.25.cryoprefab")).unwrap();
+        assert_eq!((parts.len(), parts[1].parent), (2, Some(1)));
+    }
+
+    #[test]
+    fn a_scene_joined_by_hand_is_put_right() {
+        let mut s = Scene::empty();
+        let ids: Vec<u64> = (0..7).map(|i| s.add_empty(&format!("E{i}"))).collect();
+        // two people added an object with the same number; a parent was deleted; a circle
+        s.entities[1].id = ids[0];
+        s.entities[2].parent = Some(999);
+        s.entities[3].parent = Some(ids[4]);
+        s.entities[4].parent = Some(ids[3]);
+        s.entities[5].parent = Some(ids[4]);
+        s.entities[6].parent = Some(ids[6]);
+        s.next_id = 2;
+        let s = Scene::from_json(&s.to_json()).unwrap();
+        let unique: std::collections::HashSet<u64> = s.entities.iter().map(|e| e.id).collect();
+        assert_eq!(unique.len(), 7);
+        assert!(s.entities.iter().all(|e| e.id < s.next_id));
+        let parent = |i: usize| s.entities[i].parent;
+        assert_eq!((parent(2), parent(3), parent(4), parent(5), parent(6)), (None, None, Some(ids[3]), Some(ids[4]), None));
     }
 
     #[test]

@@ -53,11 +53,15 @@ struct Bot {
     size: egui::Vec2,
     commands: Vec<egui::ViewportCommand>,
     dir: PathBuf,
+    /// The project stays when this ends, for another one to open.
+    keep: bool,
 }
 
 impl Drop for Bot {
     fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.dir).ok();
+        if !self.keep {
+            std::fs::remove_dir_all(&self.dir).ok();
+        }
     }
 }
 
@@ -109,7 +113,7 @@ impl Bot {
         let ctx = egui::Context::default();
         let settings = Settings { tour_seen: true, ..Default::default() };
         let app = App::with_context(&ctx, None, dir.clone(), false, game, settings);
-        let mut b = Bot { ctx, app, time: 0.0, mods: Modifiers::NONE, texts: vec![], cut: vec![], size: egui::vec2(1500.0, 950.0), commands: vec![], dir };
+        let mut b = Bot { ctx, app, time: 0.0, mods: Modifiers::NONE, texts: vec![], cut: vec![], size: egui::vec2(1500.0, 950.0), commands: vec![], dir, keep: false };
         b.frames(3);
         b
     }
@@ -892,4 +896,246 @@ fn a_rectangle_in_the_scene_selects_what_is_inside() {
     let mut got = b.st().selection();
     got.sort();
     assert_eq!(got, ids, "the three cubes, not the ground");
+}
+
+#[test]
+fn work_that_was_not_saved_is_offered_back() {
+    let dir = folder("recover");
+    let script;
+    {
+        let mut b = Bot::on(dir.clone(), None);
+        // a cube being modelled, another moved, and a script half-written
+        let id = b.st().scene.add_mesh(Shape::Cube);
+        b.st().scene.get_mut(id).unwrap().name = "Not saved".into();
+        script = b.st().editor.path.clone().expect("the example opens on a script");
+        b.st().editor.text.push_str("\n# half a tho");
+        b.frames(2);
+        b.st().autosave(true);
+        b.st().start_mesh_edit(id);
+        let s = b.st().mesh_edit.as_mut().unwrap();
+        s.mesh.positions[0].y = 3.0;
+        b.frames(2);
+        b.st().autosave(true);
+        // (the editor is killed here: nothing asks, nothing is saved)
+        b.keep = true;
+    }
+    let on_disk = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
+    assert!(!on_disk(&script).contains("half a tho"));
+    let mut b = Bot::on(dir.clone(), None);
+    assert!(b.sees("Recover unsaved work?") && b.sees(&script) && b.sees("the mesh being edited"), "{:?}", b.texts);
+    // closing the window without answering keeps the copy
+    b.st().ask(crate::app::Pending::Quit);
+    b.keep = true;
+    drop(b);
+    let mut b = Bot::on(dir.clone(), None);
+    b.click("Recover");
+    b.frames(3);
+    assert!(b.st().scene.find_by_name("Not saved").is_some() && b.st().scene_dirty());
+    assert!(b.st().editor.text.ends_with("# half a tho") && b.st().editor.dirty());
+    assert_eq!(b.st().mesh_edit.as_ref().unwrap().mesh.positions[0].y, 3.0);
+    b.st().finish_mesh_edit(true);
+    b.st().save_scene();
+    b.st().save_script();
+    b.frames(2);
+    assert!(on_disk(&script).contains("half a tho"));
+    assert!(!dir.join(".cryo/autosave.json").exists(), "nothing left to recover");
+    // discarding, or leaving without saving, forgets it
+    b.st().scene.add_mesh(Shape::Cube);
+    b.frames(2);
+    b.st().autosave(true);
+    assert!(dir.join(".cryo/autosave.json").exists());
+    b.st().ask(crate::app::Pending::Quit);
+    b.frames(2);
+    b.click("Don't save");
+    assert!(!dir.join(".cryo/autosave.json").exists());
+    b.keep = true;
+    drop(b);
+    let b = Bot::on(dir, None);
+    assert!(!b.sees("Recover unsaved work?"));
+}
+
+/// A prefab made of a cube with a lamp inside, and two copies of it in the scene.
+fn crate_prefab(b: &mut Bot) -> (Vec<u64>, String) {
+    let id = b.st().scene.add_mesh(Shape::Cube);
+    b.st().scene.get_mut(id).unwrap().name = "Box".into();
+    let lamp = b.st().scene.add_light(crate::scene::LightKind::Point);
+    b.st().scene.get_mut(lamp).unwrap().parent = Some(id);
+    b.st().selected = Some(id);
+    b.st().save_prefab();
+    let rel = b.st().scene.get(id).unwrap().prefab.as_ref().unwrap().file.clone();
+    b.st().add_prefab_to_scene(&rel);
+    let other = b.st().selected.unwrap();
+    b.st().scene.get_mut(other).unwrap().position = glam::Vec3::new(9.0, 1.0, 9.0);
+    b.frames(2);
+    b.st().save_scene();
+    (vec![id, other], rel)
+}
+
+#[test]
+fn a_prefab_is_edited_by_itself_and_every_copy_follows() {
+    use crate::app::Pending;
+    let mut b = Bot::new("prefabalone");
+    let (copies, rel) = crate_prefab(&mut b);
+    // one copy has its own colour: it stays
+    b.st().scene.get_mut(copies[1]).unwrap().mesh.as_mut().unwrap().color = [0.0, 0.0, 1.0];
+    b.frames(2);
+    let steps = b.st().history.undo_names().count();
+    let count = b.st().scene.entities.len();
+    b.st().open_prefab(&rel);
+    b.frames(3);
+    assert!(b.st().editing_prefab() && b.st().scene.entities.len() == 2 && b.sees("◀ Back to Platformer.cryoscene"));
+    assert!(!b.st().scene_dirty());
+    let top = b.st().selected.unwrap();
+    // its shininess changes, and it gains a part
+    b.st().scene.get_mut(top).unwrap().mesh.as_mut().unwrap().shininess = 0.77;
+    let part = b.st().scene.add_mesh(Shape::Cone);
+    b.st().scene.get_mut(part).unwrap().name = "Hat".into();
+    b.frames(2);
+    assert_eq!(b.st().scene.get(part).unwrap().parent, Some(top), "what is created goes inside the prefab");
+    b.st().selected = Some(top);
+    b.key(Key::Delete);
+    assert!(b.st().scene.get(top).is_some(), "the top stays");
+    // back without saving: asks, and nothing changed
+    b.click("◀ Back to Platformer.cryoscene");
+    assert!(b.sees("Save the changes?") && b.sees("Box.cryoprefab"));
+    b.click("Cancel");
+    assert!(b.st().editing_prefab());
+    b.click("◀ Back to Platformer.cryoscene");
+    b.click("Save");
+    b.frames(3);
+    assert!(!b.st().editing_prefab() && b.st().scene_path == "scenes/Platformer.cryoscene");
+    let hats = b.st().scene.entities.iter().filter(|e| e.name == "Hat").count();
+    assert_eq!((b.st().scene.entities.len(), hats), (count + 2, 2), "both copies have the new part");
+    for (id, blue) in [(copies[0], false), (copies[1], true)] {
+        let m = b.st().scene.get(id).unwrap().mesh.clone().unwrap();
+        assert_eq!(m.shininess, 0.77);
+        assert_eq!(m.color == [0.0, 0.0, 1.0], blue, "what a copy changed stays");
+    }
+    // the scene kept its own undo steps, and what the prefab brought is not one of them:
+    // undone, the copy takes the prefab's colour and keeps the rest of what it brought
+    assert_eq!(b.st().history.undo_names().count(), steps);
+    let look = |b: &mut Bot| {
+        let m = b.st().scene.get(copies[1]).unwrap().mesh.clone().unwrap();
+        (m.color == [0.0, 0.0, 1.0], m.shininess, b.st().scene.entities.len())
+    };
+    b.st().undo();
+    b.frames(2);
+    assert_eq!(look(&mut b), (false, 0.77, count + 2));
+    b.st().redo();
+    b.frames(2);
+    assert_eq!(look(&mut b), (true, 0.77, count + 2));
+    // leaving without saving throws the change away
+    b.st().open_prefab(&rel);
+    let top = b.st().selected.unwrap();
+    b.st().scene.get_mut(top).unwrap().mesh.as_mut().unwrap().shininess = 0.1;
+    b.frames(2);
+    b.st().ask(Pending::LeavePrefab);
+    b.st().answer_pending(Some(false));
+    b.frames(3);
+    assert_eq!(b.st().scene.get(copies[0]).unwrap().mesh.as_ref().unwrap().shininess, 0.77);
+}
+
+#[test]
+fn prefabs_open_one_inside_the_other_and_never_contain_themselves() {
+    let mut b = Bot::new("prefabnested");
+    let (copies, rel) = crate_prefab(&mut b);
+    // a wall with the box in it
+    let wall = b.st().scene.add_mesh(Shape::Cube);
+    b.st().scene.get_mut(wall).unwrap().name = "Wall".into();
+    b.st().scene.get_mut(copies[1]).unwrap().parent = Some(wall);
+    b.st().selected = Some(wall);
+    b.st().save_prefab();
+    let outer = b.st().scene.get(wall).unwrap().prefab.as_ref().unwrap().file.clone();
+    b.frames(2);
+    b.st().save_scene();
+    b.st().open_prefab(&outer);
+    b.frames(2);
+    b.st().open_prefab(&rel);
+    b.frames(2);
+    assert_eq!(b.st().behind.len(), 2);
+    let before = b.st().scene.entities.len();
+    b.st().add_prefab_to_scene(&outer);
+    assert_eq!(b.st().scene.entities.len(), before, "the box cannot have the wall inside");
+    assert!(b.errors().iter().any(|e| e.contains("cannot contain itself")), "{:?}", b.errors());
+    let top = b.st().selected.unwrap();
+    b.st().scene.get_mut(top).unwrap().mesh.as_mut().unwrap().shininess = 0.66;
+    b.frames(2);
+    // Play saves it and goes back to the scene, where it is used
+    b.st().start_play();
+    assert!(b.st().playing() && !b.st().editing_prefab() && b.st().scene_path == "scenes/Platformer.cryoscene");
+    assert_eq!(b.st().scene.get(copies[1]).unwrap().mesh.as_ref().unwrap().shininess, 0.66);
+    b.st().stop_play();
+    assert_eq!(b.st().scene.get(copies[0]).unwrap().mesh.as_ref().unwrap().shininess, 0.66);
+}
+
+#[test]
+fn a_prefab_being_edited_is_recovered_too() {
+    let dir = folder("recoverprefab");
+    let rel;
+    {
+        let mut b = Bot::on(dir.clone(), None);
+        rel = crate_prefab(&mut b).1;
+        b.st().open_prefab(&rel);
+        let top = b.st().selected.unwrap();
+        b.st().scene.get_mut(top).unwrap().mesh.as_mut().unwrap().shininess = 0.31;
+        b.frames(2);
+        b.st().autosave(true);
+        b.keep = true;
+    }
+    let mut b = Bot::on(dir, None);
+    assert!(b.sees(&rel));
+    b.click("Recover");
+    b.frames(2);
+    assert!(b.st().editing_prefab() && b.st().scene_path == rel && b.st().scene_dirty());
+    let top = b.st().prefab_top().unwrap();
+    assert_eq!(b.st().scene.get(top).unwrap().mesh.as_ref().unwrap().shininess, 0.31);
+}
+
+#[test]
+fn files_dragged_from_content_land_under_the_pointer() {
+    let mut b = Bot::new("dragcontent");
+    let (_, rel) = crate_prefab(&mut b);
+    let floor = b.st().scene.add_mesh(Shape::Cube);
+    b.st().scene.get_mut(floor).unwrap().name = "Floor".into();
+    let at = glam::Vec3::new(3.0, 2.0, -4.0);
+    b.st().drop_content(&rel, None, at);
+    let id = b.st().selected.unwrap();
+    let p = b.st().scene.get(id).unwrap().position;
+    assert!(p.distance(at + glam::Vec3::Y * 0.5) < 1e-3, "it stands on the place: {p}");
+    b.st().drop_content("textures/checker.png", Some((floor, at)), at);
+    b.st().drop_content("scripts/Player.cryo", Some((floor, at)), at);
+    let e = b.st().scene.get(floor).unwrap();
+    assert_eq!(e.mesh.as_ref().unwrap().texture.as_deref(), Some("textures/checker.png"));
+    assert_eq!(e.script.as_ref().unwrap().path, "scripts/Player.cryo");
+}
+
+#[test]
+fn the_exported_game_is_the_same_whatever_scene_is_open() {
+    let mut b = Bot::new("startscene");
+    let out = folder("startscene_out");
+    // a second scene, before the first in the list
+    b.st().new_scene();
+    b.st().scene_path = "scenes/A Test Room.cryoscene".into();
+    b.st().save_scene();
+    b.st().project_window.open = true;
+    b.st().project_info().title = "Ice & Snow".into();
+    b.st().project_info().start_scene = "scenes/Platformer.cryoscene".into();
+    b.frames(3);
+    assert!(b.sees("Project settings") && b.sees("Export game…"));
+    let config = |b: &mut Bot| {
+        b.st().export_to(&out, None);
+        assert_eq!(b.errors(), Vec::<String>::new());
+        let root = std::fs::read_dir(&out).unwrap().flatten().map(|e| e.path()).next().unwrap();
+        let game = if cfg!(target_os = "macos") { root.join("Contents/Resources/game") } else { root.join("game") };
+        project::read_game_config(&game).unwrap()
+    };
+    let first = config(&mut b);
+    b.st().load_scene("scenes/Platformer.cryoscene");
+    let second = config(&mut b);
+    for c in [first, second] {
+        assert_eq!((c.title.as_str(), c.scene.as_str()), ("Ice & Snow", "scenes/Platformer.cryoscene"));
+    }
+    // the editor opens on that scene too
+    assert_eq!(project::ensure_project(&b.dir).unwrap(), "scenes/Platformer.cryoscene");
+    std::fs::remove_dir_all(out).ok();
 }

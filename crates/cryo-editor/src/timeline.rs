@@ -163,6 +163,10 @@ impl State {
     }
 
     pub fn timeline_panel(&mut self, ui: &mut egui::Ui) {
+        if self.editing_prefab() {
+            ui.label(tr!("Animations and cutscenes belong to a scene: go back to it to edit them.", "Animações e cutscenes são da cena: volte para ela para editá-las."));
+            return;
+        }
         if self.timeline.clip >= self.scene.animations.len() {
             self.timeline.clip = self.scene.animations.len().saturating_sub(1);
         }
