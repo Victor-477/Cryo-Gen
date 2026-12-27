@@ -32,15 +32,25 @@ const CRYSTAL_OBJ: &str = "# Cryo Engine example crystal\n\
 v 0 1 0\nv 0 -1 0\nv 0.5 0 0\nv 0 0 0.5\nv -0.5 0 0\nv 0 0 -0.5\n\
 f 1 4 3\nf 1 5 4\nf 1 6 5\nf 1 3 6\nf 2 3 4\nf 2 4 5\nf 2 5 6\nf 2 6 3\n";
 
-/// Makes sure the project folder exists. If it is empty, creates the example game.
+/// Makes sure the project folder exists. If it is empty, creates the example game; if it has
+/// files but no scene (a folder chosen by mistake, a repository just begun), only a blank scene.
 /// Returns the (relative) path of the scene to open.
 pub fn ensure_project(dir: &Path) -> Result<String, String> {
     let err = |e: std::io::Error| format!("could not prepare the project at {}: {e}", dir.display());
+    let used = std::fs::read_dir(dir)
+        .map(|d| d.flatten().any(|e| !e.file_name().to_string_lossy().starts_with('.') && (e.path().is_file() || !list_all_empty(&e.path()))))
+        .unwrap_or(false);
     std::fs::create_dir_all(dir.join("scripts")).map_err(err)?;
     std::fs::create_dir_all(dir.join("scenes")).map_err(err)?;
 
     if let Some(first) = list_files(dir, SCENE_EXT).into_iter().next() {
         return Ok(first);
+    }
+    if used {
+        let rel = format!("scenes/Main.{SCENE_EXT}");
+        std::fs::write(dir.join(&rel), crate::scene::Scene::default_scene().to_json()).map_err(err)?;
+        invalidate_file_cache();
+        return Ok(rel);
     }
     for (name, src) in TEMPLATE_SCRIPTS {
         let p = dir.join("scripts").join(name);
@@ -90,6 +100,11 @@ pub fn ensure_project(dir: &Path) -> Result<String, String> {
     std::fs::write(dir.join(&rel), template_scene().to_json()).map_err(err)?;
     invalidate_file_cache();
     Ok(rel)
+}
+
+/// A folder with nothing in it, or only empty folders.
+fn list_all_empty(dir: &Path) -> bool {
+    std::fs::read_dir(dir).map(|d| d.flatten().all(|e| e.path().is_dir() && list_all_empty(&e.path()))).unwrap_or(false)
 }
 
 struct FileCacheEntry {

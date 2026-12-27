@@ -443,7 +443,8 @@ impl NavMesh {
         }
     }
 
-    /// A walk in a straight line from `a` to `b` stays on connected floors.
+    /// A walk in a straight line from `a` to `b` stays on connected floors and ends on `b`'s
+    /// own floor (not under or over it).
     fn clear(&self, a: Vec3, b: Vec3) -> bool {
         let len = Vec2::new(b.x - a.x, b.z - a.z).length();
         let steps = (len / (self.cell * 0.5)).ceil().max(1.0) as usize;
@@ -465,7 +466,7 @@ impl NavMesh {
             }
             col = c;
         }
-        true
+        (y - b.y).abs() < 0.05
     }
 
     /// A path over the walkable area from `from` to `to`: corner points, the first being the
@@ -668,7 +669,7 @@ pub fn step_agents(scene: &mut Scene, nav: &NavMesh, dt: f32) -> Vec<u64> {
             continue;
         };
         a.state.repath -= dt;
-        let goal_moved = a.state.path.last().map(|l| Vec2::new(l.x - goal.x, l.z - goal.z).length() > 0.75).unwrap_or(true);
+        let goal_moved = a.state.path.last().map(|l| Vec2::new(l.x - goal.x, l.z - goal.z).length() > 0.75 || (l.y - goal.y).abs() > 2.0).unwrap_or(true);
         if a.state.path.is_empty() || (goal_moved && a.state.repath <= 0.0) {
             a.state.repath = 0.4;
             match nav.find_path(pos, goal) {
@@ -820,6 +821,43 @@ mod tests {
         // with big steps allowed it can
         let tall = NavMesh::bake(&s, &NavSettings { step: 1.1, ..Default::default() });
         assert!(tall.find_path(Vec3::new(0.0, 0.0, 6.0), Vec3::new(5.0, 1.0, 6.0)).is_some());
+    }
+
+    #[test]
+    fn a_goal_on_the_floor_above_is_reached_by_the_ramp() {
+        // a floor, a slab 3 m over it and a ramp between them
+        let mut s = Scene::empty();
+        let mut solid = |pos: Vec3, size: Vec3, turn: Vec3| {
+            let id = s.add_mesh(crate::scene::Shape::Cube);
+            let e = s.get_mut(id).unwrap();
+            (e.position, e.scale, e.rotation) = (pos, size, turn);
+            e.physics = Some(crate::scene::Physics::new(crate::scene::BodyKind::Static, crate::scene::ColliderShape::Box));
+        };
+        solid(Vec3::new(0.0, -0.1, 0.0), Vec3::new(24.0, 0.2, 12.0), Vec3::ZERO);
+        solid(Vec3::new(-6.0, 2.9, 0.0), Vec3::new(10.0, 0.2, 8.0), Vec3::ZERO);
+        let slope = (3.0f32 / 8.0).atan();
+        let long = (64.0f32 + 9.0).sqrt();
+        solid(Vec3::new(3.0, 1.5, 0.0) - Vec3::new(slope.sin(), slope.cos(), 0.0) * 0.1, Vec3::new(long, 0.2, 3.0), Vec3::new(0.0, 0.0, -slope.to_degrees()));
+        let nav = NavMesh::bake(&s, &NavSettings::default());
+        // right under the goal, and still a whole walk away
+        let id = s.add_empty("Agent");
+        s.get_mut(id).unwrap().position = Vec3::new(-6.0, 0.0, 0.0);
+        let mut a = NavAgent::default();
+        a.state.goal = Some(Vec3::new(-6.0, 3.0, 0.0));
+        s.get_mut(id).unwrap().agent = Some(a);
+        let mut far: f32 = -6.0;
+        for i in 0..(60 * 40) {
+            let there = step_agents(&mut s, &nav, 1.0 / 60.0);
+            let p = s.get(id).unwrap().position;
+            far = far.max(p.x);
+            if !there.is_empty() {
+                assert!((p.y - 3.0).abs() < 0.3, "arrived upstairs, not under it: {p} after {i} frames");
+                // (the foot of the ramp is at 7; it may step on where that is one step high)
+                assert!(far > 5.0, "by the ramp: {far}");
+                return;
+            }
+        }
+        panic!("never arrived: {}", s.get(id).unwrap().position);
     }
 
     #[test]

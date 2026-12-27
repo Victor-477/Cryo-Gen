@@ -162,7 +162,8 @@ impl State {
         let mut child_map: std::collections::HashMap<Option<u64>, Vec<u64>> =
             std::collections::HashMap::with_capacity(self.scene.entities.len());
         for e in &self.scene.entities {
-            child_map.entry(e.parent).or_default().push(e.id);
+            // (one whose parent is not there, in a scene edited by hand, is shown at the top)
+            child_map.entry(e.parent.filter(|p| self.scene.get(*p).is_some())).or_default().push(e.id);
         }
 
         let mut reparent: Option<(u64, Option<u64>)> = None;

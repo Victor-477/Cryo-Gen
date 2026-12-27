@@ -495,7 +495,7 @@ impl State {
         }
         let mut i = 1;
         let rel = loop {
-            let rel = format!("scenes/Cena{i}.{}", project::SCENE_EXT);
+            let rel = format!("scenes/{}{i}.{}", tr!("Scene", "Cena"), project::SCENE_EXT);
             if !self.project_dir.join(&rel).exists() {
                 break rel;
             }

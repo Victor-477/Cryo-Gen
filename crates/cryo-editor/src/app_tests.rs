@@ -651,3 +651,39 @@ fn the_inspector_fits_a_small_window() {
     crate::i18n::set_lang(crate::i18n::Lang::En);
     assert!(wrong.is_empty(), "{}", wrong.into_iter().collect::<Vec<_>>().join("\n"));
 }
+
+#[test]
+fn a_folder_with_files_does_not_become_the_example_game() {
+    let dir = folder("papers");
+    std::fs::write(dir.join("thesis.txt"), "years of work").unwrap();
+    let mut b = Bot::on(dir, None);
+    assert_eq!(b.st().scene_path, "scenes/Main.cryoscene");
+    let mut names: Vec<String> = std::fs::read_dir(&b.dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| !n.starts_with('.')).collect();
+    names.sort();
+    assert_eq!(names, ["scenes", "scripts", "thesis.txt"]);
+    // an object whose parent is not in the scene is still listed
+    let id = b.st().scene.add_empty("Orphan");
+    b.st().scene.get_mut(id).unwrap().parent = Some(987_654);
+    b.frames(2);
+    assert!(b.sees("Orphan"));
+}
+
+#[test]
+fn materials_of_a_mesh_can_be_undone() {
+    let mut b = Bot::new("meshmat");
+    let id = b.st().scene.add_mesh(Shape::Cube);
+    b.st().start_mesh_edit(id);
+    b.st().show_mesh_panel = true;
+    b.frames(2);
+    let count = |b: &mut Bot| b.st().mesh_edit.as_ref().unwrap().mesh.materials.len();
+    let at_first = count(&mut b);
+    b.click("+ Material");
+    let one = count(&mut b);
+    assert!(one > at_first);
+    b.click("+ Material");
+    assert_eq!(count(&mut b), one + 1);
+    b.st().mesh_undo();
+    assert_eq!(count(&mut b), one);
+    b.st().mesh_undo();
+    assert_eq!(count(&mut b), at_first);
+}

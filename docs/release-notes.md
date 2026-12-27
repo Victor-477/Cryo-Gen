@@ -12,6 +12,46 @@ Unzip and run. On first launch the editor creates the example game in `~/CryoPro
 
 **macOS:** the app is not signed. Right-click **Cryo Engine.app** and choose **Open** the first time. If macOS still refuses, run `xattr -dr com.apple.quarantine "Cryo Engine.app"` in a terminal.
 
+## Fixed after 0.25.0-beta
+
+The whole engine was read and tested. What changes for you:
+
+**Your files**
+- Exporting to a folder next to the project could delete the project: it cannot any more. Only an earlier export of a game is replaced.
+- Closing the editor, or opening something else, asks about unsaved scenes and scripts.
+- A scene that cannot be read is reported and never overwritten; damaged settings, saves, menus and HUD files are kept as `<file>.broken`. Files are written whole or not at all.
+- Exported games keep saves, controls and options under their own title. Saves of games exported before this are not picked up.
+
+**Cryo language**
+- `goto` inside a function ends the event at once, also in the middle of an expression.
+- Deep nesting and recursion give an error with a line number instead of closing the program, on Windows too. Texts and lists have limits in every function.
+- `-2 ** 2` is -4 and `not a == b` is `not (a == b)`: check scripts that relied on the old reading.
+- `1e5`, keywords as member names (`doors.in`), events with more parameters than are sent (`nil`), and messages for `!`, `&&`, `||`, `++` that say what to write.
+- `a[i()].x += 1` calls `i()` once. An event that fails after a breakpoint still shows its steps.
+- Between 7% and 43% faster in four small measurements.
+
+**Scripts in the game**
+- `look_at` and `distance_to` use world positions for entities with a parent.
+- `start` always runs before messages sent to a new entity; messages sent while others are delivered go on in the next frame instead of being lost.
+- Something destroyed takes part in no more contacts: a coin touched by two objects at once counts once.
+- `nan` and infinite numbers are refused with an error. `time.scale = 0` stops physics and contacts.
+- `shift`, `ctrl` and `alt` have press and release events; losing the window releases every key.
+
+**Physics, navigation, animation**
+- Rapier: bodies no longer freeze (or the game stop) when scripts cast rays; characters fall after hitting a ceiling; off-centre bodies turn about their middle; joined bodies do not push each other.
+- Classic: static models are placed once instead of for every ray and step.
+- Agents sent to a floor right above or below walk there by the ramp instead of stopping under it; mesh colliders block navigation. A mix whose range is upside down works. Renaming an Animator parameter keeps its conditions.
+- The first-person player walks where the camera looks when its body was turned in the editor (new projects; copy `FirstPerson.cryo` into older ones).
+
+**Editor**
+- Joints in copies and prefabs hold the copy's own parts; parts gained by a nested prefab are neither lost nor doubled.
+- Number fields accept `1,5`; the Inspector fits a 1280-pixel window; lists in the menu and RPG editors keep commas and spaces while typing.
+- `.mtl` names with spaces, `bump`/`norm` maps and other encodings; 16-bit textures and the transparency rules of glTF; upper-case extensions.
+- Opening a folder that has files but no scene adds a blank scene, not the example game. Colours and materials changed in Edit Mesh can be undone.
+- Black specks, small objects missing in orthographic views, and the game's music staying silent after the main menu.
+
+168 tests of the engine (120 before) and 33 of the language (20 before). The whole interface now runs in tests without a window, with random clicks and keys.
+
 ## New in 0.25.0-beta
 
 - **Linked prefabs**: Save as prefab makes the entity a linked copy (blue in the Hierarchy). Change a copy and **Apply to prefab**: every copy in every scene changes. What a copy changed by itself is an **override**, listed in the Inspector per value ("Light › colour") and kept when the prefab changes; ↺ reverts one value, **Revert all** the whole copy, **Unpack** cuts the link. Parts deleted from a copy stay deleted, parts added to the prefab appear in every copy, and a copy's position and rotation are its own.

@@ -29,6 +29,8 @@ pub struct MeshSession {
     /// Vertex, edge (index in `mesh.edges()`) or face indices, by mode.
     pub selection: BTreeSet<usize>,
     undo: Vec<(EditMesh, BTreeSet<usize>, SelectMode)>,
+    /// A material is being changed (a colour or a slider dragged, a name typed): one step to undo.
+    painting: bool,
     /// Tool settings: loop cut count, bevel width, metres per texture repeat, the material
     /// faces get, the object a boolean uses.
     pub cuts: usize,
@@ -140,6 +142,7 @@ impl State {
             mode: SelectMode::Face,
             selection: BTreeSet::new(),
             undo: vec![],
+            painting: false,
             cuts: 1,
             bevel: 0.08,
             uv_scale: 1.0,
@@ -187,6 +190,7 @@ impl State {
                 s.mesh = mesh;
                 s.selection = selection;
                 s.mode = mode;
+                s.material = s.material.min((s.mesh.materials.len() as u32).saturating_sub(1));
             }
         }
         self.refresh_mesh_preview();
@@ -773,6 +777,7 @@ impl State {
             .collapsible(true)
             .show(ctx, |ui| {
                 let Some(s) = &mut self.mesh_edit else { return };
+                let before = (s.mesh.materials.clone(), s.mesh.face_mat.clone());
                 ui.label(RichText::new(tr!("Materials", "Materiais")).strong());
                 if s.mesh.materials.is_empty() {
                     ui.label(RichText::new(tr!("The whole mesh uses the object's colour and texture. Add materials to give faces different looks.", "A malha toda usa a cor e a textura do objeto. Adicione materiais para faces com aparências diferentes.")).small().weak());
@@ -845,6 +850,12 @@ impl State {
                         op = Some("material");
                     }
                 });
+                if changed && !s.painting {
+                    let now = (std::mem::replace(&mut s.mesh.materials, before.0), std::mem::replace(&mut s.mesh.face_mat, before.1));
+                    s.checkpoint();
+                    (s.mesh.materials, s.mesh.face_mat) = now;
+                }
+                s.painting = (changed || s.painting) && (ui.input(|i| i.pointer.any_down()) || ui.ctx().egui_wants_keyboard_input());
                 ui.separator();
                 ui.label(RichText::new(tr!("Texture on the selected faces (UV)", "Textura nas faces selecionadas (UV)")).strong());
                 ui.horizontal_wrapped(|ui| {

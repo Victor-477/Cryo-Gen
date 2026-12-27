@@ -180,6 +180,7 @@ footer { margin-top: 70px; color: var(--muted); font-size: .86rem; border-top: 1
 <tr><td><kbd>Ctrl</kbd>+<kbd>D</kbd> / <kbd>Del</kbd></td><td>Duplicate / delete the selection</td></tr>
 <tr><td><kbd>F1</kbd></td><td>Tutorials</td></tr>
 </table></div>
+<p>Closing the editor, or opening another project, scene or script, asks first when something is not saved. Number fields take <code>1.5</code> or <code>1,5</code>.</p>
 <p>On macOS use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. Stopping the game restores the scene to how it was before Play.</p>
 
 <h2 id="camera">Camera controls</h2>
@@ -379,11 +380,11 @@ fade(<span class="n">1</span>, <span class="n">0.5</span>)   <span class="c">// 
 <tr><td>Fields</td><td><code>prop name: type = value</code> (shown in the Inspector) and <code>var name = value</code>.</td></tr>
 <tr><td>Locals</td><td><code>let</code> (immutable) and <code>var</code> (mutable).</td></tr>
 <tr><td>Control flow</td><td><code>if / else if / else</code>, <code>while</code>, <code>for i in 0..10</code>, <code>for item in list</code>, <code>for key in map</code>, <code>break</code>, <code>continue</code>, <code>return</code>, <code>match</code>.</td></tr>
-<tr><td>Operators</td><td><code>+ - * / %</code>, <code>== != &lt; &lt;= &gt; &gt;=</code>, <code>and or not</code>, <code>+= -= *= /=</code>. <code>+</code> joins text with anything.</td></tr>
+<tr><td>Operators</td><td><code>+ - * / %</code>, <code>== != &lt; &lt;= &gt; &gt;=</code>, <code>and or not</code>, <code>+= -= *= /= %=</code>. <code>+</code> joins text with anything. Also <code>**</code> (power: <code>-2 ** 2</code> is -4), <code>cond ? a : b</code>, <code>a ?? b</code> (<code>b</code> when <code>a</code> is <code>nil</code>), and <code>&amp; | ^ &lt;&lt; &gt;&gt;</code> on whole numbers. <code>not a == b</code> means <code>not (a == b)</code>. Numbers can be written <code>1e5</code>.</td></tr>
 <tr><td>Vectors</td><td><code>vec3(x, y, z)</code>; <code>+ -</code> between vectors, <code>* /</code> with a number; components <code>.x .y .z</code> can be read and assigned.</td></tr>
 <tr><td>Lists</td><td><code>[1, 2, 3]</code>, <code>list[i]</code>, <code>.push(x)</code> <code>.pop()</code> <code>.remove(i)</code> <code>.contains(x)</code> <code>.clear()</code> <code>.len()</code> <code>.insert(i, x)</code> <code>.index_of(x)</code> <code>.first()</code> <code>.last()</code> <code>.sort()</code> <code>.reverse()</code> <code>.join(sep)</code> <code>.copy()</code>.</td></tr>
 <tr><td>Maps</td><td><code>{ coins: 3, "red key": true }</code>; read and write with <code>m.coins</code> or <code>m["red key"]</code> (a missing key reads as <code>nil</code>); <code>.has(k)</code> <code>.get(k, default)</code> <code>.remove(k)</code> <code>.keys()</code> <code>.values()</code> <code>.len()</code> <code>.clear()</code> <code>.copy()</code>.</td></tr>
-<tr><td>Text</td><td><code>"..."</code> with <code>\n</code>; <code>text[i]</code>, <code>.len()</code> <code>.upper()</code> <code>.lower()</code> <code>.contains(s)</code> <code>.starts_with(s)</code> <code>.ends_with(s)</code> <code>.find(s)</code> <code>.sub(from, count)</code> <code>.split(sep)</code> <code>.replace(a, b)</code> <code>.trim()</code>.</td></tr>
+<tr><td>Text</td><td><code>"..."</code> with <code>\n</code>; <code>f"HP: {hp}/{max_hp}"</code> puts values in the text (<code>\{</code> for a brace); <code>text[i]</code>, <code>.len()</code> <code>.upper()</code> <code>.lower()</code> <code>.contains(s)</code> <code>.starts_with(s)</code> <code>.ends_with(s)</code> <code>.find(s)</code> <code>.sub(from, count)</code> <code>.split(sep)</code> <code>.replace(a, b)</code> <code>.trim()</code>.</td></tr>
 <tr><td>Comments</td><td><code>// to the end of the line</code>. Semicolons are optional.</td></tr>
 </table></div>
 <h3>match</h3>
@@ -421,11 +422,11 @@ fade(<span class="n">1</span>, <span class="n">0.5</span>)   <span class="c">// 
         <span class="k">on</span> exit() { <span class="k">log</span>(<span class="s">"lost the player"</span>) }
     }
 }</code></pre>
-<p><code>on enter()</code> and <code>on exit()</code> run when the state begins and ends. <code>current_state()</code> gives its name and <code>state_time()</code> the seconds spent in it. <code>goto</code> also ends the event that called it.</p>
+<p><code>on enter()</code> and <code>on exit()</code> run when the state begins and ends. <code>current_state()</code> gives its name and <code>state_time()</code> the seconds spent in it. <code>goto</code> also ends the event that called it, from inside a function too.</p>
 <h3>Safe by default</h3>
 <ul>
   <li>A <code>let</code> cannot be reassigned, and conditions must be <code>bool</code>: there is no implicit truthiness.</li>
-  <li>Division by zero, an index outside a list, and reading a member of <code>nil</code> are errors with a line number, not silent bad values.</li>
+  <li>Division by zero, an index outside a list, and reading a member of <code>nil</code> are errors with a line number, not silent bad values. So is giving an entity a position that is not a number.</li>
   <li><code>for item in list</code> iterates without indexes, so off-by-one mistakes cannot be written.</li>
   <li>A runaway loop or deep recursion is stopped automatically instead of freezing the editor.</li>
   <li>A script that fails is disabled on that entity; everything else keeps running.</li>
@@ -457,7 +458,7 @@ fade(<span class="n">1</span>, <span class="n">0.5</span>)   <span class="c">// 
 <tr><td><code>on qte_success(name)</code>, <code>on qte_fail(name)</code></td><td>The result of a <a href="#qte">quick time event</a>.</td></tr>
 <tr><td><code>on anything(args...)</code></td><td>Your own events, fired with <code>entity.send("anything", args...)</code>. Delivered right after the current event finishes.</td></tr>
 </table></div>
-<p>Handlers may declare fewer parameters than the engine sends: <code>on collide(other)</code> is fine.</p>
+<p>Handlers may declare fewer parameters than the engine sends (<code>on collide(other)</code> is fine), or more: those are <code>nil</code>.</p>
 <h3>Talking to other scripts</h3>
 <div class="table-wrap"><table>
 <tr><td><code>entity.send("event", args...)</code></td><td>To one object.</td></tr>
@@ -497,8 +498,8 @@ fade(<span class="n">1</span>, <span class="n">0.5</span>)   <span class="c">// 
 <div class="table-wrap"><table>
 <tr><th>Method</th><th>Effect</th></tr>
 <tr><td><code>translate(v)</code>, <code>rotate(v)</code></td><td>Add to position / rotation.</td></tr>
-<tr><td><code>look_at(point)</code></td><td>Turn so forward points at a position.</td></tr>
-<tr><td><code>distance_to(entity)</code></td><td>Distance between two entities.</td></tr>
+<tr><td><code>look_at(point)</code></td><td>Turn so forward points at a position in the world.</td></tr>
+<tr><td><code>distance_to(entity)</code></td><td>Distance between two entities in the world, whatever their parents.</td></tr>
 <tr><td><code>send("event", args...)</code></td><td>Run <code>on event(...)</code> in that entity's script.</td></tr>
 <tr><td><code>child("Name")</code>, <code>children()</code></td><td>A direct child by name (or <code>nil</code>), and the list of children.</td></tr>
 <tr><td><code>animate("Clip")</code>, <code>animate("Clip", speed)</code></td><td>Play a clip of a rigged model, blending from the current pose. <code>animate("Clip", speed, false)</code> plays it once and holds the last pose. <code>animate("")</code> returns to the rest pose.</td></tr>
@@ -507,7 +508,7 @@ fade(<span class="n">1</span>, <span class="n">0.5</span>)   <span class="c">// 
 <tr><td><code>set_param("name", value)</code>, <code>trigger("name")</code>, <code>param("name")</code></td><td>Parameters of the model's Animator (numbers or true/false; a trigger lasts until a transition uses it).</td></tr>
 <tr><td><code>ik_look(target)</code>, <code>ik_reach("left"|"right", target)</code>, <code>foot_ik(on)</code></td><td>Inverse kinematics: head towards an entity or point, a hand to a point (<code>nil</code> stops), feet on the ground.</td></tr>
 <tr><td><code>move_to(point)</code>, <code>chase(entity)</code>, <code>stop_moving()</code></td><td>Walk over the baked walkable area (adds a Nav Agent if it has none); <code>on arrived()</code> when it gets there. <code>chase</code> keeps following.</td></tr>
-<tr><td><code>destroy()</code>, <code>exists()</code></td><td>Remove at the end of the frame / check it is still there.</td></tr>
+<tr><td><code>destroy()</code>, <code>exists()</code></td><td>Remove at the end of the frame / check it is still there. Once destroyed, it takes part in no more contacts: a coin is picked up once.</td></tr>
 <tr><td><code>add_physics("dynamic"|"static", "box"|"sphere")</code></td><td>Give a spawned entity a body.</td></tr>
 </table></div>
 <h3>Globals</h3>
@@ -645,7 +646,7 @@ model.foot_ik(<span class="k">false</span>)                 <span class="c">// e
 <p>Plug in a gamepad (Xbox, PlayStation, Switch Pro and most others) and games answer to it with no changes:</p>
 <ul>
   <li>The left stick adds to <code>input.axis("horizontal")</code> and <code>input.axis("vertical")</code>; the right stick moves like the mouse (<code>input.mouse_dx</code>, <code>mouse_dy</code>) and is also <code>input.axis("look_x")</code>, <code>"look_y"</code>; the triggers are <code>input.axis("pad_lt")</code>, <code>"pad_rt"</code>.</li>
-  <li>Buttons can be read by name: <code>pad_a</code>, <code>pad_b</code>, <code>pad_x</code>, <code>pad_y</code>, <code>pad_lb</code>, <code>pad_rb</code>, <code>pad_lt</code>, <code>pad_rt</code>, <code>pad_start</code>, <code>pad_select</code>, <code>pad_up</code>, <code>pad_down</code>, <code>pad_left</code>, <code>pad_right</code>, <code>pad_ls</code>, <code>pad_rs</code>. Start opens the pause menu of an exported game.</li>
+  <li>Buttons can be read by name: <code>pad_a</code>, <code>pad_b</code>, <code>pad_x</code>, <code>pad_y</code>, <code>pad_lb</code>, <code>pad_rb</code>, <code>pad_lt</code>, <code>pad_rt</code>, <code>pad_start</code>, <code>pad_select</code>, <code>pad_up</code>, <code>pad_down</code>, <code>pad_left</code>, <code>pad_right</code>, <code>pad_ls</code>, <code>pad_rs</code>. On the keyboard, <code>shift</code>, <code>ctrl</code> and <code>alt</code> are keys like the others, with <code>on key_down</code> and <code>on key_up</code>. Start opens the pause menu of an exported game.</li>
   <li><b>Bindings</b> let one name stand for several inputs. By default <code>space</code> is also the A button, <code>mouse_left</code> the right trigger, <code>shift</code> the left bumper, and so on, so <code>input.pressed("space")</code> jumps with either.</li>
 </ul>
 <p>The player changes them in <b>Controls</b> (pause menu, or <b>Window &gt; Controls and gamepad</b> in the editor): click a key, then press the new key or button. The changes are kept per game in the user's settings. A project can bring its own list in <code>input.json</code>:</p>
@@ -874,9 +875,10 @@ color = 1 1 1</code></pre>
 <h2 id="export">Exporting a game</h2>
 <ol>
   <li>Open the scene the game should start in and check the <b>Game</b> tab.</li>
-  <li>Choose <b>File &gt; Export game</b> and pick a folder outside the project.</li>
-  <li>Cryo writes a folder (an <code>.app</code> on macOS) with the executable and a copy of the project. It opens straight into the game; <kbd>Esc</kbd> quits.</li>
+  <li>Choose <b>File &gt; Export game</b> and pick a folder outside the project. A folder with the game's name is made there; an earlier export of a game is replaced, anything else is never touched.</li>
+  <li>Cryo writes a folder (an <code>.app</code> on macOS) with the executable and a copy of the project. It opens straight into the game; <kbd>Esc</kbd> opens the pause menu.</li>
 </ol>
+<p>Each exported game keeps its own saves, controls and options on the player's computer, under the game's title.</p>
 <p>To ship for another system without leaving yours, choose <b>File &gt; Export for another system</b> and pick the <code>cryo</code> program from the Cryo Engine download for that system (<code>cryo.exe</code> for Windows, <code>cryo</code> inside the Linux or macOS download). The game is laid out for that system.</p>
 
 <h2 id="source">Building from source</h2>
@@ -885,7 +887,8 @@ color = 1 1 1</code></pre>
 cd Cryo-Gen
 cargo run --release                      <span class="c"># the editor</span>
 cargo run --release -- path/to/MyGame    <span class="c"># open or create a project there</span>
-cargo run --release -- MyGame --game     <span class="c"># run only the game</span>
+cargo run --release -- MyGame --play     <span class="c"># the editor with the game running</span>
+cargo run --release -- MyGame --game     <span class="c"># run only the game (--help lists every option)</span>
 cargo test                               <span class="c"># all tests</span>
 cargo build --profile dist               <span class="c"># the shipped build (thin LTO, stripped): slower to build</span></code></pre>
 <p><code>--release</code> builds are incremental: after the first build, changing a file of the engine rebuilds in a few seconds. Development builds (<code>cargo build</code>) optimise the dependencies fully and keep only line numbers as debug information.</p>
