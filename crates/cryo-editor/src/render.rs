@@ -1677,7 +1677,8 @@ impl Renderer {
                 // only the lamps whose light can reach this object are shaded for it
                 let mut mask = 0i32;
                 for (i, l) in f.locals.iter().enumerate().take(16) {
-                    let max_r = l.range + item.radius;
+                    // (the soft fill around a lamp goes a little farther than its light: see `soft`)
+                    let max_r = l.range * 1.4 + item.radius;
                     if item.center.distance_squared(l.pos) < max_r * max_r {
                         mask |= 1 << i;
                     }

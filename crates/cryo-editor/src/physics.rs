@@ -13,10 +13,46 @@ use std::sync::Arc;
 enum Col {
     Box { half: Vec3 },
     Sphere { r: f32 },
-    /// Triangles in world space.
-    Mesh { tris: Vec<[Vec3; 3]> },
+    Mesh(Arc<WorldMesh>),
     /// A terrain's height field, with the terrain's world matrix and its inverse.
     Height { field: Arc<Heightfield>, world: Mat4, inv: Mat4 },
+}
+
+/// The triangles of a collider in world space, and the box they fit in.
+struct WorldMesh {
+    tris: Vec<[Vec3; 3]>,
+    lo: Vec3,
+    hi: Vec3,
+}
+
+type Tris = Vec<[Vec3; 3]>;
+
+thread_local! {
+    /// The last world-space triangles of each entity: what does not move is not worked out again
+    /// for every ray and every step.
+    static MESHES: std::cell::RefCell<std::collections::HashMap<u64, (std::sync::Weak<Tris>, Mat4, Arc<WorldMesh>)>> = Default::default();
+}
+
+fn world_mesh(id: u64, tris: &Arc<Tris>, world: Mat4) -> Arc<WorldMesh> {
+    MESHES.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some((of, at, mesh)) = cache.get(&id) {
+            if *at == world && std::ptr::eq(of.as_ptr(), Arc::as_ptr(tris)) {
+                return mesh.clone();
+            }
+        }
+        let moved: Tris = tris.iter().map(|t| t.map(|v| world.transform_point3(v))).collect();
+        let points = || moved.iter().flatten().copied();
+        let mesh = Arc::new(WorldMesh {
+            lo: points().fold(Vec3::INFINITY, Vec3::min),
+            hi: points().fold(Vec3::NEG_INFINITY, Vec3::max),
+            tris: moved,
+        });
+        // (models that are gone are forgotten)
+        cache.retain(|_, (of, _, _)| of.strong_count() > 0);
+        cache.insert(id, (Arc::downgrade(tris), world, mesh.clone()));
+        mesh
+    })
 }
 
 struct Body {
@@ -58,9 +94,7 @@ fn gather(scene: &Scene) -> Vec<Body> {
                 (ColliderShape::Mesh, _) if p.kind == BodyKind::Static && p.terrain.is_some() => {
                     Col::Height { field: p.terrain.clone().unwrap(), world, inv: world_inv }
                 }
-                (ColliderShape::Mesh, Some(tris)) if p.kind == BodyKind::Static => Col::Mesh {
-                    tris: tris.iter().map(|t| t.map(|v| world.transform_point3(v))).collect(),
-                },
+                (ColliderShape::Mesh, Some(tris)) if p.kind == BodyKind::Static => Col::Mesh(world_mesh(e.id, tris, world)),
                 _ => Col::Box { half },
             };
             Some(Body {
@@ -148,11 +182,11 @@ fn obb(a: &Body, ha: Vec3, b: &Body, hb: Vec3) -> Option<(Vec3, f32)> {
 /// Returns (normal pointing from B to A, depth) if they overlap.
 fn overlap(a: &Body, b: &Body) -> Option<(Vec3, f32)> {
     match (&a.col, &b.col) {
-        (Col::Mesh { .. } | Col::Height { .. }, Col::Mesh { .. } | Col::Height { .. }) => None,
+        (Col::Mesh(_) | Col::Height { .. }, Col::Mesh(_) | Col::Height { .. }) => None,
         (Col::Height { field, world, inv }, _) => height_overlap(field, world, inv, b).map(|(n, d)| (-n, d)),
         (_, Col::Height { field, world, inv }) => height_overlap(field, world, inv, a),
-        (Col::Mesh { tris }, _) => mesh_overlap(tris, b).map(|(n, d)| (-n, d)),
-        (_, Col::Mesh { tris }) => mesh_overlap(tris, a),
+        (Col::Mesh(mesh), _) => mesh_overlap(mesh, b).map(|(n, d)| (-n, d)),
+        (_, Col::Mesh(mesh)) => mesh_overlap(mesh, a),
         (Col::Box { half: ha }, Col::Box { half: hb }) => {
             let (ha, hb) = (*ha, *hb);
             if a.aligned && b.aligned {
@@ -230,16 +264,19 @@ fn height_overlap(field: &Heightfield, world: &Mat4, inv: &Mat4, body: &Body) ->
 
 /// Deepest contact between a triangle mesh and a box or sphere.
 /// The normal points from the mesh towards the body.
-fn mesh_overlap(tris: &[[Vec3; 3]], body: &Body) -> Option<(Vec3, f32)> {
+fn mesh_overlap(mesh: &WorldMesh, body: &Body) -> Option<(Vec3, f32)> {
     let reach = match &body.col {
         Col::Sphere { r } => *r,
         Col::Box { half } => half.length(),
-        Col::Mesh { .. } | Col::Height { .. } => return None,
+        Col::Mesh(_) | Col::Height { .. } => return None,
     };
     let (lo, hi) = (body.pos - Vec3::splat(reach), body.pos + Vec3::splat(reach));
+    if mesh.lo.cmpgt(hi).any() || mesh.hi.cmplt(lo).any() {
+        return None;
+    }
     let inv = body.rot.inverse();
     let mut best: Option<(Vec3, f32)> = None;
-    for t in tris {
+    for t in &mesh.tris {
         let (tmin, tmax) = (t[0].min(t[1]).min(t[2]), t[0].max(t[1]).max(t[2]));
         if tmin.cmpgt(hi).any() || tmax.cmplt(lo).any() {
             continue;
@@ -250,7 +287,7 @@ fn mesh_overlap(tris: &[[Vec3; 3]], body: &Body) -> Option<(Vec3, f32)> {
                 let local = t.map(|v| inv * (v - body.pos));
                 box_triangle(*half, &local).map(|(n, d)| (body.rot * n, d))
             }
-            Col::Mesh { .. } | Col::Height { .. } => None,
+            Col::Mesh(_) | Col::Height { .. } => None,
         };
         if let Some((n, d)) = hit {
             if best.map(|(_, bd)| d > bd).unwrap_or(true) {
@@ -376,7 +413,7 @@ fn support_point(b: &Body, normal: Vec3) -> Vec3 {
             }
             sum / n
         }
-        Col::Mesh { .. } | Col::Height { .. } => b.pos,
+        Col::Mesh(_) | Col::Height { .. } => b.pos,
     }
 }
 
@@ -388,7 +425,7 @@ fn inverse_inertia(b: &Body) -> Mat3 {
             let s = *half * 2.0;
             Vec3::new(s.y * s.y + s.z * s.z, s.x * s.x + s.z * s.z, s.x * s.x + s.y * s.y) / 12.0
         }
-        Col::Mesh { .. } | Col::Height { .. } => Vec3::ONE,
+        Col::Mesh(_) | Col::Height { .. } => Vec3::ONE,
     };
     let r = Mat3::from_quat(b.rot);
     r * Mat3::from_diagonal(Vec3::ONE / local.max(Vec3::splat(1e-5))) * r.transpose()
@@ -457,8 +494,6 @@ fn sphere_box(sp: Vec3, r: f32, bx: &Body, half: Vec3) -> Option<(Vec3, f32)> {
     }
 }
 
-/// The first solid collider a ray meets: (entity, distance, surface normal).
-/// Triggers and the `ignore` entity are skipped; so is a box the ray starts inside.
 /// A solid, unmoving collider in world space (what navigation is baked from).
 pub enum StaticShape {
     Box { center: Vec3, rot: Quat, half: Vec3 },
@@ -476,7 +511,7 @@ pub fn static_shapes(scene: &Scene) -> Vec<(u64, StaticShape)> {
             let shape = match b.col {
                 Col::Box { half } => StaticShape::Box { center: b.pos, rot: b.rot, half },
                 Col::Sphere { r } => StaticShape::Sphere { center: b.pos, r },
-                Col::Mesh { tris } => StaticShape::Tris(tris),
+                Col::Mesh(mesh) => StaticShape::Tris(mesh.tris.clone()),
                 Col::Height { field, world, inv } => StaticShape::Height { field, world, inv },
             };
             (b.id, shape)
@@ -484,6 +519,8 @@ pub fn static_shapes(scene: &Scene) -> Vec<(u64, StaticShape)> {
         .collect()
 }
 
+/// The first solid collider a ray meets: (entity, distance, surface normal).
+/// Triggers and the `ignore` entity are skipped; so is a box the ray starts inside.
 pub fn raycast(scene: &Scene, origin: Vec3, dir: Vec3, max: f32, ignore: Option<u64>) -> Option<(u64, f32, Vec3)> {
     RayWorld::new(scene).cast(origin, dir, max, ignore.as_slice())
 }
@@ -593,9 +630,25 @@ fn ray_body(b: &Body, origin: Vec3, d: Vec3, max: f32) -> Option<(f32, Vec3)> {
                 (t0, b.rot * n)
             })
         }
-        Col::Mesh { tris } => {
+        Col::Mesh(mesh) => {
+            // the box around it first
+            let (a, c) = ((mesh.lo - origin) / d, (mesh.hi - origin) / d);
+            let (mut t0, mut t1) = (0.0f32, max);
+            for i in 0..3 {
+                if d[i] == 0.0 {
+                    if origin[i] < mesh.lo[i] || origin[i] > mesh.hi[i] {
+                        return None;
+                    }
+                    continue;
+                }
+                t0 = t0.max(a[i].min(c[i]));
+                t1 = t1.min(a[i].max(c[i]));
+            }
+            if t0 > t1 + 1e-3 {
+                return None;
+            }
             let mut nearest: Option<(f32, Vec3)> = None;
-            for t in tris {
+            for t in &mesh.tris {
                 let (e1, e2) = (t[1] - t[0], t[2] - t[0]);
                 let p = d.cross(e2);
                 let det = e1.dot(p);
@@ -642,90 +695,25 @@ impl RayWorld {
 
     /// Like `raycast`, ignoring several entities.
     pub fn cast(&self, origin: Vec3, dir: Vec3, max: f32, ignore: &[u64]) -> Option<(u64, f32, Vec3)> {
-    let d = dir.normalize_or_zero();
-    if d == Vec3::ZERO {
-        return None;
-    }
-    let mut best: Option<(u64, f32, Vec3)> = None;
-    for b in &self.bodies {
-        if b.trigger || ignore.contains(&b.id) {
-            continue;
+        let d = dir.normalize_or_zero();
+        if d == Vec3::ZERO {
+            return None;
         }
-        let hit = match &b.col {
-            Col::Sphere { r } => {
-                let oc = origin - b.pos;
-                let half_b = oc.dot(d);
-                let disc = half_b * half_b - (oc.length_squared() - r * r);
-                let t = -half_b - disc.max(0.0).sqrt();
-                (disc >= 0.0 && t >= 0.0).then(|| (t, (origin + d * t - b.pos).normalize_or(Vec3::Y)))
+        let mut best: Option<(u64, f32, Vec3)> = None;
+        for b in &self.bodies {
+            if b.trigger || ignore.contains(&b.id) {
+                continue;
             }
-            Col::Box { half } => {
-                let inv = b.rot.inverse();
-                let (o, dl) = (inv * (origin - b.pos), inv * d);
-                let (mut t0, mut t1, mut axis) = (f32::NEG_INFINITY, f32::INFINITY, 0);
-                let mut miss = false;
-                for i in 0..3 {
-                    if dl[i].abs() < 1e-7 {
-                        miss |= o[i].abs() > half[i];
-                        continue;
-                    }
-                    let (a, c) = ((-half[i] - o[i]) / dl[i], (half[i] - o[i]) / dl[i]);
-                    let (near, far) = (a.min(c), a.max(c));
-                    if near > t0 {
-                        t0 = near;
-                        axis = i;
-                    }
-                    t1 = t1.min(far);
+            if let Some((t, n)) = ray_body(b, origin, d, max) {
+                if t <= max && best.map(|h| t < h.1).unwrap_or(true) {
+                    best = Some((b.id, t, n));
                 }
-                (!miss && t0 <= t1 && t0 >= 0.0).then(|| {
-                    let mut n = Vec3::ZERO;
-                    n[axis] = -sign(dl[axis]);
-                    (t0, b.rot * n)
-                })
-            }
-            Col::Mesh { tris } => {
-                let mut nearest: Option<(f32, Vec3)> = None;
-                for t in tris {
-                    // Moller-Trumbore
-                    let (e1, e2) = (t[1] - t[0], t[2] - t[0]);
-                    let p = d.cross(e2);
-                    let det = e1.dot(p);
-                    if det.abs() < 1e-8 {
-                        continue;
-                    }
-                    let s = origin - t[0];
-                    let u = s.dot(p) / det;
-                    let q = s.cross(e1);
-                    let v = d.dot(q) / det;
-                    let dist = e2.dot(q) / det;
-                    if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && dist >= 0.0 && nearest.map(|n| dist < n.0).unwrap_or(true) {
-                        let n = e1.cross(e2).normalize_or(Vec3::Y);
-                        nearest = Some((dist, if n.dot(d) > 0.0 { -n } else { n }));
-                    }
-                }
-                nearest
-            }
-            Col::Height { field, inv, .. } => {
-                let (o, dl) = (inv.transform_point3(origin), inv.transform_vector3(d));
-                let len = dl.length().max(1e-9);
-                field.raycast(o, dl / len, max * len).map(|t| {
-                    let p = o + dl / len * t;
-                    let n = (Mat3::from_mat4(*inv).transpose() * field.normal(p.x, p.z)).normalize_or(Vec3::Y);
-                    (t / len, n)
-                })
-            }
-        };
-        if let Some((t, n)) = hit {
-            if t <= max && best.map(|h| t < h.1).unwrap_or(true) {
-                best = Some((b.id, t, n));
             }
         }
-    }
-    best
+        best
     }
 }
 
-/// Advances the simulation and returns the contacts found.
 /// One touch between two entities. `normal` points from `b` towards `a`.
 #[derive(Clone, Copy, Debug)]
 pub struct Contact {
@@ -734,6 +722,7 @@ pub struct Contact {
     pub normal: Vec3,
 }
 
+/// Advances the simulation and returns the contacts found.
 pub fn step(scene: &mut Scene, dt: f32) -> Vec<Contact> {
     let mut contacts: Vec<Contact> = vec![];
     let dt = dt.min(1.0 / 20.0);
@@ -809,7 +798,7 @@ pub fn step(scene: &mut Scene, dt: f32) -> Vec<Contact> {
             .map(|b| match &b.col {
                 Col::Box { half } => half.length(),
                 Col::Sphere { r } => *r,
-                Col::Mesh { .. } | Col::Height { .. } => f32::INFINITY,
+                Col::Mesh(_) | Col::Height { .. } => f32::INFINITY,
             })
             .collect();
         let mut bounded: Vec<(f32, f32, usize)> = Vec::with_capacity(bodies.len());
@@ -1101,6 +1090,27 @@ mod tests {
         assert_eq!(id, ground);
         assert!((10.0 - t - 1.0).abs() < 0.05, "{t}");
         assert!(n.x < -0.3 && n.y > 0.8, "faces back down the slope: {n:?}");
+    }
+
+    #[test]
+    fn a_model_that_moves_or_changes_takes_its_collider_along() {
+        let floor = |y: f32| std::sync::Arc::new(vec![[Vec3::new(-1.0, y, -1.0), Vec3::new(-1.0, y, 1.0), Vec3::new(1.0, y, 0.0)]]);
+        let mut s = Scene::empty();
+        let id = s.add_empty("Level");
+        let mut p = Physics::new(BodyKind::Static, ColliderShape::Mesh);
+        p.mesh = Some(floor(0.0));
+        s.get_mut(id).unwrap().physics = Some(p);
+        let down = |s: &Scene, x: f32| raycast(s, Vec3::new(x, 5.0, 0.0), Vec3::NEG_Y, 100.0, None).map(|h| h.1);
+        assert_eq!(down(&s, 0.0), Some(5.0));
+        assert_eq!(down(&s, 9.0), None);
+        s.get_mut(id).unwrap().position = Vec3::new(9.0, 1.0, 0.0);
+        assert_eq!(down(&s, 9.0), Some(4.0));
+        assert_eq!(down(&s, 0.0), None);
+        s.get_mut(id).unwrap().physics.as_mut().unwrap().mesh = Some(floor(2.0));
+        assert_eq!(down(&s, 9.0), Some(2.0));
+        // from inside its box, and along a flat one
+        assert!(raycast(&s, Vec3::new(8.9, 3.0, 0.0), Vec3::NEG_Y, 1.0, None).is_some());
+        assert!(raycast(&s, Vec3::new(0.0, 3.5, 0.0), Vec3::new(9.0, -0.5, 0.0), 100.0, None).is_some());
     }
 
     #[test]

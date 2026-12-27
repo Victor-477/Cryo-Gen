@@ -117,6 +117,8 @@ script Trooper {
         ammo = magazine
         reserve = max(reserve, 90)
         reloading = 0
+        gun.rotation = gun_tilt      // (killed while reloading: the rifle was tilted)
+        hands.animate("Idle", 1, true)
         dead = false
         safe = 2.5
         global.hero_alive = true

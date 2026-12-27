@@ -452,9 +452,22 @@ fn side_panel(ui: &mut egui::Ui, a: &mut Animator, g: &mut GraphUi, clips: &[Str
         });
     });
     let mut remove = None;
+    let mut rename = None;
+    let names: Vec<String> = a.params.iter().map(|p| p.name.clone()).collect();
     for (i, p) in a.params.iter_mut().enumerate() {
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut p.name).desired_width(90.0));
+            // the new name counts when it is finished: conditions and mixes follow it
+            let id = ui.id().with(("param_name", i));
+            let mut typed = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| p.name.clone());
+            let r = ui.add(egui::TextEdit::singleline(&mut typed).desired_width(90.0));
+            if r.has_focus() {
+                ui.data_mut(|d| d.insert_temp(id, typed));
+            } else if ui.data_mut(|d| d.remove_temp::<String>(id)).is_some() {
+                let typed = typed.trim().to_string();
+                if !typed.is_empty() && !names.contains(&typed) {
+                    rename = Some((i, typed));
+                }
+            }
             ui.label(RichText::new(param_kind_name(p.kind)).weak().small());
             match p.kind {
                 ParamKind::Float => {
@@ -474,6 +487,9 @@ fn side_panel(ui: &mut egui::Ui, a: &mut Animator, g: &mut GraphUi, clips: &[Str
                 remove = Some(i);
             }
         });
+    }
+    if let Some((i, name)) = rename {
+        a.rename_param(i, &name);
     }
     if let Some(i) = remove {
         a.params.remove(i);

@@ -432,7 +432,7 @@ impl Instance {
                     _ => e,
                 })?
             };
-            check_type(f.ty, &v, f.line, &format!("field `{}`", f.name))?;
+            check_type(f.ty, &v, f.line, || format!("field `{}`", f.name))?;
             inst.fields.insert(f.name.clone(), v);
         }
         Ok(inst)
@@ -454,7 +454,7 @@ impl Instance {
         let Some(f) = self.script.fields.iter().find(|f| f.name == name) else {
             return Ok(()); // old prop that no longer exists in the script
         };
-        check_type(f.ty, &value, f.line, &format!("field `{}`", f.name))?;
+        check_type(f.ty, &value, f.line, || format!("field `{}`", f.name))?;
         self.fields.insert(name.to_string(), value);
         Ok(())
     }
@@ -547,11 +547,11 @@ pub fn default_props(script: &Rc<Script>) -> Vec<(String, Option<Type>, Value)> 
     out
 }
 
-fn check_type(ty: Option<Type>, v: &Value, line: usize, what: &str) -> Result<(), CryoError> {
+fn check_type(ty: Option<Type>, v: &Value, line: usize, what: impl Fn() -> String) -> Result<(), CryoError> {
     match ty {
         Some(t) if !v.matches(t) => Err(CryoError::new(
             line,
-            format!("{what} expects `{}`, but got `{}`", t.name(), v.type_name()),
+            format!("{} expects `{}`, but got `{}`", what(), t.name(), v.type_name()),
         )),
         _ => Ok(()),
     }
@@ -569,6 +569,25 @@ struct Local {
     value: Value,
     mutable: bool,
     ty: Option<Type>,
+}
+
+/// The variables of a block. There are few of them: going through a list beats a hash table.
+#[derive(Default)]
+struct Scope(Vec<(String, Local)>);
+
+impl Scope {
+    fn get(&self, name: &str) -> Option<&Local> {
+        self.0.iter().find(|(n, _)| n == name).map(|(_, l)| l)
+    }
+    fn get_mut(&mut self, name: &str) -> Option<&mut Local> {
+        self.0.iter_mut().find(|(n, _)| n == name).map(|(_, l)| l)
+    }
+    fn insert(&mut self, name: String, local: Local) {
+        match self.get_mut(&name) {
+            Some(l) => *l = local,
+            None => self.0.push((name, local)),
+        }
+    }
 }
 
 /// About where the stack is now.
@@ -597,7 +616,7 @@ const GOTO: usize = usize::MAX;
 struct Exec<'a> {
     inst: &'a mut Instance,
     host: &'a mut dyn Host,
-    scopes: Vec<HashMap<String, Local>>,
+    scopes: Vec<Scope>,
     budget: u64,
     depth: usize,
     /// Names of the functions being run (for the debugger).
@@ -613,7 +632,7 @@ impl<'a> Exec<'a> {
         Exec {
             inst,
             host,
-            scopes: vec![HashMap::new()],
+            scopes: vec![Scope::default()],
             budget: BUDGET,
             depth: 0,
             stack: vec![],
@@ -636,13 +655,13 @@ impl<'a> Exec<'a> {
         if self.depth >= MAX_DEPTH {
             return Err(CryoError::new(line, "recursion too deep"));
         }
-        let mut scope = HashMap::new();
+        let mut scope = Scope::default();
         // (an event may name more than the engine sends: `nil`, whatever their type)
         for p in f.params.iter().skip(args.len()) {
             scope.insert(p.name.clone(), Local { value: Value::Nil, mutable: false, ty: None });
         }
         for (p, a) in f.params.iter().zip(args) {
-            check_type(p.ty, a, line, &format!("parameter `{}` of `{}`", p.name, f.name))?;
+            check_type(p.ty, a, line, || format!("parameter `{}` of `{}`", p.name, f.name))?;
             scope.insert(p.name.clone(), Local { value: a.clone(), mutable: false, ty: p.ty });
         }
         let saved = std::mem::replace(&mut self.scopes, vec![scope]);
@@ -667,13 +686,13 @@ impl<'a> Exec<'a> {
             Flow::Goto => Err(CryoError::new(GOTO, "goto")),
             Flow::Return(v) => {
                 if f.ret.is_some() {
-                    check_type(f.ret, &v, f.line, &format!("return value of `{}`", f.name))?;
+                    check_type(f.ret, &v, f.line, || format!("return value of `{}`", f.name))?;
                 }
                 Ok(v)
             }
             _ => {
                 if f.ret.is_some() {
-                    check_type(f.ret, &Value::Nil, f.line, &format!("return value of `{}`", f.name))?;
+                    check_type(f.ret, &Value::Nil, f.line, || format!("return value of `{}`", f.name))?;
                 }
                 Ok(Value::Nil)
             }
@@ -681,7 +700,7 @@ impl<'a> Exec<'a> {
     }
 
     fn block(&mut self, stmts: &[Stmt]) -> R<Flow> {
-        self.scopes.push(HashMap::new());
+        self.scopes.push(Scope::default());
         let r = self.deeper(stmts.first().map(|s| s.line).unwrap_or(0), |ex| ex.block_inner(stmts));
         self.scopes.pop();
         r
@@ -737,11 +756,9 @@ impl<'a> Exec<'a> {
         }
         let mut locals = vec![];
         for scope in &self.scopes {
-            let mut names: Vec<&String> = scope.keys().collect();
+            let mut names: Vec<(String, String)> = scope.0.iter().map(|(n, l)| (n.clone(), describe(&l.value))).collect();
             names.sort();
-            for n in names {
-                locals.push((n.clone(), describe(&scope[n].value)));
-            }
+            locals.append(&mut names);
         }
         let mut fields: Vec<(String, String)> = self.inst.fields.iter().map(|(k, v)| (k.clone(), describe(v))).collect();
         fields.sort();
@@ -763,7 +780,7 @@ impl<'a> Exec<'a> {
         match &s.kind {
             StmtKind::Decl { name, ty, value, mutable } => {
                 let v = self.eval(value)?;
-                check_type(*ty, &v, s.line, &format!("variable `{name}`"))?;
+                check_type(*ty, &v, s.line, || format!("variable `{name}`"))?;
                 self.scopes
                     .last_mut()
                     .unwrap()
@@ -804,7 +821,7 @@ impl<'a> Exec<'a> {
                 let a = self.num(from)?.round() as i64;
                 let b = self.num(to)?.round() as i64;
                 if a < b {
-                    let mut scope = HashMap::with_capacity(4);
+                    let mut scope = Scope::default();
                     scope.insert(var.clone(), Local { value: Value::Num(0.0), mutable: false, ty: None });
                     self.scopes.push(scope);
                     let mut out = Flow::Next;
@@ -815,7 +832,7 @@ impl<'a> Exec<'a> {
                         }
                         {
                             let s_map = self.scopes.last_mut().unwrap();
-                            s_map.clear();
+                            s_map.0.clear();
                             s_map.insert(var.clone(), Local { value: Value::Num(i as f64), mutable: false, ty: None });
                         }
                         match self.block_inner(body) {
@@ -853,7 +870,7 @@ impl<'a> Exec<'a> {
                     }
                 };
                 if !items.is_empty() {
-                    self.scopes.push(HashMap::with_capacity(4));
+                    self.scopes.push(Scope::default());
                     let mut out = Flow::Next;
                     for item in items {
                         if let Err(e) = self.tick(s.line) {
@@ -862,7 +879,7 @@ impl<'a> Exec<'a> {
                         }
                         {
                             let s_map = self.scopes.last_mut().unwrap();
-                            s_map.clear();
+                            s_map.0.clear();
                             s_map.insert(var.clone(), Local { value: item, mutable: false, ty: None });
                         }
                         match self.block_inner(body) {
@@ -1026,13 +1043,13 @@ impl<'a> Exec<'a> {
                                 format!("`{name}` is immutable (`let`); declare it with `var` to change it"),
                             ));
                         }
-                        check_type(l.ty, &v, line, &format!("variable `{name}`"))?;
+                        check_type(l.ty, &v, line, || format!("variable `{name}`"))?;
                         l.value = v;
                         return Ok(());
                     }
                 }
                 if let Some(f) = self.inst.script.fields.iter().find(|f| f.name == name) {
-                    check_type(f.ty, &v, line, &format!("field `{name}`"))?;
+                    check_type(f.ty, &v, line, || format!("field `{name}`"))?;
                     self.inst.fields.insert(name, v);
                     return Ok(());
                 }

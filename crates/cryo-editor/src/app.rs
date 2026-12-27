@@ -3672,6 +3672,9 @@ impl App {
             let mut style = Style::from_egui(ui.style());
             style.tab_bar.bg_fill = Color32::from_rgb(21, 21, 23);
             style.separator.width = 3.0;
+            // egui_dock gives the scroll bars of two windows of tabs the same id, so that dragging one
+            // would move both (the mouse wheel over the tabs scrolls them all the same)
+            style.tab_bar.show_scroll_bar_on_overflow = self.dock.iter_surfaces().count() < 2;
             DockArea::new(&mut self.dock)
                 .style(style)
                 .show_close_buttons(false)

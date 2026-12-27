@@ -36,10 +36,23 @@ impl Lang {
     }
 }
 
+#[cfg(not(test))]
 static LANG: AtomicU8 = AtomicU8::new(0);
 
+#[cfg(not(test))]
+fn with<R>(f: impl FnOnce(&AtomicU8) -> R) -> R {
+    f(&LANG)
+}
+
+// tests run side by side, each with its language
+#[cfg(test)]
+fn with<R>(f: impl FnOnce(&AtomicU8) -> R) -> R {
+    thread_local!(static LANG: AtomicU8 = const { AtomicU8::new(0) });
+    LANG.with(f)
+}
+
 pub fn lang() -> Lang {
-    if LANG.load(Ordering::Relaxed) == 1 {
+    if with(|l| l.load(Ordering::Relaxed)) == 1 {
         Lang::Pt
     } else {
         Lang::En
@@ -47,7 +60,7 @@ pub fn lang() -> Lang {
 }
 
 pub fn set_lang(lang: Lang) {
-    LANG.store(matches!(lang, Lang::Pt) as u8, Ordering::Relaxed);
+    with(|l| l.store(matches!(lang, Lang::Pt) as u8, Ordering::Relaxed));
 }
 
 /// The English or the Portuguese of a plain text.

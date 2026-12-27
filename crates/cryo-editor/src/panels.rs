@@ -71,8 +71,11 @@ fn color_edit(ui: &mut egui::Ui, color: &mut [f32; 3]) -> egui::Response {
 }
 
 fn row<R>(ui: &mut egui::Ui, label: impl AsRef<str>, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    ui.horizontal(|ui| {
-        ui.add_sized([110.0, 18.0], egui::Label::new(label.as_ref()).truncate());
+    // in a narrow panel the name and the slider give way, and buttons go on in the next line
+    let name = (ui.available_width() * 0.36).clamp(60.0, 110.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.add_sized([name, 18.0], egui::Label::new(label.as_ref()).truncate());
+        ui.spacing_mut().slider_width = (ui.available_width() - 72.0).clamp(40.0, 100.0);
         add(ui)
     })
     .inner
@@ -440,7 +443,7 @@ impl State {
                         match &model_info {
                             Some(info) => {
                                 let d = info.half * 2.0;
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     ui.label(
                                         RichText::new(tr!("{} triangles · {:.2} × {:.2} × {:.2}", "{} triângulos · {:.2} × {:.2} × {:.2}",
                                             info.triangles, d.x, d.y, d.z
@@ -564,7 +567,7 @@ impl State {
             if let Some(em) = &mut e.emitter {
                 let mut save_as = false;
                 let remove = component(ui, "particles", tr!("✨ Particles", "✨ Partículas"), |ui| {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.checkbox(&mut em.playing, tr!("Emitting", "Emitindo")).on_hover_text(tr!("Scripts: self.emitting = false", "Scripts: self.emitting = false"));
                         egui::ComboBox::from_id_salt("fx_preset").selected_text(tr!("Start from…", "Começar de…")).show_ui(ui, |ui| {
                             for name in crate::fx::EFFECTS {
@@ -995,7 +998,8 @@ impl State {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
                 for entry in &entries {
-                    let ext = entry.name.rsplit('.').next().unwrap_or("");
+                    let ext = crate::assets::ext_of(&entry.name);
+                    let ext = ext.as_str();
                     let (icon, color) = if entry.is_dir {
                         ("📁", Color32::from_rgb(230, 190, 90))
                     } else if ext == SCRIPT_EXT {
@@ -1324,7 +1328,7 @@ fn physics_extras(ui: &mut egui::Ui, p: &mut crate::scene::Physics, rapier: bool
     ui.add_enabled_ui(rapier, |ui| {
         match &mut p.joint {
             None => {
-                ui.menu_button(tr!("+ Joint{}", "+ Junta{}", note), |ui| {
+                let button = ui.menu_button(tr!("+ Joint", "+ Junta"), |ui| {
                     for k in JointKind::ALL {
                         if ui.button(joint_name(k)).clicked() {
                             p.joint = Some(Joint::new(k));
@@ -1332,6 +1336,7 @@ fn physics_extras(ui: &mut egui::Ui, p: &mut crate::scene::Physics, rapier: bool
                         }
                     }
                 });
+                button.response.on_disabled_hover_text(note.trim());
             }
             Some(j) => {
                 let mut remove = false;

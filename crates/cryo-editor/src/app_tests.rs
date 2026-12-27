@@ -48,6 +48,9 @@ struct Bot {
     mods: Modifiers,
     /// Every text on screen in the last frame, with where it is.
     texts: Vec<(String, Rect)>,
+    /// Texts that go past the right side of the panel they are in.
+    cut: Vec<(String, Rect)>,
+    size: egui::Vec2,
     commands: Vec<egui::ViewportCommand>,
     dir: PathBuf,
 }
@@ -71,6 +74,19 @@ fn collect(shape: &egui::Shape, clip: Rect, out: &mut Vec<(String, Rect)>) {
     }
 }
 
+fn collect_cut(shape: &egui::Shape, clip: Rect, out: &mut Vec<(String, Rect)>) {
+    match shape {
+        egui::Shape::Vec(v) => v.iter().for_each(|s| collect_cut(s, clip, out)),
+        egui::Shape::Text(t) => {
+            let r = t.galley.rect.translate(t.pos.to_vec2());
+            if r.right() > clip.right() + 1.0 && r.top() < clip.bottom() && r.bottom() > clip.top() {
+                out.push((t.galley.text().to_string(), r));
+            }
+        }
+        _ => {}
+    }
+}
+
 fn folder(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("cryo_ui_{name}_{}", std::process::id()));
     std::fs::remove_dir_all(&dir).ok();
@@ -88,7 +104,7 @@ impl Bot {
         let ctx = egui::Context::default();
         let settings = Settings { tour_seen: true, ..Default::default() };
         let app = App::with_context(&ctx, None, dir.clone(), false, game, settings);
-        let mut b = Bot { ctx, app, time: 0.0, mods: Modifiers::NONE, texts: vec![], commands: vec![], dir };
+        let mut b = Bot { ctx, app, time: 0.0, mods: Modifiers::NONE, texts: vec![], cut: vec![], size: egui::vec2(1500.0, 950.0), commands: vec![], dir };
         b.frames(3);
         b
     }
@@ -100,7 +116,7 @@ impl Bot {
     fn frame_with(&mut self, events: Vec<Event>, change: impl Fn(&mut egui::RawInput)) {
         self.time += 1.0 / 60.0;
         let mut input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1500.0, 950.0))),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
             time: Some(self.time),
             events: std::iter::once(Event::ModifiersChanged(self.mods)).chain(events).collect(),
             ..Default::default()
@@ -112,7 +128,9 @@ impl Bot {
         let mut out = self.ctx.run_ui(input, |ui| app.run_frame(ui));
         out.textures_delta.clear();
         self.texts.clear();
+        self.cut.clear();
         for s in &out.shapes {
+            collect_cut(&s.shape, s.clip_rect, &mut self.cut);
             collect(&s.shape, s.clip_rect, &mut self.texts);
         }
         self.commands = out.viewport_output.into_values().flat_map(|v| v.commands).collect();
@@ -601,4 +619,35 @@ fn random_clicks_and_keys_never_crash_the_rpg_example() {
     let dir = folder("monkey_ashen");
     crate::ashen::create(&dir).unwrap();
     monkey(Bot::on(dir, None), 11);
+}
+
+/// On the size of a small laptop nothing in the Inspector is out of reach at the side.
+#[test]
+fn the_inspector_fits_a_small_window() {
+    let dir = folder("narrow");
+    crate::outpost::create(&dir).unwrap();
+    let mut b = Bot::on(dir, None);
+    b.size = egui::vec2(1280.0, 800.0);
+    b.frames(2);
+    let mut wrong = std::collections::BTreeSet::new();
+    for lang in crate::i18n::Lang::ALL {
+        crate::i18n::set_lang(lang);
+        // one object of each kind of parts is enough
+        let mut seen = std::collections::HashSet::new();
+        let mut ids: Vec<u64> = vec![];
+        for e in &b.st().scene.entities {
+            let kind = (e.mesh.is_some(), e.light.is_some(), e.physics.as_ref().map(|p| p.kind == crate::scene::BodyKind::Dynamic), e.script.as_ref().map(|s| s.path.clone()), e.camera.is_some());
+            if seen.insert(format!("{kind:?}")) {
+                ids.push(e.id);
+            }
+        }
+        for id in ids {
+            b.st().selected = Some(id);
+            b.frames(2);
+            wrong.extend(b.cut.iter().filter(|(t, _)| t != "☀") // (the sun in the Scene view)
+                .filter(|(_, r)| r.left() > 1000.0).map(|(t, r)| format!("{t:?} {id} {:.0}..{:.0} y {:.0}", r.left(), r.right(), r.top())));
+        }
+    }
+    crate::i18n::set_lang(crate::i18n::Lang::En);
+    assert!(wrong.is_empty(), "{}", wrong.into_iter().collect::<Vec<_>>().join("\n"));
 }

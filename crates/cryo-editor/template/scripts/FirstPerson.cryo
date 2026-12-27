@@ -38,7 +38,8 @@ script FirstPerson {
         }
 
         // walk where the camera looks, but never up or down
-        let a = rad(yaw)
+        // (the head turns on top of the body, which may have been turned in the editor)
+        let a = rad(yaw + self.rotation.y)
         let forward = vec3(-sin(a), 0, -cos(a))
         let right = vec3(cos(a), 0, -sin(a))
         var move = forward * input.axis("vertical") + right * input.axis("horizontal")

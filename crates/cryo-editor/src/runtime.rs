@@ -2234,6 +2234,10 @@ impl Runtime {
         };
         self.prof.cur.physics += t.elapsed().as_secs_f32() * 1000.0;
         for c in contacts {
+            // something destroyed by the touch before (a coin picked up) is not touched again
+            if self.queues.destroy.contains(&c.a) || self.queues.destroy.contains(&c.b) {
+                continue;
+            }
             let n = c.normal;
             let pair = (c.a.min(c.b), c.a.max(c.b));
             if touching.insert(pair) && !self.contacts.contains(&pair) {
@@ -3134,6 +3138,16 @@ mod tests {
         let p = scene.get(body).unwrap().position;
         assert!(p.x - start.x > 4.0 && (p.z - start.z).abs() < 0.05, "walked {:?}", p - start);
 
+        // the same with a body turned in the editor: W goes where the camera looks
+        scene.get_mut(body).unwrap().rotation = Vec3::new(0.0, 90.0, 0.0);
+        let from = scene.get(body).unwrap().position;
+        for _ in 0..30 {
+            rt.update(&mut scene, &keys(&[], &["w"]), step, &mut logs);
+        }
+        let (walked, look) = (scene.get(body).unwrap().position - from, scene.world_matrix(head).transform_vector3(Vec3::NEG_Z));
+        let flat = |v: Vec3| Vec3::new(v.x, 0.0, v.z).normalize();
+        assert!(flat(walked).dot(flat(look)) > 0.99, "walked {walked:?}, looking at {look:?}");
+
         // Space jumps
         rt.update(&mut scene, &keys(&["space"], &[]), step, &mut logs);
         let mut top: f32 = 0.0;
@@ -3149,6 +3163,37 @@ mod tests {
         rt.update(&mut scene, &InputState::default(), step, &mut logs);
         assert!(!rt.mouse_locked());
         no_errors(&logs);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn what_is_picked_up_is_picked_up_once() {
+        let dir = std::env::temp_dir().join(format!("cryo_once_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("scripts")).unwrap();
+        std::fs::write(dir.join("scripts/Coin.cryo"), "script Coin { on collide(other, normal) { log(\"coin\") self.destroy() } }").unwrap();
+        std::fs::write(dir.join("scripts/Hand.cryo"), "script Hand { on collide(other, normal) { log(\"hand\") } }").unwrap();
+        for engine in [crate::scene::PhysicsEngine::Classic, crate::scene::PhysicsEngine::Rapier] {
+            let mut scene = Scene::empty();
+            scene.physics_engine = engine;
+            let coin = scene.add_mesh(Shape::Sphere);
+            let mut p = Physics::new(BodyKind::Static, ColliderShape::Sphere);
+            p.is_trigger = true;
+            let e = scene.get_mut(coin).unwrap();
+            e.physics = Some(p);
+            e.script = Some(ScriptRef { path: "scripts/Coin.cryo".into(), ..Default::default() });
+            for x in [-0.6, 0.6] {
+                let id = scene.add_mesh(Shape::Sphere);
+                let e = scene.get_mut(id).unwrap();
+                e.position.x = x;
+                e.physics = Some(Physics::new(BodyKind::Dynamic, ColliderShape::Sphere));
+                e.script = Some(ScriptRef { path: "scripts/Hand.cryo".into(), ..Default::default() });
+            }
+            let mut logs = vec![];
+            let mut rt = Runtime::start(&mut scene, &dir, &mut logs);
+            rt.update(&mut scene, &InputState::default(), 1.0 / 60.0, &mut logs);
+            let said = |t: &str| logs.iter().filter(|l| l.text.contains(t)).count();
+            assert_eq!((said("coin"), said("hand")), (1, 1), "{engine:?}: {logs:?}");
+        }
         std::fs::remove_dir_all(dir).ok();
     }
 
