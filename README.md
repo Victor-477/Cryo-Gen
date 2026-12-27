@@ -180,6 +180,8 @@ The example games ship free fonts (Cinzel Decorative, Alegreya Sans, Orbitron, R
 
 ## Known limits (0.25.0-beta)
 
+What comes next is in the [development plan](docs/plano.md) (in Portuguese).
+
 - Skeletal animation: up to 64 joints on the graphics card (more fall back to the CPU); no morph targets. IK is two-bone (legs and arms) plus the head; no full-body solver, and bones are found by name unless chosen in the Inspector.
 - Modelling: `.obj` models. Booleans work on closed solids and may leave thin slivers on faces that touch exactly; UVs are projections (no seam unwrapping or UV editor yet).
 - Bounced light is screen-space: light from things outside the view, or hidden behind others, does not bounce.
