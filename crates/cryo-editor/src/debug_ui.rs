@@ -32,6 +32,10 @@ impl State {
                 self.debug_step = 0;
                 self.debug_scrolled = None;
                 if self.editor.path.as_deref() != Some(script.as_str()) {
+                    // as when the game starts, a script being edited is saved, never dropped
+                    if self.editor.dirty() {
+                        self.save_script();
+                    }
                     self.open_script(&script);
                 }
                 self.focus_tab = Some(crate::app::Tab::Script);

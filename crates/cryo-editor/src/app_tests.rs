@@ -1,0 +1,538 @@
+//! The whole editor driven without a window: frames run on a plain egui context, clicks go to
+//! the widgets by the text they show. (Only the 3D picture needs a graphics card.)
+
+use super::*;
+use egui::{Event, Modifiers, PointerButton, Pos2, Rect};
+use std::cell::RefCell;
+
+// the real dialogs are not used here
+use rfd as _;
+
+thread_local! {
+    /// What the system's file dialogs answer, in order (nothing: cancelled).
+    static PICKS: RefCell<Vec<PathBuf>> = const { RefCell::new(vec![]) };
+}
+
+/// Stands in for the system's file dialogs.
+pub struct FileDialog;
+
+impl FileDialog {
+    pub fn new() -> Self {
+        FileDialog
+    }
+    pub fn set_title(self, _: impl Into<String>) -> Self {
+        self
+    }
+    pub fn add_filter(self, _: impl Into<String>, _: &[impl ToString]) -> Self {
+        self
+    }
+    fn next() -> Option<PathBuf> {
+        PICKS.with(|p| (!p.borrow().is_empty()).then(|| p.borrow_mut().remove(0)))
+    }
+    pub fn pick_file(self) -> Option<PathBuf> {
+        Self::next()
+    }
+    pub fn pick_files(self) -> Option<Vec<PathBuf>> {
+        Self::next().map(|p| vec![p])
+    }
+    pub fn pick_folder(self) -> Option<PathBuf> {
+        Self::next()
+    }
+}
+
+struct Bot {
+    ctx: egui::Context,
+    app: App,
+    time: f64,
+    mods: Modifiers,
+    /// Every text on screen in the last frame, with where it is.
+    texts: Vec<(String, Rect)>,
+    commands: Vec<egui::ViewportCommand>,
+    dir: PathBuf,
+}
+
+impl Drop for Bot {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.dir).ok();
+    }
+}
+
+fn collect(shape: &egui::Shape, clip: Rect, out: &mut Vec<(String, Rect)>) {
+    match shape {
+        egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, clip, out)),
+        egui::Shape::Text(t) => {
+            let r = t.galley.rect.translate(t.pos.to_vec2());
+            if clip.intersects(r) {
+                out.push((t.galley.text().to_string(), r.intersect(clip)));
+            }
+        }
+        _ => {}
+    }
+}
+
+fn folder(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("cryo_ui_{name}_{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.canonicalize().unwrap()
+}
+
+impl Bot {
+    /// The editor on a new project with the example game.
+    fn new(name: &str) -> Bot {
+        Bot::on(folder(name), None)
+    }
+
+    fn on(dir: PathBuf, game: Option<project::GameConfig>) -> Bot {
+        let ctx = egui::Context::default();
+        let settings = Settings { tour_seen: true, ..Default::default() };
+        let app = App::with_context(&ctx, None, dir.clone(), false, game, settings);
+        let mut b = Bot { ctx, app, time: 0.0, mods: Modifiers::NONE, texts: vec![], commands: vec![], dir };
+        b.frames(3);
+        b
+    }
+
+    fn frame(&mut self, events: Vec<Event>) {
+        self.frame_with(events, |_| {});
+    }
+
+    fn frame_with(&mut self, events: Vec<Event>, change: impl Fn(&mut egui::RawInput)) {
+        self.time += 1.0 / 60.0;
+        let mut input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1500.0, 950.0))),
+            time: Some(self.time),
+            events: std::iter::once(Event::ModifiersChanged(self.mods)).chain(events).collect(),
+            ..Default::default()
+        };
+        change(&mut input);
+        // the frame-rate limit must not make the tests wait
+        self.app.last_frame = Instant::now() - std::time::Duration::from_secs(1);
+        let app = &mut self.app;
+        let mut out = self.ctx.run_ui(input, |ui| app.run_frame(ui));
+        out.textures_delta.clear();
+        self.texts.clear();
+        for s in &out.shapes {
+            collect(&s.shape, s.clip_rect, &mut self.texts);
+        }
+        self.commands = out.viewport_output.into_values().flat_map(|v| v.commands).collect();
+    }
+
+    fn frames(&mut self, n: usize) {
+        for _ in 0..n {
+            self.frame(vec![]);
+        }
+    }
+
+    fn click_at(&mut self, pos: Pos2) {
+        self.press_at(pos, PointerButton::Primary);
+    }
+
+    fn press_at(&mut self, pos: Pos2, button: PointerButton) {
+        let ev = |pressed| Event::PointerButton { pos, button, pressed, modifiers: self.mods };
+        let (down, up) = (ev(true), ev(false));
+        self.frame(vec![Event::PointerMoved(pos)]);
+        self.frame(vec![down]);
+        self.frame(vec![up]);
+        self.frames(2);
+    }
+
+    fn find(&self, text: &str) -> Option<Rect> {
+        self.texts.iter().rev().find(|(t, _)| t.trim() == text).map(|t| t.1)
+    }
+
+    fn sees(&self, part: &str) -> bool {
+        self.texts.iter().any(|(t, _)| t.contains(part))
+    }
+
+    fn click(&mut self, text: &str) {
+        let Some(r) = self.find(text) else {
+            let all: Vec<&str> = self.texts.iter().map(|t| t.0.as_str()).collect();
+            panic!("no `{text}` on screen: {all:?}");
+        };
+        self.click_at(r.center());
+    }
+
+    fn key(&mut self, key: Key) {
+        let ev = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: self.mods };
+        let (down, up) = (ev(true), ev(false));
+        self.frame(vec![down]);
+        self.frame(vec![up]);
+        self.frame(vec![]);
+    }
+
+    fn cmd(&mut self, key: Key) {
+        self.mods = Modifiers::COMMAND | Modifiers::CTRL;
+        self.key(key);
+        self.mods = Modifiers::NONE;
+        self.frame(vec![]);
+    }
+
+    fn st(&mut self) -> &mut State {
+        &mut self.app.st
+    }
+
+    /// egui writes a warning over widgets that share an id (a click on one could answer for another).
+    fn id_clashes(&self) -> Vec<&str> {
+        self.texts.iter().map(|t| t.0.as_str()).filter(|t| t.contains("use of widget ID") || t.contains("use of ID") || t.contains("Double use")).collect()
+    }
+
+    fn errors(&self) -> Vec<String> {
+        self.app.st.logs.iter().filter(|l| l.level == LogLevel::Error && !l.text.contains("OpenGL")).map(|l| l.text.clone()).collect()
+    }
+}
+
+/// Marks the scene as changed, as moving an object does.
+fn touch_scene(b: &mut Bot) {
+    b.st().scene.entities[0].position.x += 1.0;
+    b.frames(2);
+    assert!(b.st().scene_dirty());
+}
+
+#[test]
+fn unsaved_work_is_never_thrown_away_without_asking() {
+    let mut b = Bot::new("unsaved");
+    let first = b.st().scene_path.clone();
+    let file = b.dir.join(&first);
+    // nothing changed: a new scene opens at once
+    b.st().ask(Pending::NewScene);
+    assert_ne!(b.st().scene_path, first);
+    b.st().ask(Pending::Scene(first.clone()));
+    b.frames(2);
+    assert!(b.sees("Save the changes?"), "the new scene was never saved");
+    b.click("Don't save");
+    assert_eq!(b.st().scene_path, first);
+
+    // Cancel keeps everything as it was
+    touch_scene(&mut b);
+    let x = b.st().scene.entities[0].position.x;
+    b.st().ask(Pending::NewScene);
+    b.frames(2);
+    b.click("Cancel");
+    assert_eq!((b.st().scene_path.clone(), b.st().scene.entities[0].position.x), (first.clone(), x));
+    assert!(b.st().scene_dirty() && b.st().pending.is_none());
+
+    // closing the window waits for the answer
+    let id = egui::ViewportId::ROOT;
+    b.frame_with(vec![], |i| {
+        i.viewports.entry(id).or_default().events.push(egui::ViewportEvent::Close);
+    });
+    assert!(b.commands.iter().any(|c| *c == egui::ViewportCommand::CancelClose), "{:?}", b.commands);
+    b.frames(2);
+    b.click("Save");
+    assert!(b.st().quit_now && !b.st().scene_dirty());
+    let saved = Scene::from_json(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(saved.entities[0].position.x, x, "Save wrote the scene");
+}
+
+#[test]
+fn a_script_being_edited_survives_opening_another() {
+    let mut b = Bot::new("script");
+    b.st().open_script("scripts/Player.cryo");
+    b.st().editor.text.push_str("\n# mine");
+    b.st().ask(Pending::Script("scripts/Player.cryo".into()));
+    assert!(b.st().editor.text.ends_with("# mine"), "opening it again keeps the changes");
+    b.st().ask(Pending::Script("scripts/Coin.cryo".into()));
+    b.frames(2);
+    b.click("Save");
+    assert_eq!(b.st().editor.path.as_deref(), Some("scripts/Coin.cryo"));
+    assert!(std::fs::read_to_string(b.dir.join("scripts/Player.cryo")).unwrap().ends_with("# mine"));
+}
+
+#[test]
+fn a_broken_scene_is_reported_and_never_overwritten() {
+    let dir = folder("broken");
+    std::fs::create_dir_all(dir.join("scenes")).unwrap();
+    std::fs::write(dir.join("scenes/Level.cryoscene"), "{ half a sce").unwrap();
+    let mut b = Bot::on(dir.clone(), None);
+    assert!(b.errors().iter().any(|e| e.contains("Level.cryoscene")), "{:?}", b.errors());
+    b.cmd(Key::S);
+    assert_eq!(std::fs::read_to_string(dir.join("scenes/Level.cryoscene")).unwrap(), "{ half a sce");
+}
+
+#[test]
+fn lists_can_be_typed_with_their_separators() {
+    for (sep, typed, want) in [
+        (ListSep::Comma, "Easy, Very hard, Insane", vec!["Easy", "Very hard", "Insane"]),
+        (ListSep::Space, "1 2 q", vec!["1", "2", "q"]),
+        (ListSep::Line, "Mind the gap\nJump twice", vec!["Mind the gap", "Jump twice"]),
+    ] {
+        let ctx = egui::Context::default();
+        let mut items: Vec<String> = vec![];
+        let run = |events: Vec<Event>, items: &mut Vec<String>, focus: bool| {
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                let r = list_edit(ui, "list", items, sep, |t| t);
+                if focus {
+                    r.request_focus();
+                }
+            });
+            out.textures_delta.clear();
+        };
+        run(vec![], &mut items, true);
+        for c in typed.chars() {
+            let ev = if c == '\n' {
+                Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }
+            } else {
+                Event::Text(c.to_string())
+            };
+            run(vec![ev], &mut items, false);
+        }
+        assert_eq!(items, want);
+        // a change from outside shows up even while typing
+        items = vec!["other".into()];
+        run(vec![Event::Text("x".into())], &mut items, false);
+        assert!(items[0].contains("other"), "{items:?}");
+    }
+}
+
+#[test]
+fn shift_ctrl_and_alt_are_keys_and_losing_the_window_lets_go() {
+    let mut b = Bot::new("keys");
+    b.st().start_play();
+    b.frames(2);
+    b.mods = Modifiers::SHIFT;
+    b.frame(vec![Event::Key { key: Key::ShiftLeft, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::SHIFT }]);
+    assert!(b.st().input.pressed.contains("shift") && b.st().input.down.contains("shift"));
+    b.frame(vec![]);
+    assert!(!b.st().input.pressed.contains("shift") && b.st().input.down.contains("shift"));
+    b.mods = Modifiers::NONE;
+    b.frame(vec![]);
+    assert!(b.st().input.released.contains("shift") && !b.st().input.down.contains("shift"));
+    // W held when the player switches to another window
+    b.frame(vec![Event::Key { key: Key::W, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+    assert!(b.st().input.down.contains("w"));
+    b.frame_with(vec![], |i| i.focused = false);
+    assert!(b.st().input.released.contains("w") && !b.st().input.down.contains("w"));
+}
+
+#[test]
+fn cancelling_a_mesh_edit_leaves_the_file_alone() {
+    let mut b = Bot::new("meshcancel");
+    // a model made elsewhere, with normals of its own
+    let src = "# from another program\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvn 0 0.6 0.8\nf 1//1 2//1 3//1\n";
+    let rel = "models/import.obj";
+    std::fs::write(b.dir.join(rel), src).unwrap();
+    let id = b.st().scene.add_mesh(Shape::Cube);
+    b.st().scene.get_mut(id).unwrap().mesh.as_mut().unwrap().model = Some(rel.into());
+    let path = b.dir.join(rel);
+    let read = || std::fs::read_to_string(&path).unwrap();
+    for save in [false, true] {
+        b.st().start_mesh_edit(id);
+        assert!(b.st().mesh_edit.is_some());
+        b.st().finish_mesh_edit(save);
+        assert_eq!(read(), src, "nothing was changed (save: {save})");
+    }
+    b.st().start_mesh_edit(id);
+    b.st().mesh_edit.as_mut().unwrap().selection = [0].into_iter().collect();
+    b.st().mesh_op("extrude");
+    b.st().finish_mesh_edit(false);
+    assert_eq!(read(), src, "cancelled");
+    b.st().start_mesh_edit(id);
+    b.st().mesh_edit.as_mut().unwrap().selection = [0].into_iter().collect();
+    b.st().mesh_op("extrude");
+    b.st().finish_mesh_edit(true);
+    assert_ne!(read(), src, "saved");
+}
+
+#[test]
+fn objects_can_be_moved_with_a_key_selected_in_the_curves() {
+    let mut b = Bot::new("curves");
+    let id = b.st().scene.entities[0].id;
+    let mut clip = crate::anim::Clip::new("Move");
+    clip.duration = 2.0;
+    let tr = clip.track_mut(id, crate::anim::Property::Position);
+    tr.set_key(0.0, [0.0; 3]);
+    tr.set_key(1.0, [1.0, 0.0, 0.0]);
+    let st = b.st();
+    st.scene.animations.push(clip);
+    st.timeline.clip = st.scene.animations.len() - 1;
+    st.timeline.curves = true;
+    st.timeline.selected_key = Some((0, 0));
+    st.focus_tab = Some(Tab::Timeline);
+    b.frames(3);
+    b.st().scene.get_mut(id).unwrap().position.x = 7.0; // the gizmo
+    b.frames(3);
+    assert_eq!(b.st().scene.get(id).unwrap().position.x, 7.0);
+}
+
+#[test]
+fn play_opens_the_game_whatever_the_old_errors_say() {
+    let mut b = Bot::new("play");
+    b.st().error("an old problem");
+    b.st().start_play();
+    assert!(b.st().focus_tab == Some(Tab::Game), "old errors do not matter");
+    b.frames(5);
+    b.st().stop_play();
+    b.frames(2);
+    // a script that fails while starting does
+    std::fs::write(b.dir.join("scripts/Bad.cryo"), "script Bad {\n on start() {\n  nope()\n }\n}\n").unwrap();
+    b.st().scene.entities[0].script = Some(crate::scene::ScriptRef { path: "scripts/Bad.cryo".into(), props: Default::default() });
+    b.st().start_play();
+    assert!(b.st().focus_tab == Some(Tab::Console));
+}
+
+#[test]
+fn an_exported_game_does_not_stop_with_an_editor_shortcut() {
+    let dir = folder("gameonly");
+    let scene = project::ensure_project(&dir).unwrap();
+    let mut b = Bot::on(dir, Some(project::GameConfig { title: "Game".into(), scene }));
+    assert!(b.st().playing());
+    b.cmd(Key::P);
+    assert!(b.st().playing(), "Ctrl+P is the editor's");
+}
+
+/// Every window, tab and object of the example projects is shown at least once.
+fn tour(mut b: Bot) {
+    for tab in [Tab::Scene, Tab::Game, Tab::Script, Tab::Content, Tab::Console, Tab::Timeline] {
+        b.st().focus_tab = Some(tab);
+        b.frames(2);
+    }
+    let st = b.st();
+    st.show_about = true;
+    st.show_profiler = true;
+    st.show_nav = true;
+    b.frames(2);
+    b.st().show_about = false;
+    b.st().show_profiler = false;
+    for (open, tabs) in [(0, 8), (1, 1), (2, 8)] {
+        let st = b.st();
+        (st.show_menus_editor, st.show_hud_editor, st.show_rpg_editor) = (open == 0, open == 1, open == 2);
+        for t in 0..tabs {
+            let id = egui::Id::new(if open == 0 { "menus_tab" } else { "rpg_tab" });
+            b.ctx.data_mut(|d| d.insert_temp(id, t as u8));
+            b.frames(2);
+            assert_eq!(b.id_clashes(), Vec::<&str>::new());
+        }
+    }
+    let st = b.st();
+    (st.show_menus_editor, st.show_hud_editor, st.show_rpg_editor) = (false, false, false);
+    b.st().show_controls = true;
+    b.st().show_tutorials = true;
+    b.frames(2);
+    b.st().show_controls = false;
+    b.st().show_tutorials = false;
+    b.st().focus_tab = Some(Tab::Scene);
+    let ids: Vec<u64> = b.st().scene.entities.iter().map(|e| e.id).collect();
+    for id in ids {
+        b.st().selected = Some(id);
+        b.frames(2);
+        assert_eq!(b.id_clashes(), Vec::<&str>::new());
+    }
+    assert_eq!(b.errors(), Vec::<String>::new());
+    // and the game itself, for a while
+    b.st().start_play();
+    b.frames(60);
+    assert!(b.st().playing());
+    assert_eq!(b.errors(), Vec::<String>::new());
+}
+
+#[test]
+fn every_panel_works_on_the_example_game() {
+    tour(Bot::new("tour"));
+}
+
+#[test]
+fn every_panel_works_on_ashen_keep() {
+    let dir = folder("tour_ashen");
+    crate::ashen::create(&dir).unwrap();
+    tour(Bot::on(dir, None));
+}
+
+#[test]
+fn every_panel_works_on_outpost_kestrel() {
+    let dir = folder("tour_outpost");
+    crate::outpost::create(&dir).unwrap();
+    tour(Bot::on(dir, None));
+}
+
+/// A user who clicks, drags and types at random: nothing may crash the editor.
+/// `CRYO_MONKEY=steps` and `CRYO_SEED=n` try other walks.
+fn monkey(mut b: Bot, seed: u64) {
+    let var = |n: &str| std::env::var(n).ok().and_then(|v| v.parse::<u64>().ok());
+    let steps = var("CRYO_MONKEY").unwrap_or(250);
+    let mut state = seed.wrapping_add(var("CRYO_SEED").unwrap_or(0) * 1000).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut rnd = move |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 11) as usize % n
+    };
+    let keys = [
+        Key::Delete, Key::Escape, Key::Enter, Key::Tab, Key::Space, Key::A, Key::B, Key::D, Key::E, Key::F, Key::G, Key::I, Key::L, Key::M, Key::N,
+        Key::O, Key::R, Key::U, Key::W, Key::X, Key::Num1, Key::Num2, Key::Num3, Key::F1, Key::F4, Key::F5, Key::F9, Key::F10, Key::ArrowUp, Key::ArrowDown,
+    ];
+    for step in 0..steps {
+        let pos = if rnd(3) > 0 && !b.texts.is_empty() {
+            // mostly on something written: buttons, fields, rows
+            let (text, r) = b.texts[rnd(b.texts.len())].clone();
+            if ["English", "Portugu"].iter().any(|l| text.contains(l)) {
+                continue; // the language is shared with the tests running beside this one
+            }
+            r.center()
+        } else {
+            Pos2::new(rnd(1500) as f32, rnd(950) as f32)
+        };
+        let end = Pos2::new(rnd(1500) as f32, rnd(950) as f32);
+        let here = format!("seed {seed}, step {step}");
+        match rnd(20) {
+            0..=9 => b.click_at(pos),
+            10 => b.press_at(pos, PointerButton::Secondary),
+            11..=13 => {
+                let button = [PointerButton::Primary, PointerButton::Secondary, PointerButton::Middle][rnd(3)];
+                let mods = b.mods;
+                b.frame(vec![Event::PointerMoved(pos)]);
+                b.frame(vec![Event::PointerButton { pos, button, pressed: true, modifiers: mods }]);
+                for i in 1..=4 {
+                    b.frame(vec![Event::PointerMoved(pos + (end - pos) * (i as f32 / 4.0) * if rnd(2) == 0 { 0.1 } else { 1.0 })]);
+                }
+                b.frame(vec![Event::PointerButton { pos: end, button, pressed: false, modifiers: mods }]);
+            }
+            14 | 15 => b.key(keys[rnd(keys.len())]),
+            16 => b.cmd([Key::Z, Key::Y, Key::D, Key::S, Key::P, Key::C, Key::V, Key::A][rnd(8)]),
+            17 => {
+                let text = ["7", "-1", "0", "1e9", "nan", "a, b", "", "ç ã", "999999999", "\u{1F600}"][rnd(10)];
+                b.cmd(Key::A);
+                b.frame(vec![Event::Text(text.into())]);
+                b.key(Key::Enter);
+            }
+            18 => {
+                b.frame(vec![Event::PointerMoved(pos)]);
+                let d = rnd(400) as f32 - 200.0;
+                b.frame(vec![Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, d),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: Modifiers::NONE,
+                }]);
+            }
+            _ => {
+                // jump to another object
+                let ids: Vec<u64> = b.st().scene.entities.iter().map(|e| e.id).collect();
+                if !ids.is_empty() {
+                    b.st().selected = Some(ids[rnd(ids.len())]);
+                }
+            }
+        }
+        b.frames(1);
+        let bad = b.st().scene.entities.iter().find(|e| !e.position.is_finite() || !e.scale.is_finite()).map(|e| e.name.clone());
+        assert_eq!(bad, None, "{here}: an object lost its place");
+        assert_eq!(b.id_clashes(), Vec::<&str>::new(), "{here}");
+        // what is on screen can always be saved and read back
+        if step % 50 == 0 {
+            let json = b.st().scene.to_json();
+            let again = Scene::from_json(&json).unwrap_or_else(|e| panic!("{here}: {e}"));
+            assert_eq!(again.to_json(), json, "{here}");
+        }
+    }
+}
+
+#[test]
+fn random_clicks_and_keys_never_crash_the_editor() {
+    monkey(Bot::new("monkey"), 7);
+}
+
+#[test]
+fn random_clicks_and_keys_never_crash_the_rpg_example() {
+    let dir = folder("monkey_ashen");
+    crate::ashen::create(&dir).unwrap();
+    monkey(Bot::on(dir, None), 11);
+}

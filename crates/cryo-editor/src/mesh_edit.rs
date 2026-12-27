@@ -760,14 +760,14 @@ impl EditMesh {
         }
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("model").to_string();
         let mtl = (!self.materials.is_empty()).then(|| format!("{stem}.mtl"));
-        std::fs::write(path, self.to_obj_with(mtl.as_deref())).map_err(|e| format!("could not save the model: {e}"))?;
+        crate::project::write_atomic(path, self.to_obj_with(mtl.as_deref())).map_err(|e| format!("could not save the model: {e}"))?;
         if let Some(lib) = &mtl {
             // texture paths are project-relative; the model sits in a sub-folder of the project
             let depth = path.parent().map(|p| p.components().rev().take_while(|c| c.as_os_str() != "models").count() + 1).unwrap_or(1).min(4);
-            std::fs::write(path.with_file_name(lib), self.to_mtl(depth)).map_err(|e| format!("could not save the materials: {e}"))?;
+            crate::project::write_atomic(&path.with_file_name(lib), self.to_mtl(depth)).map_err(|e| format!("could not save the materials: {e}"))?;
         }
         let side = serde_json::to_string(self).map_err(|e| e.to_string())?;
-        std::fs::write(path.with_extension("cryomesh"), side).map_err(|e| format!("could not save the mesh: {e}"))
+        crate::project::write_atomic(&path.with_extension("cryomesh"), side).map_err(|e| format!("could not save the mesh: {e}"))
     }
 }
 

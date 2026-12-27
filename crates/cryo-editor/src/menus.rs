@@ -247,7 +247,7 @@ impl Menus {
 
     pub fn save(&self, project: &Path) -> Result<(), String> {
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(project.join(FILE), json).map_err(|e| e.to_string())
+        crate::project::write_atomic(&project.join(FILE), json).map_err(|e| e.to_string())
     }
 
     pub fn screen_index(&self, id: &str) -> Option<usize> {

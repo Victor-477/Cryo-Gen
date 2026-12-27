@@ -214,7 +214,7 @@ impl Rpg {
 
     pub fn save(&self, project_dir: &Path) -> Result<(), String> {
         let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(project_dir.join(FILE), text).map_err(|e| format!("{FILE}: {e}"))
+        crate::project::write_atomic(&project_dir.join(FILE), text).map_err(|e| format!("{FILE}: {e}"))
     }
 
     pub fn item(&self, id: &str) -> Option<&ItemDef> {

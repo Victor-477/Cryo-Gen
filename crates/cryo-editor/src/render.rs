@@ -228,8 +228,10 @@ impl RenderFrame {
         }
         // far away, detailed models switch to their simpler versions; specks are skipped
         let focal = proj.y_axis.y.abs();
+        // without perspective (Top, Front… views) things keep their size however far they are
+        let flat = proj.w_axis.w != 0.0;
         for item in &mut items {
-            let size = item.radius * focal / item.center.distance(cam_pos).max(0.01);
+            let size = item.radius * focal / if flat { 1.0 } else { item.center.distance(cam_pos).max(0.01) };
             if size < 0.004 && !item.selected {
                 item.in_view = false;
                 item.in_shadow = false;
@@ -547,14 +549,22 @@ float g_rough;
 float g_metal;
 vec3 g_f0;
 
+// a direction with length 1, or `other` when `v` has no length: normalizing zero gives "not a
+// number", which spreads through every later step and shows as black specks
+vec3 safe_normal(vec3 v, vec3 other) {
+    float len2 = dot(v, v);
+    return len2 > 1e-20 ? v * inversesqrt(len2) : other;
+}
+
 // physically based light: GGX microfacets, Smith shadowing, Schlick Fresnel
 vec3 shade(vec3 n, vec3 v, vec3 l, vec3 lc, vec3 base) {
     float ndl = max(dot(n, l), 0.0);
     if (ndl <= 0.0) return vec3(0.0);
-    vec3 h = normalize(l + v);
-    float ndh = max(dot(n, h), 0.0);
-    float ndv = max(dot(n, v), 0.001);
-    float vdh = max(dot(v, h), 0.0);
+    // rounding takes these products a hair over 1, and `pow` of a negative number is undefined
+    vec3 h = safe_normal(l + v, n);
+    float ndh = clamp(dot(n, h), 0.0, 1.0);
+    float ndv = clamp(dot(n, v), 0.001, 1.0);
+    float vdh = clamp(dot(v, h), 0.0, 1.0);
     float a = g_rough * g_rough;
     float a2 = a * a;
     float d = ndh * ndh * (a2 - 1.0) + 1.0;
@@ -581,7 +591,7 @@ vec3 perturb(sampler2D map, vec3 N, vec3 p, vec2 uv) {
     vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
     vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
     float invmax = inversesqrt(max(max(dot(T, T), dot(B, B)), 1e-20));
-    return normalize(mat3(T * invmax, B * invmax, N) * m);
+    return safe_normal(mat3(T * invmax, B * invmax, N) * m, N);
 }
 
 float shadow_factor(vec3 n) {
@@ -603,15 +613,19 @@ float shadow_factor(vec3 n) {
 void main() {
     if (u_mode == 2) { frag = vec4(u_post == 1 ? pow(u_color, vec3(2.2)) : u_color, 0.0); return; }
     vec3 albedo = u_color;
+    bool see_through = u_opacity < 0.999;
+    float tex_alpha = 1.0;
     if (u_has_tex == 1) {
         vec4 t = texture(u_tex, v_uv);
-        if (t.a < 0.3) discard;
+        // solid things have holes where the picture is clear; see-through ones fade with it
+        if (t.a < (see_through ? 0.004 : 0.3)) discard;
+        if (see_through) tex_alpha = t.a;
         albedo *= t.rgb;
     }
     float steepness = 0.0;
     if (u_blend == 1) {
         // the mix follows the slope, with the textures' own detail breaking up the edge
-        float flat_y = normalize(v_normal).y;
+        float flat_y = safe_normal(v_normal, vec3(0.0, 1.0, 0.0)).y;
         vec3 rock = texture(u_tex2, v_uv * u_blend_scale).rgb;
         float detail = (dot(rock, vec3(0.333)) - 0.35) * 0.12;
         steepness = 1.0 - smoothstep(u_blend_steep - 0.07, u_blend_steep + 0.07, flat_y + detail);
@@ -620,12 +634,13 @@ void main() {
     // unlit things (flames, lamps, screens) glow when there is bloom
     if (u_mode == 1) { frag = u_post == 1 ? vec4(pow(albedo, vec3(2.2)) * 3.0, 0.0) : vec4(albedo, 1.0); return; }
     vec3 base = pow(max(albedo, vec3(0.0)), vec3(2.2));
-    vec3 n = normalize(v_normal);
+    // models can carry vertices without a normal: the face itself tells where it looks
+    vec3 n = dot(v_normal, v_normal) > 1e-12 ? normalize(v_normal) : safe_normal(cross(dFdx(v_world), dFdy(v_world)), vec3(0.0, 1.0, 0.0));
     if (!gl_FrontFacing) n = -n;
     if (u_blend == 1 && (u_has_normal == 1 || u_has_normal2 == 1)) {
         vec3 n_flat = u_has_normal == 1 ? perturb(u_normal_tex, n, v_world, v_uv) : n;
         vec3 n_steep = u_has_normal2 == 1 ? perturb(u_normal_tex2, n, v_world, v_uv * u_blend_scale) : n_flat;
-        n = normalize(mix(n_flat, n_steep, steepness));
+        n = safe_normal(mix(n_flat, n_steep, steepness), n);
     } else if (u_has_normal == 1) {
         n = perturb(u_normal_tex, n, v_world, v_uv);
     } else if (u_relief > 0.0 && u_has_tex == 1) {
@@ -640,9 +655,9 @@ void main() {
         vec3 r2 = cross(n, dpx);
         float det = dot(dpx, r1);
         vec3 grad = sign(det) * (dhx * r1 + dhy * r2);
-        n = normalize(abs(det) * n - u_relief * 0.06 * grad);
+        n = safe_normal(abs(det) * n - u_relief * 0.06 * grad, n);
     }
-    vec3 v = normalize(u_cam - v_world);
+    vec3 v = safe_normal(u_cam - v_world, n);
     // surface finish: from the material, or from the entity's Shininess for older content
     g_rough = u_rough >= 0.0 ? u_rough : clamp(1.0 - u_shine * 0.9, 0.08, 1.0);
     if (u_relief > 0.0 && u_has_tex == 1 && u_has_normal == 0) {
@@ -650,6 +665,8 @@ void main() {
         float bright = dot(albedo, vec3(0.333)) / max(dot(u_color, vec3(0.333)), 0.05);
         g_rough = clamp(g_rough + (0.6 - bright) * 0.35, 0.05, 1.0);
     }
+    // a perfect mirror would divide zero by zero in the highlight
+    g_rough = max(g_rough, 0.03);
     g_metal = clamp(u_metal, 0.0, 1.0);
     g_f0 = mix(vec3(0.04), base, g_metal);
     vec3 amb = mix(u_ambient * 0.45, u_ambient, n.y * 0.5 + 0.5);
@@ -685,18 +702,18 @@ void main() {
     vec3 env = r.y >= 0.0 ? mix(u_fog_color, u_sky_top, clamp(r.y * 1.5, 0.0, 1.0))
                           : u_fog_color * mix(1.0, 0.2, clamp(-r.y * 3.0, 0.0, 1.0));
     vec3 env_lin = mix(pow(env, vec3(2.2)), pow(mix(u_fog_color, u_sky_top, 0.5), vec3(2.2)) * 0.6, g_rough);
-    float ndv = max(dot(n, v), 0.0);
+    float ndv = clamp(dot(n, v), 0.0, 1.0);
     vec3 fr = g_f0 + (max(vec3(1.0 - g_rough), g_f0) - g_f0) * pow(1.0 - ndv, 5.0);
     col += env_lin * fr * mix(1.6, 0.5, g_rough);
     float reflectivity = max(fr.r, max(fr.g, fr.b)) * (1.0 - g_rough) * (1.0 - g_rough);
     col += u_emissive;
     // see-through materials turn more opaque at grazing angles, like real glass
-    float alpha = u_opacity < 0.999 ? mix(u_opacity, 1.0, pow(1.0 - ndv, 4.0)) : 1.0;
+    float alpha = see_through ? mix(u_opacity, 1.0, pow(1.0 - ndv, 4.0)) * tex_alpha : 1.0;
     if (u_post == 1) {
         // post-processing does the tone curve; this pass stays in linear light
         float fd = length(u_cam - v_world) * u_fog;
         col = mix(col, pow(u_fog_color, vec3(2.2)), 1.0 - exp(-fd * fd));
-        frag = vec4(col, u_opacity < 0.999 ? alpha : reflectivity);
+        frag = vec4(col, see_through ? alpha : reflectivity);
         return;
     }
     if (u_relief > 0.0) {
@@ -742,6 +759,8 @@ uniform int u_post;
 uniform int u_glow;
 uniform vec3 u_light;
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+// 1 up to `near`, falling smoothly to 0 at `far` (smoothstep with its limits swapped is undefined)
+float fall(float far, float near, float x) { return 1.0 - smoothstep(near, far, x); }
 float noise(vec2 p) {
     vec2 i = floor(p), f = fract(p);
     vec2 u = f * f * (3.0 - 2.0 * f);
@@ -753,33 +772,33 @@ void main() {
     float a;
     if (v_shape == 1) {
         // spark: a thin bright streak with a hot core (the quad is stretched along the motion)
-        a = smoothstep(1.0, 0.0, abs(q.y)) * smoothstep(1.0, 0.6, abs(q.x));
+        a = fall(1.0, 0.0, abs(q.y)) * fall(1.0, 0.6, abs(q.x));
         a = a * a;
     } else if (v_shape == 2) {
         // smoke: a billowing puff, different for each particle
         float n = noise(q * 2.2 + v_seed * 13.7) * 0.6 + noise(q * 4.7 - v_seed * 7.1) * 0.4;
-        a = smoothstep(1.0, 0.2, d + (0.5 - n) * 0.7);
+        a = fall(1.0, 0.2, d + (0.5 - n) * 0.7);
     } else if (v_shape == 3) {
         // star: a glowing point with four rays
-        float rays = max(smoothstep(0.16, 0.0, abs(q.x)) * (1.0 - abs(q.y)), smoothstep(0.16, 0.0, abs(q.y)) * (1.0 - abs(q.x)));
+        float rays = max(fall(0.16, 0.0, abs(q.x)) * (1.0 - abs(q.y)), fall(0.16, 0.0, abs(q.y)) * (1.0 - abs(q.x)));
         a = max(exp(-d * d * 9.0), rays * 0.85);
     } else if (v_shape == 4) {
         // ring
-        a = smoothstep(0.2, 0.0, abs(d - 0.7));
+        a = fall(0.2, 0.0, abs(d - 0.7));
     } else if (v_shape == 5) {
         // flame: a tongue, narrow at the top, licking with noise
         vec2 p = vec2(q.x * (1.3 + q.y * 0.5), q.y);
         float n = noise(vec2(q.x * 3.0, q.y * 2.0 - v_seed * 3.1) + v_seed);
-        a = smoothstep(1.0, 0.3, length(p * vec2(1.0, 0.85)) + (n - 0.5) * 0.55);
+        a = fall(1.0, 0.3, length(p * vec2(1.0, 0.85)) + (n - 0.5) * 0.55);
     } else {
-        a = smoothstep(1.0, 0.25, d);
+        a = fall(1.0, 0.25, d);
     }
     a *= v_color.a;
     if (a < 0.003) discard;
     vec3 c = v_color.rgb;
     // smoke and dust take the light of the scene; glowing particles make their own
     if (u_glow == 0) c *= u_light;
-    if (u_post == 1) c = pow(c, vec3(2.2)) * (u_glow == 1 ? 4.0 : 1.0);
+    if (u_post == 1) c = pow(max(c, vec3(0.0)), vec3(2.2)) * (u_glow == 1 ? 4.0 : 1.0);
     frag = u_glow == 1 ? vec4(c * a, 1.0) : vec4(c, a);
 }
 "#;

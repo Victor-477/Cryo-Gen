@@ -270,7 +270,7 @@ impl Saves {
         if let Some(dir) = p.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("could not save: {e}"))?;
         }
-        std::fs::write(p, serde_json::to_string_pretty(&self.data).unwrap_or_default()).map_err(|e| format!("could not save: {e}"))
+        crate::project::write_atomic(p, serde_json::to_string_pretty(&self.data).unwrap_or_default()).map_err(|e| format!("could not save: {e}"))
     }
 }
 

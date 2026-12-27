@@ -838,7 +838,7 @@ impl State {
                 }
             }
             if let Some(rel) = open_script {
-                self.open_script(&rel);
+                self.ask(crate::app::Pending::Script(rel));
             }
         });
     }
@@ -945,7 +945,7 @@ impl State {
                 match project::create_script(&self.project_dir, "NewScript") {
                     Ok(rel) => {
                         self.browser_dir = "scripts".into();
-                        self.open_script(&rel);
+                        self.ask(crate::app::Pending::Script(rel));
                     }
                     Err(e) => self.error(tr!("Could not create the script: {e}", "Não foi possível criar o script: {e}")),
                 }
@@ -1065,7 +1065,7 @@ impl State {
             if is_dir {
                 go = Some(rel);
             } else if rel.ends_with(&format!(".{SCRIPT_EXT}")) {
-                self.open_script(&rel);
+                self.ask(crate::app::Pending::Script(rel));
             } else if rel.ends_with(&format!(".{}", crate::scene::PREFAB_EXT)) {
                 if self.playing() {
                     self.info(tr!("Stop the game before adding objects to the scene.", "Pare o jogo antes de adicionar objetos à cena."));
@@ -1076,7 +1076,7 @@ impl State {
                 if self.playing() {
                     self.info(tr!("Stop the game before opening another scene.", "Pare o jogo antes de abrir outra cena."));
                 } else {
-                    self.load_scene(&rel);
+                    self.ask(crate::app::Pending::Scene(rel));
                 }
             } else {
                 let ext = crate::assets::ext_of(&rel);

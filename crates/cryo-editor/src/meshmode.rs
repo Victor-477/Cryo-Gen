@@ -165,7 +165,9 @@ impl State {
     pub fn finish_mesh_edit(&mut self, save: bool) {
         let Some(s) = self.mesh_edit.take() else { return };
         self.assets.overrides.remove(&s.path);
-        if save {
+        // cancelling leaves the file alone: nothing was written to it while editing, and writing
+        // the mesh back would lose what this editor does not keep (an imported model's normals)
+        if save && s.mesh != s.original {
             if s.mesh.faces.is_empty() {
                 self.error(tr!("The mesh has no faces, so it was not saved.", "A malha não tem faces, então não foi salva."));
             } else {
@@ -174,9 +176,6 @@ impl State {
                     Err(e) => self.error(e),
                 }
             }
-        } else {
-            // the file may have been created by this session (from a primitive): keep it valid
-            s.original.save(&self.project_dir.join(&s.path)).ok();
         }
         self.assets.invalidate(&s.path);
         self.drag = None;

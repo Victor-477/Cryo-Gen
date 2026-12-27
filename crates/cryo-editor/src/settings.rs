@@ -47,12 +47,10 @@ fn home() -> Option<PathBuf> {
     std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
 }
 
-/// Where a game's `save.set` values are kept: one file per project, by folder name.
+/// Where a game's `save.set` values are kept: one file per project (by folder name) or per
+/// exported game (by title).
 pub fn save_file(project: &std::path::Path) -> Option<PathBuf> {
-    let name: String = project
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("game")
+    let name: String = crate::project::project_key(project)
         .chars()
         .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
         .collect();
@@ -60,6 +58,10 @@ pub fn save_file(project: &std::path::Path) -> Option<PathBuf> {
 }
 
 pub fn settings_dir() -> Option<PathBuf> {
+    // the tests never touch the settings and saves of whoever runs them
+    if cfg!(test) {
+        return Some(std::env::temp_dir().join(format!("cryo_test_home_{}", std::process::id())));
+    }
     match std::env::var_os("CRYO_HOME") {
         Some(dir) => Some(PathBuf::from(dir)),
         None => home().map(|h| h.join(".cryo-engine")),
@@ -87,7 +89,7 @@ impl Settings {
         if let Some(dir) = settings_dir() {
             if std::fs::create_dir_all(&dir).is_ok() {
                 if let Ok(json) = serde_json::to_string_pretty(self) {
-                    std::fs::write(dir.join("settings.json"), json).ok();
+                    crate::project::write_atomic(&dir.join("settings.json"), json).ok();
                 }
             }
         }

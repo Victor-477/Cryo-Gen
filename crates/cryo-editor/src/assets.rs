@@ -173,7 +173,8 @@ impl Assets {
         // compressed textures are cached in the project; an exported game keeps them in the
         // player's settings folder (its own folder may be read-only)
         let cache = if project_dir.join(crate::project::GAME_CONFIG).is_file() {
-            let name = project_dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "game".into());
+            let name: String =
+                crate::project::project_key(&project_dir).chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
             crate::settings::settings_dir().map(|d| d.join("texture-cache").join(name))
         } else {
             Some(project_dir.join(".cryo").join("textures"))
@@ -647,9 +648,42 @@ struct Material {
     opacity: f32,
 }
 
+/// The file name in a texture line of a `.mtl`: what is left after the options (`-bm 0.5`,
+/// `-s 1 1 1`…). Names may have spaces.
+pub fn mtl_file(rest: &str) -> Option<String> {
+    let mut rest = rest.trim();
+    while rest.starts_with('-') {
+        let (option, after) = rest.split_once(char::is_whitespace)?;
+        rest = after.trim_start();
+        let (least, most) = match option {
+            "-o" | "-s" | "-t" => (1, 3),
+            "-mm" => (2, 2),
+            "-blendu" | "-blendv" | "-cc" | "-clamp" | "-bm" | "-boost" | "-texres" | "-imfchan" | "-type" => (1, 1),
+            _ => break, // not an option: a name that starts with a dash
+        };
+        for i in 0..most {
+            let (value, after) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+            if i >= least && value.parse::<f32>().is_err() {
+                break;
+            }
+            rest = after.trim_start();
+        }
+    }
+    (!rest.is_empty()).then(|| rest.replace('\\', "/"))
+}
+
+/// Reads a text file made by any program: bytes that are not UTF-8 (accents in old encodings)
+/// become a mark instead of making the whole file unreadable.
+pub fn read_text(path: &Path) -> std::io::Result<String> {
+    Ok(match String::from_utf8(std::fs::read(path)?) {
+        Ok(s) => s,
+        Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+    })
+}
+
 fn load_mtl(path: &Path) -> HashMap<String, Material> {
     let mut out = HashMap::new();
-    let Ok(src) = std::fs::read_to_string(path) else { return out };
+    let Ok(src) = read_text(path) else { return out };
     let mut current: Option<String> = None;
     for line in src.lines() {
         let line = line.trim();
@@ -696,17 +730,16 @@ fn load_mtl(path: &Path) -> HashMap<String, Material> {
                 }
             }
             "norm" | "map_Kn" | "map_Bump" | "map_bump" | "bump" => {
-                if let (Some(name), Some(file)) = (&current, rest.split_whitespace().last()) {
+                if let (Some(name), Some(file)) = (&current, mtl_file(rest)) {
                     if let Some(m) = out.get_mut(name) {
-                        m.normal = Some(file.replace('\\', "/"));
+                        m.normal = Some(file);
                     }
                 }
             }
             "map_Kd" => {
-                // the file name is the last item (options come first)
-                if let (Some(name), Some(file)) = (&current, rest.split_whitespace().last()) {
+                if let (Some(name), Some(file)) = (&current, mtl_file(rest)) {
                     if let Some(m) = out.get_mut(name) {
-                        m.texture = Some(file.replace('\\', "/"));
+                        m.texture = Some(file);
                     }
                 }
             }
@@ -717,7 +750,7 @@ fn load_mtl(path: &Path) -> HashMap<String, Material> {
 }
 
 fn load_obj(path: &Path) -> Result<Vec<SubMesh>, String> {
-    let src = std::fs::read_to_string(path).map_err(|e| format!("could not read ({e})"))?;
+    let src = read_text(path).map_err(|e| format!("could not read ({e})"))?;
     let dir = path.parent().unwrap_or(Path::new("."));
     let mut pos: Vec<Vec3> = vec![];
     let mut nor: Vec<Vec3> = vec![];
@@ -897,27 +930,88 @@ fn load_obj(path: &Path) -> Result<Vec<SubMesh>, String> {
 // glTF 2.0 (.gltf / .glb)
 // ---------------------------------------------------------------------------
 
+/// What a glTF material does with the alpha of its texture.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum TexAlpha {
+    /// Ignored: the material is solid, whatever the picture holds in that channel.
+    Opaque,
+    /// Pixels under this alpha (0 to 255; 256 = all of them) are holes.
+    Cutoff(u16),
+    AsIs,
+}
+
+/// Alpha under which the mesh shader leaves a hole (0.3 of 255).
+const SHADER_CUTOFF: f32 = 0.3 * 255.0;
+
+impl TexAlpha {
+    fn apply(self, rgba: &mut [u8]) {
+        match self {
+            TexAlpha::AsIs => {}
+            TexAlpha::Opaque => rgba.chunks_exact_mut(4).for_each(|p| p[3] = 255),
+            // moves the material's cutoff onto the shader's, keeping the slope on both sides (so
+            // the smaller versions of the texture still average to a smooth edge)
+            TexAlpha::Cutoff(cut) => {
+                let cut = cut as f32;
+                for p in rgba.chunks_exact_mut(4) {
+                    let a = p[3] as f32;
+                    p[3] = if a < cut {
+                        (a / cut * SHADER_CUTOFF).min(SHADER_CUTOFF - 1.0).max(0.0) as u8
+                    } else {
+                        (SHADER_CUTOFF + 1.0 + (a - cut) / (255.0 - cut).max(1.0) * (254.0 - SHADER_CUTOFF)).min(255.0) as u8
+                    };
+                }
+            }
+        }
+    }
+}
+
+/// A picture inside a glTF file, as 8-bit RGBA.
+fn to_rgba8(img: &gltf::image::Data) -> Option<Vec<u8>> {
+    use gltf::image::Format;
+    // 16-bit and float pictures lose what a screen does not show
+    let (bytes, format) = match img.format {
+        Format::R16 | Format::R16G16 | Format::R16G16B16 | Format::R16G16B16A16 => {
+            let b: Vec<u8> = img.pixels.chunks_exact(2).map(|p| (u16::from_ne_bytes([p[0], p[1]]) >> 8) as u8).collect();
+            let f = match img.format {
+                Format::R16 => Format::R8,
+                Format::R16G16 => Format::R8G8,
+                Format::R16G16B16 => Format::R8G8B8,
+                _ => Format::R8G8B8A8,
+            };
+            (std::borrow::Cow::Owned(b), f)
+        }
+        Format::R32G32B32FLOAT | Format::R32G32B32A32FLOAT => {
+            let b: Vec<u8> =
+                img.pixels.chunks_exact(4).map(|p| (f32::from_ne_bytes([p[0], p[1], p[2], p[3]]).clamp(0.0, 1.0) * 255.0).round() as u8).collect();
+            (std::borrow::Cow::Owned(b), if img.format == Format::R32G32B32FLOAT { Format::R8G8B8 } else { Format::R8G8B8A8 })
+        }
+        f => (std::borrow::Cow::Borrowed(&img.pixels), f),
+    };
+    Some(match format {
+        Format::R8G8B8A8 => bytes.into_owned(),
+        Format::R8G8B8 => bytes.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        Format::R8 => bytes.iter().flat_map(|p| [*p, *p, *p, 255]).collect(),
+        Format::R8G8 => bytes.chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+        _ => return None,
+    })
+}
+
 fn load_gltf(path: &Path) -> Result<(Vec<SubMesh>, Option<Skeleton>), String> {
     let (doc, buffers, images) = gltf::import(path).map_err(|e| format!("invalid glTF ({e})"))?;
     let skeleton = load_skeleton(&doc, &buffers);
     let rest_mats: Vec<Vec<Mat4>> =
         skeleton.as_ref().map(|s| s.skin_matrices(&s.globals(&s.rest))).unwrap_or_default();
-    let mut textures: HashMap<usize, Option<Arc<TextureData>>> = HashMap::new();
+    // the same picture can be used with different alpha rules: one copy for each
+    let mut textures: HashMap<(usize, TexAlpha), Option<Arc<TextureData>>> = HashMap::new();
     let mut subs = vec![];
 
-    let mut texture_for = |index: usize| -> Option<Arc<TextureData>> {
+    let mut texture_for = |index: usize, alpha: TexAlpha| -> Option<Arc<TextureData>> {
         textures
-            .entry(index)
+            .entry((index, alpha))
             .or_insert_with(|| {
                 let img = images.get(index)?;
-                use gltf::image::Format;
-                let rgba: Vec<u8> = match img.format {
-                    Format::R8G8B8A8 => img.pixels.clone(),
-                    Format::R8G8B8 => img.pixels.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
-                    Format::R8 => img.pixels.iter().flat_map(|p| [*p, *p, *p, 255]).collect(),
-                    Format::R8G8 => img.pixels.chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
-                    _ => return None,
-                };
+                let mut rgba = to_rgba8(img)?;
+                alpha.apply(&mut rgba);
                 Some(Arc::new(TextureData::new(img.width, img.height, rgba)))
             })
             .clone()
@@ -968,8 +1062,17 @@ fn load_gltf(path: &Path) -> Result<(Vec<SubMesh>, Option<Skeleton>), String> {
 
             let pbr = prim.material().pbr_metallic_roughness();
             let c = pbr.base_color_factor();
-            let texture = pbr.base_color_texture().and_then(|t| texture_for(t.texture().source().index()));
-            let normal = prim.material().normal_texture().and_then(|t| texture_for(t.texture().source().index()));
+            let alpha = match prim.material().alpha_mode() {
+                gltf::material::AlphaMode::Opaque => TexAlpha::Opaque,
+                gltf::material::AlphaMode::Mask => {
+                    // the factor multiplies the texture's alpha before the comparison
+                    let cut = prim.material().alpha_cutoff().unwrap_or(0.5) / c[3].max(0.001);
+                    TexAlpha::Cutoff((cut * 255.0).round().clamp(0.0, 256.0) as u16)
+                }
+                gltf::material::AlphaMode::Blend => TexAlpha::AsIs,
+            };
+            let texture = pbr.base_color_texture().and_then(|t| texture_for(t.texture().source().index(), alpha));
+            let normal = prim.material().normal_texture().and_then(|t| texture_for(t.texture().source().index(), TexAlpha::AsIs));
             let (rough, metal) = (pbr.roughness_factor().clamp(0.02, 1.0), pbr.metallic_factor().clamp(0.0, 1.0));
             let emissive = prim.material().emissive_factor();
             let opacity = if prim.material().alpha_mode() == gltf::material::AlphaMode::Blend { c[3].clamp(0.0, 1.0) } else { 1.0 };
@@ -1266,5 +1369,59 @@ mod tests {
         std::fs::write(d.join("x.glb"), "garbage").unwrap();
         assert!(load_model(&d.join("x.glb")).is_err());
         std::fs::remove_dir_all(d).ok();
+    }
+
+    #[test]
+    fn texture_names_in_mtl_may_have_spaces_and_options() {
+        assert_eq!(mtl_file("wall.png").as_deref(), Some("wall.png"));
+        assert_eq!(mtl_file("old stone wall.png").as_deref(), Some("old stone wall.png"));
+        assert_eq!(mtl_file("-bm 0.5 my bumps.png").as_deref(), Some("my bumps.png"));
+        assert_eq!(mtl_file("-s 1 1 1 -o 0.5 -clamp on tex\\a b.png").as_deref(), Some("tex/a b.png"));
+        assert_eq!(mtl_file("-mm 0 1 -s 2 2 7 wonders.png").as_deref(), Some("wonders.png"), "up to three numbers belong to -s");
+        assert_eq!(mtl_file("-x- strange.png").as_deref(), Some("strange.png"));
+        assert_eq!(mtl_file(""), None);
+        assert_eq!(mtl_file("-bm 0.5"), None);
+    }
+
+    #[test]
+    fn obj_files_with_other_encodings_and_spaces_still_load() {
+        let d = std::env::temp_dir().join(format!("cryo_latin_{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([200, 10, 10, 255])).save(d.join("red brick.png")).unwrap();
+        // "maçã" written in Latin-1: not valid UTF-8
+        std::fs::write(d.join("m.mtl"), b"# ma\xe7\xe3\nnewmtl a\nKd 1 1 1\nmap_Kd red brick.png\n").unwrap();
+        std::fs::write(d.join("m.obj"), b"# ma\xe7\xe3\nmtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl a\nf 1 2 3\n").unwrap();
+        let m = load_model(&d.join("m.obj")).unwrap();
+        assert!(m.subs[0].texture.is_some(), "the texture with a space in its name is found");
+        std::fs::remove_dir_all(d).ok();
+    }
+
+    #[test]
+    fn gltf_alpha_follows_the_material() {
+        let px = |a: u8| [9, 9, 9, a];
+        let apply = |m: TexAlpha, a: u8| {
+            let mut p = px(a).to_vec();
+            m.apply(&mut p);
+            p[3]
+        };
+        let hole = |a: u8| (a as f32) < SHADER_CUTOFF;
+        // a solid material has no holes, whatever its picture says
+        assert_eq!(apply(TexAlpha::Opaque, 0), 255);
+        assert_eq!(apply(TexAlpha::AsIs, 40), 40);
+        for cut in [1u16, 64, 128, 200, 255] {
+            for a in 0..=255u8 {
+                assert_eq!(hole(apply(TexAlpha::Cutoff(cut), a)), (a as u16) < cut, "alpha {a}, cutoff {cut}");
+            }
+        }
+        assert!(!hole(apply(TexAlpha::Cutoff(0), 0)), "cutoff 0 hides nothing");
+        assert!(hole(apply(TexAlpha::Cutoff(256), 255)), "a cutoff over 1 hides everything");
+        // 16-bit pictures become 8-bit ones instead of being dropped
+        let img = gltf::image::Data {
+            pixels: [0xFFFFu16, 0x8000, 0x0000].iter().flat_map(|v| v.to_ne_bytes()).collect(),
+            format: gltf::image::Format::R16G16B16,
+            width: 1,
+            height: 1,
+        };
+        assert_eq!(to_rgba8(&img).unwrap(), vec![255, 128, 0, 255]);
     }
 }

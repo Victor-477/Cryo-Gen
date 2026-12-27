@@ -115,7 +115,7 @@ impl Hud {
     }
 
     pub fn save(&self, project_dir: &Path) -> Result<(), String> {
-        std::fs::write(project_dir.join(FILE), serde_json::to_string_pretty(self).map_err(|e| e.to_string())?).map_err(|e| format!("{FILE}: {e}"))
+        crate::project::write_atomic(&project_dir.join(FILE), serde_json::to_string_pretty(self).map_err(|e| e.to_string())?).map_err(|e| format!("{FILE}: {e}"))
     }
 
     pub fn images(&self) -> Vec<String> {

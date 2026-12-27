@@ -53,31 +53,76 @@ mod viewport;
 use eframe::egui;
 use std::path::PathBuf;
 
-fn main() -> eframe::Result {
-    let mut project_dir: Option<PathBuf> = None;
-    let mut autoplay = false;
-    let mut game_flag = false;
-    let mut ashen_flag = false;
-    let mut outpost_flag = false;
-    for arg in std::env::args().skip(1) {
+/// What the command line asked for.
+#[derive(Debug, Default, PartialEq)]
+struct Args {
+    project: Option<PathBuf>,
+    play: bool,
+    game: bool,
+    ashen: bool,
+    outpost: bool,
+    help: bool,
+    /// Seconds to measure for, with `--bench`.
+    bench: Option<f32>,
+}
+
+const USAGE: &str = "Cryo Engine
+
+Usage: cryo [project_folder] [--play | --game | --bench[=seconds]] [--ashen | --outpost]
+
+  project_folder   opens that project (an empty or new folder gets the example game);
+                   without it, the last project opened
+  --play           opens the editor with the game running
+  --game           runs only the game, as when exported
+  --bench[=secs]   runs the game, measures it, writes bench-report.txt in the project and quits
+  --ashen          creates the Ashen Keep example game in the folder (if it has no scene) and opens it
+  --outpost        the same with the Outpost Kestrel example";
+
+fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
+    let mut out = Args::default();
+    let mut only_paths = false;
+    for arg in args {
         match arg.as_str() {
-            "--play" => autoplay = true,
-            "--game" => game_flag = true,
-            "--ashen" => ashen_flag = true,
-            "--outpost" => outpost_flag = true,
-            b if b == "--bench" || b.starts_with("--bench=") => {
-                // runs the game, measures frame times, writes bench-report.txt and quits
-                let secs = b.strip_prefix("--bench=").and_then(|v| v.parse().ok()).unwrap_or(20.0f32);
-                let _ = app::BENCH_SECONDS.set(secs.clamp(1.0, 600.0));
-                game_flag = true;
+            _ if only_paths => out.project = Some(PathBuf::from(arg)),
+            "--" => only_paths = true,
+            "--play" => out.play = true,
+            "--game" => out.game = true,
+            "--ashen" => out.ashen = true,
+            "--outpost" => out.outpost = true,
+            "-h" | "--help" => out.help = true,
+            "--bench" => out.bench = Some(20.0),
+            b if b.starts_with("--bench=") => {
+                let secs: f32 = b["--bench=".len()..].parse().map_err(|_| format!("`{b}`: the time is a number of seconds, as in --bench=20"))?;
+                out.bench = Some(if secs.is_finite() { secs.clamp(1.0, 600.0) } else { 20.0 });
             }
-            "-h" | "--help" => {
-                println!("Cryo Engine\n\nUsage: cryo [project_folder] [--play | --game | --ashen]\n\n  --ashen  create the Ashen Keep example game in the folder (if it is empty) and open it\n  --play   open the project already in Play mode\n  --game   run only the game, without the editor\n  --bench[=seconds]  run the game, measure frame times (default 20 s) and write bench-report.txt");
-                return Ok(());
-            }
-            other => project_dir = Some(PathBuf::from(other)),
+            // the Finder of older macOS versions adds this to every program it opens
+            p if p.starts_with("-psn_") => {}
+            // a mistyped option must not become the name of a new project folder
+            o if o.starts_with('-') && o.len() > 1 => return Err(format!("unknown option `{o}`")),
+            _ => out.project = Some(PathBuf::from(arg)),
         }
     }
+    Ok(out)
+}
+
+fn main() -> eframe::Result {
+    let args = match parse_args(std::env::args().skip(1)) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("{e}\n\n{USAGE}");
+            std::process::exit(2);
+        }
+    };
+    if args.help {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    if let Some(secs) = args.bench {
+        let _ = app::BENCH_SECONDS.set(secs);
+    }
+    let mut project_dir = args.project;
+    let (autoplay, game_flag) = (args.play, args.game || args.bench.is_some());
+    let (ashen_flag, outpost_flag) = (args.ashen, args.outpost);
     if ashen_flag {
         let dir = project_dir.clone().unwrap_or_else(|| settings::default_project_dir().with_file_name("AshenKeep"));
         if project::list_files(&dir, project::SCENE_EXT).is_empty() {
@@ -98,17 +143,10 @@ fn main() -> eframe::Result {
     }
     // Exported executable: finds the `game/` folder next to it and opens straight into the game.
     let bundled = if project_dir.is_none() { project::bundled_game() } else { None };
-    let game = match (&bundled, game_flag, &project_dir) {
-        (Some(dir), _, _) => project::read_game_config(dir),
-        (None, true, Some(dir)) => Some(project::read_game_config(dir).unwrap_or_else(|| project::GameConfig {
-            title: dir.file_name().and_then(|n| n.to_str()).unwrap_or("Game").to_string(),
-            scene: project::list_files(dir, project::SCENE_EXT).into_iter().next().unwrap_or_default(),
-        })),
-        _ => None,
-    };
     let settings = settings::Settings::load();
     i18n::set_lang(i18n::Lang::from_code(&settings.language));
     // No folder given: reopen the last project, or fall back to the example in the user's home.
+    let is_bundled = bundled.is_some();
     let project_dir = bundled.or(project_dir).unwrap_or_else(|| {
         settings
             .last_project
@@ -117,6 +155,17 @@ fn main() -> eframe::Result {
             .filter(|p| p.is_dir())
             .unwrap_or_else(settings::default_project_dir)
     });
+    let game = if is_bundled {
+        project::read_game_config(&project_dir)
+    } else if game_flag {
+        Some(project::read_game_config(&project_dir).unwrap_or_else(|| project::GameConfig {
+            title: project_dir.file_name().and_then(|n| n.to_str()).unwrap_or("Game").to_string(),
+            // the same scene the editor would open (a new folder gets the example game)
+            scene: project::ensure_project(&project_dir).unwrap_or_default(),
+        }))
+    } else {
+        None
+    };
     let title = match &game {
         Some(g) => g.title.clone(),
         None => "Cryo Engine".to_string(),
@@ -145,4 +194,29 @@ fn main() -> eframe::Result {
         eprintln!("Hint: if this is a graphics configuration error, try again with CRYO_MSAA=0");
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Result<Args, String> {
+        parse_args(list.iter().map(|s| s.to_string()))
+    }
+
+    #[test]
+    fn the_command_line_is_read_and_mistakes_are_told() {
+        assert_eq!(args(&[]).unwrap(), Args::default());
+        assert_eq!(args(&["my game", "--play"]).unwrap(), Args { project: Some("my game".into()), play: true, ..Default::default() });
+        assert_eq!(args(&["--bench"]).unwrap().bench, Some(20.0));
+        assert_eq!(args(&["--bench=5", "x"]).unwrap(), Args { project: Some("x".into()), bench: Some(5.0), ..Default::default() });
+        assert!(args(&["--bench=soon"]).is_err());
+        assert!(args(&["--pley"]).is_err(), "not a folder called --pley");
+        assert_eq!(args(&["-psn_0_12345"]).unwrap(), Args::default());
+        assert_eq!(args(&["--", "--odd-folder"]).unwrap().project, Some("--odd-folder".into()));
+        assert!(args(&["--help"]).unwrap().help);
+        for flag in ["--play", "--game", "--bench", "--ashen", "--outpost"] {
+            assert!(USAGE.contains(flag), "{flag} is explained");
+        }
+    }
 }

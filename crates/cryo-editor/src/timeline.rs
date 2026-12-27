@@ -375,6 +375,11 @@ impl State {
         if copy_keys {
             let picked = self.timeline.picked();
             self.timeline.clipboard = self.scene.animations[ci].copy_keys(&picked);
+            // the system only sends Ctrl+V to the program when its clipboard holds some text
+            let n = self.timeline.clipboard.len();
+            if n > 0 {
+                ui.ctx().copy_text(tr!("{n} animation keys", "{n} chaves de animação"));
+            }
         }
         if paste_keys && !self.timeline.clipboard.is_empty() {
             // on the selected object when the keys came from a single one
@@ -927,6 +932,7 @@ impl State {
             }
         }
 
+        let edited = !edits.is_empty() || handle_edit.is_some();
         let tr = &mut self.scene.animations[ci].tracks[ti];
         for (ki, dt, dv) in edits {
             if let Some(k) = tr.keys.get_mut(ki) {
@@ -950,8 +956,9 @@ impl State {
                 self.timeline.selected_key = tr.keys.iter().position(|k| k.t == t).map(|k| (ti, k));
             }
         }
-        if seek.is_none() && !playing_game && self.timeline.selected_key.is_some() {
-            // keep the scene showing the edited values
+        if edited && seek.is_none() && !playing_game {
+            // the scene shows the edited values; at rest it is left alone, so that objects can be
+            // moved to record a new pose
             let clip = self.scene.animations[ci].clone();
             clip.apply(&mut self.scene, self.timeline.time);
         }

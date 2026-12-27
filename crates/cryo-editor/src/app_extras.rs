@@ -418,10 +418,8 @@ impl State {
                         ui.add(egui::DragValue::new(&mut s.slots).range(1..=120));
                         ui.end_row();
                         ui.label(tr!("Skill bar keys", "Teclas da barra"));
-                        let mut keys = s.bar_keys.join(" ");
-                        if ui.add(egui::TextEdit::singleline(&mut keys).desired_width(160.0).hint_text("1 2 3 4")).changed() {
-                            s.bar_keys = keys.split_whitespace().map(String::from).take(10).collect();
-                        }
+                        list_edit(ui, "bar_keys", &mut s.bar_keys, ListSep::Space, |t| t.desired_width(160.0).hint_text("1 2 3 4"));
+                        s.bar_keys.truncate(10);
                         ui.end_row();
                         for (id, name, v) in [
                             ("snd_open", tr!("Sound: open", "Som: abrir"), &mut s.sound_open),
@@ -451,20 +449,14 @@ impl State {
                             if ui.small_button(tr!("+ item", "+ item")).clicked() {
                                 r.start_items.push(crate::rpg::Stack { id: item_ids.first().cloned().unwrap_or_default(), count: 1 });
                             }
-                            let mut text = r.start_skills.join(", ");
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new(tr!("skills:", "habilidades:")).small());
-                                if ui.add(egui::TextEdit::singleline(&mut text).desired_width(200.0)).changed() {
-                                    r.start_skills = text.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
-                                }
+                                list_edit(ui, "start_skills", &mut r.start_skills, ListSep::Comma, |t| t.desired_width(200.0));
                             });
                         });
                         ui.end_row();
                         ui.label(tr!("Talent columns", "Colunas de talentos"));
-                        let mut text = r.branches.join(", ");
-                        if ui.add(egui::TextEdit::singleline(&mut text).desired_width(260.0)).changed() {
-                            r.branches = text.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
-                        }
+                        list_edit(ui, "branches", &mut r.branches, ListSep::Comma, |t| t.desired_width(260.0));
                         ui.end_row();
                     });
                     ui.add_space(6.0);

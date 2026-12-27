@@ -58,6 +58,17 @@ pub fn defaults() -> Vec<Binding> {
     ]
 }
 
+/// The name scripts use for a key: the Shift, Ctrl and Alt of both sides are one key each.
+pub fn key_name(name: &str) -> String {
+    let name = name.to_lowercase();
+    match name.as_str() {
+        "shiftleft" | "shiftright" => "shift".into(),
+        "controlleft" | "controlright" => "ctrl".into(),
+        "altleft" | "altright" => "alt".into(),
+        _ => name,
+    }
+}
+
 /// The project's bindings (`input.json`, else the defaults) with the player's changes on top.
 pub fn load(project_dir: &Path, player: Option<&HashMap<String, Vec<String>>>) -> Vec<Binding> {
     let mut list = std::fs::read_to_string(project_dir.join("input.json"))
@@ -69,7 +80,7 @@ pub fn load(project_dir: &Path, player: Option<&HashMap<String, Vec<String>>>) -
     if let Some(changes) = player {
         for b in &mut list {
             if let Some(inputs) = changes.get(&b.name) {
-                b.inputs = inputs.clone();
+                b.inputs = inputs.iter().map(|k| key_name(k)).collect();
             }
         }
     }
@@ -308,6 +319,17 @@ mod tests {
 
     fn set(keys: &[&str]) -> HashSet<String> {
         keys.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn both_shift_keys_are_one_key() {
+        assert_eq!(key_name("ShiftLeft"), "shift");
+        assert_eq!(key_name("ControlRight"), "ctrl");
+        assert_eq!(key_name("W"), "w");
+        // a control changed in an older version, when the sides had names of their own
+        let player = [("shift".to_string(), vec!["shiftright".to_string()])].into_iter().collect();
+        let list = load(Path::new("/nowhere"), Some(&player));
+        assert_eq!(list.iter().find(|b| b.name == "shift").unwrap().inputs, vec!["shift"]);
     }
 
     #[test]

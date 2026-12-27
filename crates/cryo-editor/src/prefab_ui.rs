@@ -109,7 +109,7 @@ impl State {
         self.refresh_prefab_overrides();
         match prefab::apply_json(&self.project_dir, &self.scene.entities, root) {
             Ok((file, json)) => {
-                if let Err(e) = std::fs::write(self.project_dir.join(&file), json) {
+                if let Err(e) = crate::project::write_atomic(&self.project_dir.join(&file), json) {
                     self.error(format!("{file}: {e}"));
                     return;
                 }

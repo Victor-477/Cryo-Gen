@@ -31,6 +31,8 @@ pub struct Audio {
     /// Sound effects playing, with the volume each was asked for.
     playing: Vec<(Player, f32)>,
     music: Option<(Player, f32)>,
+    /// The main menu's own music; the game's waits, paused, until it ends.
+    menu_music: Option<(Player, f32)>,
     /// The sound track of the video cutscene on screen.
     film: Option<Player>,
     pub volume: f32,
@@ -105,6 +107,7 @@ impl Audio {
             files: HashMap::new(),
             playing: vec![],
             music: None,
+            menu_music: None,
             film: None,
             volume: 1.0,
             mix: [1.0; 3],
@@ -184,19 +187,45 @@ impl Audio {
 
     /// Plays looping music (replaces the previous track).
     pub fn music(&mut self, rel: &str, volume: f32) -> Result<Option<String>, String> {
+        let (track, warn) = self.looped(rel, volume)?;
+        if let (Some((p, _)), true) = (&track, self.menu_music.is_some()) {
+            p.pause(); // heard when the menu closes
+        }
+        self.music = track;
+        Ok(warn)
+    }
+
+    /// Plays the main menu's music over the game's, which pauses until `stop_menu_music`.
+    pub fn play_menu_music(&mut self, rel: &str, volume: f32) -> Result<Option<String>, String> {
+        let (track, warn) = self.looped(rel, volume)?;
+        self.menu_music = track;
+        if let Some((p, _)) = &self.music {
+            p.pause();
+        }
+        Ok(warn)
+    }
+
+    /// Ends the menu's music; the game's goes on from where it was.
+    pub fn stop_menu_music(&mut self) {
+        if self.menu_music.take().is_some() {
+            if let Some((p, _)) = &self.music {
+                p.play();
+            }
+        }
+    }
+
+    fn looped(&mut self, rel: &str, volume: f32) -> Result<(Option<(Player, f32)>, Option<String>), String> {
         let data = self.bytes(rel)?;
         self.played += 1;
         let warn = self.open().err();
-        self.music = None;
-        let Some(sink) = &self.sink else { return Ok(warn) };
+        let Some(sink) = &self.sink else { return Ok((None, warn)) };
         let source =
             Decoder::new_looped(Cursor::new(data)).map_err(|e| format!("invalid music `{rel}` ({e})"))?;
         let (player, queue_rx) = Player::new();
         player.set_volume((volume * self.volume * self.mix[0] * self.mix[1]).clamp(0.0, 4.0));
         player.append(source);
         sink.mixer().add(queue_rx);
-        self.music = Some((player, volume));
-        Ok(warn)
+        Ok((Some((player, volume)), warn))
     }
 
     /// Plays the sound track of a video cutscene (a WAV in memory); replaces the previous one.
@@ -222,7 +251,7 @@ impl Audio {
         for (p, v) in &self.playing {
             p.set_volume((v * self.volume * mix[0] * mix[2]).clamp(0.0, 4.0));
         }
-        if let Some((p, v)) = &self.music {
+        for (p, v) in self.music.iter().chain(&self.menu_music) {
             p.set_volume((v * self.volume * mix[0] * mix[1]).clamp(0.0, 4.0));
         }
         if let Some(p) = &self.film {
@@ -242,7 +271,7 @@ impl Audio {
         for (p, v) in &self.playing {
             p.set_volume((v * self.volume * mix[0] * mix[2]).clamp(0.0, 4.0));
         }
-        if let Some((p, v)) = &self.music {
+        for (p, v) in self.music.iter().chain(&self.menu_music) {
             p.set_volume((v * self.volume * mix[0] * mix[1]).clamp(0.0, 4.0));
         }
         if let Some(p) = &self.film {
@@ -260,12 +289,15 @@ impl Audio {
 
     pub fn stop_all(&mut self) {
         self.music = None;
+        self.menu_music = None;
         self.film = None;
         self.playing.clear();
     }
 
     pub fn set_paused(&mut self, paused: bool) {
-        for (p, _) in self.playing.iter().chain(self.music.iter()) {
+        // under the menu's music the game's stays paused
+        let music = if self.menu_music.is_some() { &self.menu_music } else { &self.music };
+        for (p, _) in self.playing.iter().chain(music.iter()) {
             if paused {
                 p.pause();
             } else {
@@ -421,6 +453,28 @@ mod tests {
         a.set_mix(1.0, 0.0, 1.0);
         let _ = rms(&mut out, 2205); // the change lands at the next block
         assert!(rms(&mut out, 8820) < 0.01, "the music slider silences music");
+        // the main menu's music covers the game's, which comes back when the menu closes
+        a.stop_all();
+        a.set_mix(1.0, 1.0, 1.0);
+        std::fs::write(dir.join("sounds/quiet.wav"), synth_wav(2.0, |_| 0.0)).unwrap();
+        a.music("sounds/tone.wav", 1.0).unwrap();
+        a.play_menu_music("sounds/quiet.wav", 1.0).unwrap();
+        let _ = rms(&mut out, 2205);
+        assert!(rms(&mut out, 8820) < 0.01, "only the menu's music is heard");
+        a.set_paused(true);
+        a.set_paused(false);
+        assert!(rms(&mut out, 8820) < 0.01, "pausing and going on does not mix them");
+        a.stop_menu_music();
+        let _ = rms(&mut out, 2205);
+        assert!(rms(&mut out, 8820) > 0.2, "the game's music is back");
+        // music the game starts while the menu is open waits for it too
+        a.play_menu_music("sounds/quiet.wav", 1.0).unwrap();
+        a.music("sounds/tone.wav", 1.0).unwrap();
+        let _ = rms(&mut out, 2205);
+        assert!(rms(&mut out, 8820) < 0.01);
+        a.stop_menu_music();
+        let _ = rms(&mut out, 2205);
+        assert!(rms(&mut out, 8820) > 0.2);
         // the effects slider at half: an effect is quieter than at full
         a.stop_all();
         a.set_mix(1.0, 1.0, 1.0);
