@@ -1175,6 +1175,37 @@ fn files_dragged_from_content_land_under_the_pointer() {
 }
 
 #[test]
+fn a_double_click_on_a_folder_does_not_open_what_is_inside() {
+    let mut b = Bot::new("double_folder");
+    let (entities, script) = (b.st().scene.entities.len(), b.st().editor.path.clone());
+    // each folder has a file (or another folder) where the folder itself was
+    for folder in ["models", "scripts", "scenes"] {
+        b.st().browser_dir.clear();
+        b.frames(60);
+        let at = b.find(folder).unwrap().center();
+        b.click_at(at);
+        b.click_at(at);
+        assert_eq!(b.st().browser_dir, folder);
+        assert_eq!((b.st().scene.entities.len(), &b.st().editor.path), (entities, &script), "{folder}");
+    }
+    // a file does open with two clicks, not with one here and one there
+    b.st().browser_dir = "scripts".into();
+    b.frames(60);
+    let (cap, coin) = (b.find("Cap.cryo").unwrap().center(), b.find("Coin.cryo").unwrap().center());
+    b.click_at(cap);
+    b.click_at(coin);
+    assert_eq!(b.st().editor.path, script);
+    b.click_at(coin);
+    assert_eq!(b.st().editor.path.as_deref(), Some("scripts/Coin.cryo"));
+    // three clicks are not two times two: one model is placed
+    b.st().browser_dir = "models".into();
+    b.frames(60);
+    let at = b.find("crystal.obj").unwrap().center();
+    (0..3).for_each(|_| b.click_at(at));
+    assert_eq!(b.st().scene.entities.len(), entities + 1);
+}
+
+#[test]
 fn the_exported_game_is_the_same_whatever_scene_is_open() {
     let mut b = Bot::new("startscene");
     let out = folder("startscene_out");

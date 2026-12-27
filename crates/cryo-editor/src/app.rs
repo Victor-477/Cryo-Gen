@@ -104,6 +104,8 @@ pub struct State {
     pub history: crate::history::History,
     pub editor: ScriptEditor,
     pub browser_dir: String,
+    /// The last item clicked in Content.
+    pub browser_clicked: String,
     pub prop_cache: HashMap<String, PropCache>,
     pub focus_tab: Option<Tab>,
     pub show_about: bool,
@@ -304,6 +306,7 @@ impl State {
             history: Default::default(),
             editor: ScriptEditor::default(),
             browser_dir: String::new(),
+            browser_clicked: String::new(),
             prop_cache: HashMap::new(),
             focus_tab: None,
             show_about: false,

@@ -332,6 +332,67 @@ mod tests {
         assert!(seen > 30, "{seen}");
     }
 
+    /// The pieces of Cryo in a page of the documentation, without their marks.
+    fn code_in(page: &str) -> Vec<String> {
+        let text = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(page)).unwrap().replace('\r', "");
+        let (open, close) = if page.ends_with(".html") { ("<pre><code>", "</code></pre>") } else { ("```cryo\n", "```") };
+        let plain = |t: &str| {
+            let out: String = t.split('<').enumerate().map(|(i, p)| if i == 0 { p } else { p.split_once('>').unwrap().1 }).collect();
+            out.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+        };
+        let blocks = text.split(open).skip(1).map(|b| b.split(close).next().unwrap());
+        // (settings, tables and commands of the terminal are not Cryo)
+        blocks.map(|b| if page.ends_with(".html") { plain(b) } else { b.to_string() }).filter(|b| !b.contains(" # ") && !b.starts_with("{ \"")).collect()
+    }
+
+    /// Scripts in the documentation run, and its loose pieces use only what exists.
+    #[test]
+    fn the_code_in_the_documentation_is_right() {
+        let mut whole = 0;
+        // what the pieces take from the script they would be in
+        let own = ["other", "score", "lives", "my_colour", "head", "yaw", "pitch", "sensitivity", "speed", "model", "hero", "lever", "health", "max_health", "damage", "delta"];
+        let own = own.map(|n| format!("var {n}: any = nil\n")).concat() + "fn respawn() { }\n";
+        for block in ["docs/index.html", "README.md"].iter().flat_map(|p| code_in(p)) {
+            let block = block.replace("{ ... }", "{ }");
+            if !block.lines().any(|l| l.starts_with("script ")) {
+                // events and states stay as they are; what is loose goes in an event
+                let (mut top, mut loose, mut inside) = (String::new(), String::new(), false);
+                for l in block.lines() {
+                    inside |= ["on ", "fn ", "state "].iter().any(|k| l.starts_with(k));
+                    let to = if inside { &mut top } else { &mut loose };
+                    to.push_str(l);
+                    to.push('\n');
+                    inside &= !(l.starts_with('}') || l.trim_end().ends_with('}') && !l.starts_with(' '));
+                }
+                let text = format!("script Piece {{\n{own}{top}\non loose() {{\n{loose}\n}}\nstate whirl {{ }}\nstate strike {{ }}\n}}");
+                let script = cryo_lang::parse(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+                let wrong: Vec<String> = mistakes(&script).iter().map(|e| e.to_string()).collect();
+                assert!(wrong.is_empty(), "{wrong:?}\n{text}");
+                continue;
+            }
+            // several files: each after a comment with its name
+            let mut files: Vec<(String, String)> = vec![];
+            for l in block.lines() {
+                match l.strip_prefix("// scripts/") {
+                    Some(name) => files.push((format!("scripts/{name}"), String::new())),
+                    None if files.is_empty() => files.push(("scripts/It.cryo".into(), String::new())),
+                    None => {}
+                }
+                let text = &mut files.last_mut().unwrap().1;
+                text.push_str(l);
+                text.push('\n');
+            }
+            for (name, _) in &files {
+                let read = |file: &str| files.iter().find(|f| f.0 == file).map(|f| f.1.clone()).ok_or_else(|| "?".to_string());
+                let script = cryo_lang::load(name, &mut { read }).unwrap_or_else(|e| panic!("{name}: {e}\n{block}"));
+                let wrong: Vec<String> = mistakes(&script).iter().map(|e| e.to_string()).collect();
+                assert!(wrong.is_empty(), "{name}: {wrong:?}\n{block}");
+                whole += 1;
+            }
+        }
+        assert!(whole >= 7, "{whole}");
+    }
+
     /// What two scripts of a game need is in a file that both `use`.
     #[test]
     fn the_examples_write_each_function_once() {

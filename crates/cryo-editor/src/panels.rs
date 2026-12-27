@@ -1129,8 +1129,15 @@ impl State {
                         }
                     }
                     let resp = resp.on_hover_text(tip);
-                    if resp.double_clicked() || (resp.clicked() && entry.is_dir) {
-                        open = Some((entry.rel.clone(), entry.is_dir));
+                    if resp.clicked() {
+                        // a folder opens with one click: the second one of who gives two falls
+                        // on something that was not there
+                        let quick = resp.double_clicked() || resp.triple_clicked();
+                        let before = std::mem::replace(&mut self.browser_clicked, entry.rel.clone());
+                        if entry.is_dir && !quick || !entry.is_dir && quick && before == entry.rel {
+                            open = Some((entry.rel.clone(), entry.is_dir));
+                            self.browser_clicked.clear();
+                        }
                     }
                     if ext == crate::scene::PREFAB_EXT {
                         resp.context_menu(|ui| {

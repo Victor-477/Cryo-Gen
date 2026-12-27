@@ -1,7 +1,7 @@
 # Plano de desenvolvimento da Cryo Engine
 
 Escrito em 27/12/2026, depois de ler toda a engine, testar os recursos e corrigir os erros encontrados
-(a lista está em [release-notes.md](release-notes.md)). Parte da versão 0.25.0-beta; a 0.26 está pronta.
+(a lista está em [release-notes.md](release-notes.md)). Parte da versão 0.25.0-beta; a 0.26 e a 0.27 estão prontas.
 
 **Como ler.** Cada item diz o que falta hoje, o que fazer e quando está pronto. Tamanho relativo:
 **P** (um ou dois arquivos), **M** (um módulo), **G** (vários módulos ou formato de arquivo novo).
@@ -41,13 +41,13 @@ Se só der para fazer cinco coisas, sugiro: **1.1** (salvamento automático), **
 
 | # | Item | Hoje | O que fazer | Pronto quando | Tam. |
 |---|---|---|---|---|---|
-| 2.1 | **Interpretador mais rápido** (melhoria) | Percorre a árvore do script e procura variáveis pelo nome. As listas curtas desta rodada renderam de 7% a 43% | Etapa 1: resolver variáveis e campos para posições na carga. Etapa 2: bytecode, se a etapa 1 não bastar | Etapa 1 reduz os quatro testes de velocidade pela metade, com os mesmos 33 testes passando | G |
-| 2.2 | **Autocompletar** (novo) | O editor colore e aponta erros, mas não sugere | Sugestões de funções, membros de `self`/`scene`/`input`, campos e eventos, com a ajuda de cada um | Digitar `self.` lista os membros com descrição | M |
-| 2.3 | **Buscar e substituir** (novo) | Não há busca no editor de scripts | Ctrl+F no arquivo, Ctrl+Shift+F no projeto, ir para a linha, ir para a definição | Achar um evento em todos os scripts e abrir na linha | P |
-| 2.4 | **Erros em português** (melhoria) | A interface tem dois idiomas; os erros de script, só inglês | Mensagens por código, traduzidas no editor | Trocar o idioma troca os erros | M |
-| 2.5 | **Pontos de parada que acompanham o texto** (melhoria) | O ponto fica no número da linha: inserir uma linha acima o desloca | Ajustar ao editar; pontos condicionais (`vida < 10`) | Inserir linhas não muda onde o jogo para | P |
-| 2.6 | **Mais eventos e propriedades** (novo) | Não há `on destroy`; `forward` e `position` de um filho são locais | `on destroy`, `world_position`, `world_forward`, módulo compartilhado entre scripts (`use "scripts/util.cryo"`) | Os exemplos deixam de repetir funções auxiliares | M |
-| 2.7 | **Recarregar durante o Play** (novo) | Mudar um script exige parar e recomeçar | Ao salvar, trocar o código e manter os valores dos campos | Ajustar um pulo sem sair do Play | M |
+| 2.1 ✅ | **Interpretador mais rápido** (melhoria) | Percorre a árvore do script e procura variáveis pelo nome. As listas curtas desta rodada renderam de 7% a 43% | Etapa 1: resolver variáveis e campos para posições na carga. Etapa 2: bytecode, se a etapa 1 não bastar | Etapa 1 reduz os quatro testes de velocidade pela metade, com os mesmos 33 testes passando | G |
+| 2.2 ✅ | **Autocompletar** (novo) | O editor colore e aponta erros, mas não sugere | Sugestões de funções, membros de `self`/`scene`/`input`, campos e eventos, com a ajuda de cada um | Digitar `self.` lista os membros com descrição | M |
+| 2.3 ✅ | **Buscar e substituir** (novo) | Não há busca no editor de scripts | Ctrl+F no arquivo, Ctrl+Shift+F no projeto, ir para a linha, ir para a definição | Achar um evento em todos os scripts e abrir na linha | P |
+| 2.4 ✅ | **Erros em português** (melhoria) | A interface tem dois idiomas; os erros de script, só inglês | Mensagens por código, traduzidas no editor | Trocar o idioma troca os erros | M |
+| 2.5 ✅ | **Pontos de parada que acompanham o texto** (melhoria) | O ponto fica no número da linha: inserir uma linha acima o desloca | Ajustar ao editar; pontos condicionais (`vida < 10`) | Inserir linhas não muda onde o jogo para | P |
+| 2.6 ✅ | **Mais eventos e propriedades** (novo) | Não há `on destroy`; `forward` e `position` de um filho são locais | `on destroy`, `world_position`, `world_forward`, módulo compartilhado entre scripts (`use "scripts/util.cryo"`) | Os exemplos deixam de repetir funções auxiliares | M |
+| 2.7 ✅ | **Recarregar durante o Play** (novo) | Mudar um script exige parar e recomeçar | Ao salvar, trocar o código e manter os valores dos campos | Ajustar um pulo sem sair do Play | M |
 
 ## 0.28: imagem
 

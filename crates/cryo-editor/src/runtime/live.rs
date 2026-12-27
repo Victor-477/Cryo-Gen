@@ -363,7 +363,7 @@ mod tests {
 
     #[test]
     fn on_destroy_runs_once_before_the_object_goes() {
-        let a = "script A {\n on destroy() {\n  log(self.name, \"at\", self.position.x, self.exists())\n  let other = scene.find(\"B\")\n  if other != nil { other.destroy() }\n  self.destroy()\n  emit(\"gone\", self.name)\n }\n}";
+        let a = "script A {\n on destroy() {\n  log(self.name, \"at\", self.position.x, self.exists())\n  let other = scene.find(\"B\")\n  if other != nil { other.destroy() }\n  self.destroy()\n  emit(\"gone\", self.name)\n  let left = scene.spawn(\"sphere\", self.world_position)\n  left.name = \"Loot\"\n }\n}";
         let b = "script B {\n on destroy() {\n  log(\"B too\", scene.find(\"A\"))\n  self.destroy()\n }\n on gone(who) { log(\"never\") }\n}";
         let c = "script C {\n on gone(who) { log(\"gone:\", who) }\n on go() { scene.find(\"Box\").destroy() }\n}";
         let mut p = Play::new("destroy", &[("scripts/A.cryo", a), ("scripts/B.cryo", b), ("scripts/C.cryo", c)], &["A.cryo", "B.cryo", "C.cryo"]);
@@ -377,6 +377,9 @@ mod tests {
         p.frame();
         assert_eq!(p.said(), ["[A] A at 4 true", "[B] B too nil", "[C] gone: A"]);
         assert!(["Box", "A", "B"].iter().all(|n| p.scene.find_by_name(n).is_none()));
+        // what it leaves behind stays, where it was
+        let left = p.scene.find_by_name("Loot").unwrap();
+        assert_eq!(p.scene.get(left).unwrap().position, Vec3::new(4.0, 0.0, 0.0));
         p.frame();
         assert!(p.said().is_empty());
     }

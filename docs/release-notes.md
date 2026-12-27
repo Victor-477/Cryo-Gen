@@ -4,13 +4,37 @@ Cryo Engine is a native 3D game engine with a visual editor, scripted in the Cry
 
 | System | File |
 |---|---|
-| Windows 10/11 (64-bit) | `CryoEngine-v0.26.0-beta-windows-x86_64.zip` |
-| macOS 11+ (Apple Silicon and Intel) | `CryoEngine-v0.26.0-beta-macos-universal.zip` |
-| Linux (x86_64) | `CryoEngine-v0.26.0-beta-linux-x86_64.zip` |
+| Windows 10/11 (64-bit) | `CryoEngine-v0.27.0-beta-windows-x86_64.zip` |
+| macOS 11+ (Apple Silicon and Intel) | `CryoEngine-v0.27.0-beta-macos-universal.zip` |
+| Linux (x86_64) | `CryoEngine-v0.27.0-beta-linux-x86_64.zip` |
 
 Unzip and run. On first launch the editor creates the example game in `~/CryoProjects/FrostpeakIsles` and starts a welcome tour.
 
 **macOS:** the app is not signed. Right-click **Cryo Engine.app** and choose **Open** the first time. If macOS still refuses, run `xattr -dr com.apple.quarantine "Cryo Engine.app"` in a terminal.
+
+## New in 0.27.0-beta
+
+**The script editor**
+- **Suggestions while you type**, each with its help: functions, what `self`, `scene`, `input` and every other thing has, your own fields, functions and states, and inside quotes the objects, tags, keys, sounds and files of the project. Inside parentheses it shows what the function expects.
+- **Find and replace** in the script (Ctrl+F, Ctrl+H) and in every script of the project (Ctrl+Shift+F); go to a line (Ctrl+G); **go to where something was declared** (F12 or Ctrl + click) and back (Alt+←).
+- Several scripts open, each in its tab. Enter and Tab keep the indentation, brackets close by themselves, Ctrl+/ comments. Rest the pointer on a name to read what it is.
+- **Breakpoints stay with their lines** when you write above them, and can have a **condition** (right-click the number): `health < 20`.
+- A script changed by another program is taken by the editor, or asked about when there is work here that was not saved.
+
+**The Cryo language**
+- **From 2.5 to 8 times faster** in four small measurements.
+- **`use "scripts/Name.cryo"`** brings the fields, functions and events of another file, so scripts stop repeating the same functions. Ashen Keep's fighters do it now.
+- **Saving a script during Play changes the running game**: objects go on from where they were, with the values they had.
+- `on destroy()`, `world_position`, `world_forward`, `world_right`, `world_up`.
+- Mistakes that are certain (a name, a member or a function that does not exist, a wrong number of values) are told while you type and when the game starts, not only when the game gets there; they say what you may have meant.
+- **Errors in Portuguese** when the editor is in Portuguese, in scripts and everywhere else, `cryo --help` included.
+
+**Fixed**
+- A double click on a folder in Content also opened, or placed in the scene, whatever was under the pointer inside of it.
+- The trooper of Outpost Kestrel stopped working with "Invert look" on.
+- Some symbols of the interface were drawn as an empty square.
+
+244 tests of the engine and 45 of the language, the code of the manual included.
 
 ## New in 0.26.0-beta
 
@@ -333,4 +357,4 @@ Quick time events, global events and tags, maps, `match` and state machines in t
 
 ## Known limits
 
-Skeletal animation runs on the CPU, mesh colliders are for static bodies, shadows come from one directional light, and there are no loop cuts or bevels in the modeller yet. Script error messages are in English only.
+They are listed in the [documentation](https://victor-477.github.io/Cryo-Gen/#limits).

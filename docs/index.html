@@ -77,7 +77,7 @@ footer { margin-top: 70px; color: var(--muted); font-size: .86rem; border-top: 1
 <div class="layout">
 <nav>
   <a class="brand" href="#top">❄ Cryo Engine</a>
-  <div class="version">Documentation · 0.26.0-beta</div>
+  <div class="version">Documentation · 0.27.0-beta</div>
   <h4>Start</h4>
   <a class="item" href="#top">Overview</a>
   <a class="item" href="#install">Download and install</a>
@@ -93,6 +93,9 @@ footer { margin-top: 70px; color: var(--muted); font-size: .86rem; border-top: 1
   <a class="item" href="#tutorials">Built-in tutorials</a>
   <h4>Scripting</h4>
   <a class="item" href="#language">The Cryo language</a>
+  <a class="item" href="#script-editor">The script editor</a>
+  <a class="item" href="#debugger">Debugging scripts</a>
+  <a class="item" href="#profiler">Profiler</a>
   <a class="item" href="#events">Events</a>
   <a class="item" href="#api">Engine API</a>
   <a class="item" href="#builtins">Built-in functions</a>
@@ -106,6 +109,7 @@ footer { margin-top: 70px; color: var(--muted); font-size: .86rem; border-top: 1
   <a class="item" href="#particles">Particles</a>
   <a class="item" href="#hud">Game HUD</a>
   <a class="item" href="#rpg">RPG: inventory, levels, skills, talents</a>
+  <a class="item" href="#navigation">Navigation and agents</a>
   <a class="item" href="#physics">Physics</a>
   <a class="item" href="#terrain">Terrain</a>
   <a class="item" href="#performance">Performance</a>
@@ -170,14 +174,14 @@ footer { margin-top: 70px; color: var(--muted); font-size: .86rem; border-top: 1
 <tr><td><b>Inspector</b></td><td>Transform and components of the selected entity. With nothing selected, the scene settings.</td></tr>
 <tr><td><b>Content</b></td><td>Project files. Double-click opens scripts, scenes and prefabs, places models and applies textures. Drag a model or a prefab to the Scene to place it under the pointer, and a picture or a script onto an object to use it there.</td></tr>
 <tr><td><b>Console</b></td><td>Output of <code>log(...)</code> and script errors with line numbers.</td></tr>
-<tr><td><b>Script editor</b></td><td>Syntax highlighting and error checking as you type.</td></tr>
+<tr><td><b>Script</b></td><td>The <a href="#script-editor">script editor</a>: colours, suggestions, errors as you type, search and breakpoints.</td></tr>
 </table></div>
 <p>Every panel is a tab that can be dragged and re-docked. <b>Window &gt; Reset default layout</b> puts everything back.</p>
 <h3>Shortcuts</h3>
 <div class="table-wrap"><table>
 <tr><td><kbd>W</kbd> <kbd>E</kbd> <kbd>R</kbd></td><td>Move, rotate and scale tools</td></tr>
 <tr><td><kbd>Ctrl</kbd>+<kbd>P</kbd> / <kbd>Esc</kbd></td><td>Play / stop</td></tr>
-<tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd></td><td>Save the scene and the open script</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd></td><td>Save the scene and every open script</td></tr>
 <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd></td><td>Undo / redo</td></tr>
 <tr><td><kbd>Ctrl</kbd>+<kbd>D</kbd> / <kbd>Del</kbd></td><td>Duplicate / delete the selection</td></tr>
 <tr><td><kbd>Ctrl</kbd>+<kbd>A</kbd> / <kbd>Ctrl</kbd>+<kbd>G</kbd></td><td>Select everything / group the selection</td></tr>
@@ -438,6 +442,36 @@ fade(<span class="n">1</span>, <span class="n">0.5</span>)   <span class="c">// 
     }
 }</code></pre>
 <p><code>on enter()</code> and <code>on exit()</code> run when the state begins and ends. <code>current_state()</code> gives its name and <code>state_time()</code> the seconds spent in it. <code>goto</code> also ends the event that called it, from inside a function too.</p>
+<h3 id="use">Sharing code between scripts</h3>
+<p>What several scripts need goes in a file of its own, and each of them says <code>use</code> at the top. Its fields, functions and events are then there as if written in the script.</p>
+<pre><code><span class="c">// scripts/Walker.cryo</span>
+<span class="k">script</span> Walker {
+    <span class="k">prop</span> speed: num = <span class="n">4</span>              <span class="c">// in the Inspector of whoever uses this file</span>
+    <span class="k">var</span> home = vec3(<span class="n">0</span>)
+
+    <span class="k">on</span> start() { home = self.position }
+
+    <span class="k">fn</span> walk_to(place: vec3) {
+        <span class="k">var</span> d = place - self.position
+        d.y = <span class="n">0</span>
+        <span class="k">if</span> length(d) &gt; <span class="n">0.1</span> { self.velocity = normalize(d) * speed }
+    }
+}
+
+<span class="c">// scripts/Guard.cryo</span>
+<span class="k">use</span> <span class="s">"scripts/Walker.cryo"</span>
+
+<span class="k">script</span> Guard {
+    <span class="k">on</span> update(dt) { walk_to(home) }
+}</code></pre>
+<ul>
+  <li>When both have the same event, the one of the used file runs first.</li>
+  <li>A name declared in both is an error that says where the other one is. A used file does not see the names of the scripts that use it: it declares what it needs.</li>
+  <li>A used file can use others. Only states cannot be shared: they belong to the script itself.</li>
+  <li>In Ashen Keep the knight, the skeletons and the Warden share <code>Fighter.cryo</code> and <code>Foe.cryo</code>.</li>
+</ul>
+<h3 id="reload">Changing a script while the game runs</h3>
+<p>Saving a script during Play changes the running game at once: every object with it gets the new version and goes on from where it was, in the same state and with the same values in its fields. A field nobody had changed takes the new value written in the script (try a higher jump without stopping). When the new version has an error, the Console says so and the game goes on with the one it had; an object whose script had stopped by an error starts again. Files saved by another program count too.</p>
 <h3>Safe by default</h3>
 <ul>
   <li>A <code>let</code> cannot be reassigned, and conditions must be <code>bool</code>: there is no implicit truthiness.</li>
@@ -447,8 +481,30 @@ fade(<span class="n">1</span>, <span class="n">0.5</span>)   <span class="c">// 
   <li>A script that fails is disabled on that entity; everything else keeps running.</li>
 </ul>
 
+<h2 id="script-editor">The script editor</h2>
+<p>Double-click a script in Content, or click <b>✏ Edit</b> in the Inspector, to write it in the <b>Script</b> tab. Each script opens in a tab of its own; a <code>*</code> says there is something to save.</p>
+<figure><img src="img/script.png" alt="The Script tab with the members of self suggested under the cursor">
+<figcaption>What an object has, after <code>self.</code>. In the margin, a breakpoint (line 49) and one with a condition (line 67).</figcaption></figure>
+<ul>
+  <li><b>Suggestions</b> appear while you type: functions, what each thing has after a dot, your fields and states, and inside quotes the names of objects, tags, keys, sounds and files of the project. <kbd>Tab</kbd> or <kbd>Enter</kbd> takes one, <kbd>Esc</kbd> closes the list, <kbd>Ctrl</kbd>+<kbd>Space</kbd> asks for it. Inside parentheses, a line shows what the function expects.</li>
+  <li><b>Help</b>: rest the pointer on a name to read what it is. With the game stopped at a breakpoint, it also shows its value.</li>
+  <li><b>Errors</b> are underlined as you type, wrong names included (<code>self.positon</code>: did you mean <code>position</code>?). They are told in the language of the editor.</li>
+  <li><b>Functions</b> lists what is in the script, to jump there.</li>
+  <li>When another program changes an open script, the editor takes the new text; if there is something not saved here, it asks which one to keep.</li>
+</ul>
+<div class="table-wrap"><table>
+<tr><td><kbd>F12</kbd>, or <kbd>Ctrl</kbd> + click</td><td>Go to where a name was declared, in another file too; <kbd>Alt</kbd>+<kbd>←</kbd> goes back</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>F</kbd> / <kbd>Ctrl</kbd>+<kbd>H</kbd></td><td>Find / replace in this script; <kbd>F3</kbd> and <kbd>Shift</kbd>+<kbd>F3</kbd> go to the next and the previous</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd></td><td>Find and replace in every script of the project</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>G</kbd></td><td>Go to a line</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>/</kbd></td><td>Comment or uncomment the lines selected</td></tr>
+<tr><td><kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd></td><td>Indent / take back the lines selected</td></tr>
+</table></div>
+<p>The same is in the menu of the right button.</p>
+
 <h2 id="debugger">Debugging scripts</h2>
-<p>Click a line number in the script editor to set a <b>breakpoint</b> (a red dot; click again to remove it). When Play reaches that line, the game stops and the <b>Debugger</b> window opens with the editor on that line.</p>
+<p>Click a line number in the script editor to set a <b>breakpoint</b> (a red dot; click again to remove it). When Play reaches that line, the game stops and the <b>Debugger</b> window opens with the editor on that line. Breakpoints stay with their lines when you write above them.</p>
+<p>Right-click the number to give the breakpoint a <b>condition</b>, such as <code>health &lt; 20</code> or <code>other.tag == "enemy"</code>: the game stops there only when it is true (the dot is hollow). It can use everything the line can.</p>
 <ul>
   <li>Every statement from the breakpoint to the end of that event was recorded: <b>Step ▶</b> (<kbd>F10</kbd>) and <b>◀ Back</b> walk through them, with the <b>local variables</b> and the <b>script's fields</b> at each step; values that just changed are highlighted, and the yellow arrow follows in the editor.</li>
   <li>The functions being run are listed (<code>update › aim › ...</code>) and the current state of the script.</li>
@@ -469,6 +525,7 @@ fade(<span class="n">1</span>, <span class="n">0.5</span>)   <span class="c">// 
 <tr><td><code>on collide(other, normal)</code></td><td>Every frame two physics bodies touch (triggers included). <code>normal</code> points from <code>other</code> towards this entity: <code>normal.y</code> near 1 means you are standing on it.</td></tr>
 <tr><td><code>on touch_start(other)</code>, <code>on touch_end(other)</code></td><td>Once when two bodies begin to touch, and once when they separate. The simple way to know who is inside a zone.</td></tr>
 <tr><td><code>on key_down(key)</code>, <code>on key_up(key)</code></td><td>When a key or mouse button is pressed or released.</td></tr>
+<tr><td><code>on destroy()</code></td><td>When the object is destroyed (or one it is inside of), while it is still there: drop an item, remove what it had created. Not when the game stops or changes scene.</td></tr>
 <tr><td><code>on animation_end(name)</code></td><td>When an animation clip finishes (sent to every script).</td></tr>
 <tr><td><code>on qte_success(name)</code>, <code>on qte_fail(name)</code></td><td>The result of a <a href="#qte">quick time event</a>.</td></tr>
 <tr><td><code>on anything(args...)</code></td><td>Your own events, fired with <code>entity.send("anything", args...)</code>. Delivered right after the current event finishes.</td></tr>
@@ -503,6 +560,8 @@ fade(<span class="n">1</span>, <span class="n">0.5</span>)   <span class="c">// 
 <tr><td><code>moving</code>, <code>nav_blocked</code></td><td>bool</td><td>Read-only: a Nav Agent is walking to a goal / could not find a way there.</td></tr>
 <tr><td><code>position</code>, <code>rotation</code>, <code>scale</code></td><td>vec3</td><td>Local values; rotation in degrees.</td></tr>
 <tr><td><code>forward</code>, <code>right</code>, <code>up</code></td><td>vec3</td><td>Read-only directions. Forward is local -Z.</td></tr>
+<tr><td><code>world_position</code></td><td>vec3</td><td>Where it is in the world, whatever its parents are. Can be assigned.</td></tr>
+<tr><td><code>world_forward</code>, <code>world_right</code>, <code>world_up</code></td><td>vec3</td><td>Read-only: the same directions with the turn of its parents.</td></tr>
 <tr><td><code>visible</code></td><td>bool</td><td>Hidden entities (and their children) are not drawn and do not collide.</td></tr>
 <tr><td><code>color</code></td><td>vec3</td><td>Mesh colour, each channel 0 to 1.</td></tr>
 <tr><td><code>velocity</code></td><td>vec3</td><td>Needs Physics.</td></tr>
@@ -870,6 +929,7 @@ color = 1 1 1</code></pre>
 <tr><td><code>Hero.cryo</code></td><td>The knight as a state machine: free, attack, heavy, roll, block, hurt, dead.</td></tr>
 <tr><td><code>Enemy.cryo</code></td><td>One script for soldiers, archers and the brute; only the properties change.</td></tr>
 <tr><td><code>Boss.cryo</code></td><td>Two attacks, a faster second phase and the finishing quick time event.</td></tr>
+<tr><td><code>Fighter.cryo</code>, <code>Foe.cryo</code></td><td>What the three have in common (facing, turning, walking, finding the knight), taken with <a href="#use"><code>use</code></a>.</td></tr>
 <tr><td><code>Director.cryo</code>, <code>Gate.cryo</code></td><td>Enemies <code>emit</code> when they fall; the director counts them and the gates listen for <code>area_clear</code>.</td></tr>
 <tr><td><code>bar(name, value, colour)</code>, <code>banner(text, seconds)</code></td><td>The health, stamina and boss meters and the large messages. A bar named <code>"!Name"</code> is drawn wide at the bottom; a negative value removes it.</td></tr>
 <tr><td><code>tools/make_ashen_assets.py</code></td><td>Generates every model (rigged characters with their animation clips, walls, towers, props) and texture from code.</td></tr>
@@ -934,7 +994,6 @@ cargo build --profile dist               <span class="c"># the shipped build (th
   <li>FBX files with animations only (no mesh, as Mixamo's "without skin" downloads) cannot be added to another model yet; morph targets in FBX are not read. Basis Universal <code>.ktx2</code> textures are not supported (BC formats are).</li>
   <li>In prefabs, overrides are kept per component value, and changing a prefab part's parent is not an override. Undo in a scene does not take back <b>Apply to prefab</b>, which changes the prefab's file.</li>
   <li>The macOS app is not signed.</li>
-  <li>Script error messages are in English only.</li>
 </ul>
 
 <footer>Cryo Engine is free software under the <a href="https://github.com/Victor-477/Cryo-Gen/blob/main/LICENSE">GNU GPL v3</a>. Found a problem? <a href="https://github.com/Victor-477/Cryo-Gen/issues">Open an issue</a>.</footer>

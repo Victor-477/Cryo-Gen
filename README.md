@@ -50,7 +50,8 @@ If you get a graphics configuration error, run with `CRYO_MSAA=0`.
 | **Rendering** | Primitives and imported models (`.obj`, `.gltf`, `.glb`, `.fbx`), physically based materials (roughness, metallic, normal maps), compressed textures (BC1/BC3/BC5, `.dds` and `.ktx2` too) with anisotropic filtering, directional/point/spot lights, shadows from the sun and the nearest point lights and spotlights, sky gradient, distance fog, relief lighting, sky reflections, glowing and transparent materials, automatic levels of detail (animated models too), screen-space global illumination, terrains from height maps. Games open on a main menu designed in File > Game menus (buttons, actions, title, logo, background, colours), with pause and options screens, screens of your own, game options scripts read with `option()`, loading screens between levels, confirmations, custom fonts and sounds. A HUD editor places bars, texts, pictures, minimap, skill bar and messages over the game. Particle emitters with 13 ready effects (fire, smoke, sparks, snow, rain, magic...) play in the editor and in games. RPG systems (inventory and equipment, levels and experience, skill bar with cooldowns, talent tree) are switched on per game; Ashen Keep uses them. Gamepads work out of the box and every control can be remapped by the player; linked prefabs (overrides, variants, nested prefabs) and `scene.load` make multi-level games. Cutscenes are made on the Timeline (cameras, subtitles, fades, quick time events) or imported as video. Exported games have a pause menu with graphics quality (High, Medium, Low), frame-rate limit (30, 60, 120, none) and full screen. |
 | **Post-processing** | Bloom, ambient occlusion, screen-space reflections, filmic tone curve, vignette (per scene). |
 | **Physics** | Two engines per scene: Cryo's classic physics or Rapier (stable stacks, joints, character controller for steps and slopes, continuous collision detection). Box, sphere, triangle-mesh and terrain colliders, triggers, collision layers, contact events with normals. |
-| **Scripting** | The Cryo language: typed, with maps, `match`, state machines, global events and live error checking. Script properties are editable in the Inspector. A debugger with breakpoints that records every step of the event to walk through, and a profiler of every part of the frame. |
+| **Scripting** | The Cryo language: typed, with maps, `match`, state machines, global events and files shared between scripts. A script saved while the game runs changes it at once. Script properties are editable in the Inspector. A debugger with breakpoints (with conditions too) that records every step of the event to walk through, and a profiler of every part of the frame. |
+| **Script editor** | Suggestions with help for everything the engine has and the project's own names, errors as you type, go to definition, find and replace in every script, a tab for each file. |
 | **Animation** | Timeline with keyframes, real-time clips started from scripts, cutscenes with camera cuts, and events fired at exact instants. Timers in scripts (`after`, `every`). Skeletal animation from rigged glTF models: cross-fades, mixing two clips (walk/run), layers masked to part of the skeleton, an Animator state machine with a graph editor and 2D mixes, root motion, and inverse kinematics (feet on the ground, head looking at a target, hands reaching). Timeline curves with Bézier handles, copy/paste of keys and the motion path in the Scene. |
 | **Quick time events** | `qte.press("e", 1.5)` shows the prompt and answers with `on qte_success` / `on qte_fail`; also mash, hold and sequences, from scripts or from the Timeline. |
 | **First person** | One menu item creates a first-person player: mouse look, walk, run, jump. |
@@ -162,11 +163,17 @@ crates/
     src/mesh_edit.rs editable polygon mesh and modelling operations
     src/meshmode.rs  Edit Mesh mode in the Scene
     src/runtime.rs   Play mode: connects Cryo scripts to the scene
+    src/runtime/live.rs script files during Play: new versions, breakpoints
+    src/api.rs       what scripts can use, from the table in api.txt
+    src/script_ui.rs the script editor; find.rs (search), complete.rs (suggestions),
+                     outline.rs and names.rs (what is in the scripts and the project),
+                     typing.rs (what the keys do), highlight.rs (colours)
+    src/debug_ui.rs  the Debugger window
     src/viewport.rs  Scene and Game tabs, editor camera, gizmos, picking
     src/select.rs    several objects at once: selection, group, align, snapping
     src/history.rs   undo and redo, keeping only what changed
     src/autosave.rs  the copy of unsaved work and its recovery
-    src/panels.rs    Hierarchy, Inspector, Content, Console, script editor
+    src/panels.rs    Hierarchy, Inspector, Content, Console
     src/tutorial.rs  built-in guided tours
     src/i18n.rs      interface languages
     src/app_tests.rs the whole editor driven in tests without a window, random clicks included
@@ -188,7 +195,7 @@ docs/              documentation site (GitHub Pages)
 
 The example games ship free fonts (Cinzel Decorative, Alegreya Sans, Orbitron, Rajdhani: SIL Open Font License 1.1, from Google Fonts) and sounds by Kenney (UI Audio, RPG Audio, Music Jingles: CC0 1.0). They live in `crates/cryo-editor/template/free/` with their licences, and every example project gets them with a `CREDITS.txt`. The item, skill and talent icons are drawn by `tools/make_rpg_icons.py`.
 
-## Known limits (0.26.0-beta)
+## Known limits (0.27.0-beta)
 
 What comes next is in the [development plan](docs/plano.md) (in Portuguese).
 
@@ -204,7 +211,6 @@ What comes next is in the [development plan](docs/plano.md) (in Portuguese).
 - Gamepads: the first one connected is used. Tested with a recorded controller (`CRYO_FAKE_PAD`), not yet with every brand.
 - Particles are simulated on the CPU (up to 12 000 at once) and do not fade where they touch walls (no soft particles yet).
 - FBX: animation-only files cannot be added to another model yet; morph targets are not read. KTX2 textures in Basis Universal are not supported (BC formats are).
-- Script error messages are in English only.
 
 ## License
 
