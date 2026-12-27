@@ -6,11 +6,14 @@ use crate::CryoError;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-const MAX_EXPR_DEPTH: usize = 128;
+/// How deep blocks and expressions may be nested, and how many operators may follow one another
+/// in one expression. More than anyone writes by hand, and little enough for the stack.
+const MAX_NESTED: usize = 200;
+const MAX_HEIGHT: u32 = 400;
 
 pub fn parse(src: &str) -> Result<Script, CryoError> {
     let toks = lex(src)?;
-    let mut p = Parser { toks, pos: 0, loop_depth: 0, expr_depth: 0 };
+    let mut p = Parser { toks, pos: 0, loop_depth: 0, nested: 0 };
     let script = p.script()?;
     if p.peek() != &Tok::Eof {
         return Err(p.err("expected end of file after the `script` block"));
@@ -68,6 +71,7 @@ pub fn validate(script: &Script) -> Vec<CryoError> {
             check_body(&f.body, &mut errors);
         }
     }
+    errors.sort_by_key(|e| e.line);
     errors
 }
 
@@ -75,7 +79,7 @@ struct Parser {
     toks: Vec<Token>,
     pos: usize,
     loop_depth: usize,
-    expr_depth: usize,
+    nested: usize,
 }
 
 impl Parser {
@@ -97,6 +101,23 @@ impl Parser {
     }
     fn err(&self, msg: impl Into<String>) -> CryoError {
         CryoError::new(self.line(), msg)
+    }
+    /// Runs a rule that may contain itself, up to a limit.
+    fn deeper<T>(&mut self, rule: impl FnOnce(&mut Self) -> Result<T, CryoError>) -> Result<T, CryoError> {
+        if self.nested >= MAX_NESTED {
+            return Err(self.err("nested too deeply"));
+        }
+        self.nested += 1;
+        let r = rule(self);
+        self.nested -= 1;
+        r
+    }
+    fn node(&self, kind: ExprKind, line: usize) -> Result<Expr, CryoError> {
+        let e = Expr::new(kind, line);
+        if e.height > MAX_HEIGHT {
+            return Err(CryoError::new(line, "this expression is too long; use variables for its parts"));
+        }
+        Ok(e)
     }
     fn eat(&mut self, t: &Tok) -> bool {
         if self.peek() == t {
@@ -289,6 +310,10 @@ impl Parser {
     }
 
     fn stmt(&mut self) -> Result<Stmt, CryoError> {
+        self.deeper(Self::stmt_rule)
+    }
+
+    fn stmt_rule(&mut self) -> Result<Stmt, CryoError> {
         let line = self.line();
         let kind = match self.peek().clone() {
             Tok::Let | Tok::Var => {
@@ -437,7 +462,7 @@ impl Parser {
             if self.peek() == &Tok::If {
                 let l = self.line();
                 self.next();
-                Some(vec![self.if_rest(l)?])
+                Some(vec![self.deeper(|p| p.if_rest(l))?])
             } else {
                 Some(self.block()?)
             }
@@ -450,14 +475,7 @@ impl Parser {
     // ---------- expressions ----------
 
     fn expr(&mut self) -> Result<Expr, CryoError> {
-        self.expr_depth += 1;
-        if self.expr_depth > MAX_EXPR_DEPTH {
-            self.expr_depth -= 1;
-            return Err(self.err("expression is nested too deeply"));
-        }
-        let r = self.ternary();
-        self.expr_depth -= 1;
-        r
+        self.deeper(Self::ternary)
     }
 
     fn ternary(&mut self) -> Result<Expr, CryoError> {
@@ -468,10 +486,7 @@ impl Parser {
             let then_e = self.expr()?;
             self.expect(Tok::Colon, "`:` in conditional expression")?;
             let else_e = self.expr()?;
-            return Ok(Expr {
-                kind: ExprKind::Ternary(Box::new(cond), Box::new(then_e), Box::new(else_e)),
-                line,
-            });
+            return self.node(ExprKind::Ternary(Box::new(cond), Box::new(then_e), Box::new(else_e)), line);
         }
         Ok(cond)
     }
@@ -513,8 +528,8 @@ impl Parser {
             let line = self.line();
             self.next();
             let next_min = if right_assoc { prec } else { prec + 1 };
-            let rhs = self.binary(next_min)?;
-            lhs = Expr { kind: ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)), line };
+            let rhs = self.deeper(|p| p.binary(next_min))?;
+            lhs = self.node(ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)), line)?;
         }
         Ok(lhs)
     }
@@ -524,11 +539,15 @@ impl Parser {
         match self.peek() {
             Tok::Minus => {
                 self.next();
-                Ok(Expr { kind: ExprKind::Neg(Box::new(self.unary()?)), line })
+                // `-2 ** 2` is -(2 ** 2)
+                let e = self.deeper(|p| p.binary(POWER))?;
+                Ok(Expr::new(ExprKind::Neg(Box::new(e)), line))
             }
             Tok::Not => {
                 self.next();
-                Ok(Expr { kind: ExprKind::Not(Box::new(self.unary()?)), line })
+                // `not a == b` is not (a == b); `not a and b` is (not a) and b
+                let e = self.deeper(|p| p.binary(AFTER_NOT))?;
+                Ok(Expr::new(ExprKind::Not(Box::new(e)), line))
             }
             _ => self.postfix(),
         }
@@ -541,19 +560,26 @@ impl Parser {
             match self.peek() {
                 Tok::Dot => {
                     self.next();
-                    let name = self.ident("the member name after `.`")?;
-                    e = Expr { kind: ExprKind::Member(Box::new(e), name), line };
+                    // a keyword is a fine name here: `doors.in`
+                    let name = match self.peek() {
+                        t if keyword_name(t).is_some() => {
+                            let t = self.next();
+                            keyword_name(&t).unwrap_or_default().to_string()
+                        }
+                        _ => self.ident("the member name after `.`")?,
+                    };
+                    e = self.node(ExprKind::Member(Box::new(e), name), line)?;
                 }
                 Tok::LParen if !self.newline_before() => {
                     self.next();
                     let args = self.args(Tok::RParen)?;
-                    e = Expr { kind: ExprKind::Call(Box::new(e), args), line };
+                    e = self.node(ExprKind::Call(Box::new(e), args), line)?;
                 }
                 Tok::LBracket if !self.newline_before() => {
                     self.next();
                     let idx = self.expr()?;
                     self.expect(Tok::RBracket, "`]`")?;
-                    e = Expr { kind: ExprKind::Index(Box::new(e), Box::new(idx)), line };
+                    e = self.node(ExprKind::Index(Box::new(e), Box::new(idx)), line)?;
                 }
                 _ => break,
             }
@@ -579,7 +605,7 @@ impl Parser {
         let kind = match self.next() {
             Tok::Num(n) => ExprKind::Num(n),
             Tok::Str(s) => ExprKind::Str(Rc::from(s)),
-            Tok::FStr(s) => parse_fstring(&s, line)?,
+            Tok::FStr(s) => parse_fstring(&s, line, self.nested)?,
             Tok::True => ExprKind::Bool(true),
             Tok::False => ExprKind::Bool(false),
             Tok::Nil => ExprKind::Nil,
@@ -596,9 +622,12 @@ impl Parser {
                     let kline = self.line();
                     let key = match self.next() {
                         Tok::Ident(s) | Tok::Str(s) => {
-                            Expr { kind: ExprKind::Str(Rc::from(s)), line: kline }
+                            Expr::new(ExprKind::Str(Rc::from(s)), kline)
                         }
-                        Tok::Num(n) => Expr { kind: ExprKind::Num(n), line: kline },
+                        Tok::Num(n) => Expr::new(ExprKind::Num(n), kline),
+                        t if keyword_name(&t).is_some() => {
+                            Expr::new(ExprKind::Str(Rc::from(keyword_name(&t).unwrap_or_default())), kline)
+                        }
                         t => {
                             return Err(CryoError::new(
                                 kline,
@@ -622,25 +651,29 @@ impl Parser {
                 ))
             }
         };
-        Ok(Expr { kind, line })
+        self.node(kind, line)
     }
 }
 
+/// What binds tighter than a minus sign (`**`), and than `not` (everything but `and`, `or`, `??`).
+const POWER: u8 = 12;
+const AFTER_NOT: u8 = 4;
+
 /// Parses an `f"..."` interpolated string into `ExprKind::Interp`.
-fn parse_fstring(src: &str, line: usize) -> Result<ExprKind, CryoError> {
+fn parse_fstring(src: &str, line: usize, nested: usize) -> Result<ExprKind, CryoError> {
     let chars: Vec<char> = src.chars().collect();
     let mut parts: Vec<Expr> = vec![];
     let mut lit = String::new();
     let mut i = 0;
     while i < chars.len() {
         match chars[i] {
-            '\\' if matches!(chars.get(i + 1), Some('{') | Some('}')) => {
+            '\\' if matches!(chars.get(i + 1), Some('{') | Some('}') | Some('\\')) => {
                 lit.push(chars[i + 1]);
                 i += 2;
             }
             '{' => {
                 if !lit.is_empty() {
-                    parts.push(Expr { kind: ExprKind::Str(Rc::from(std::mem::take(&mut lit))), line });
+                    parts.push(Expr::new(ExprKind::Str(Rc::from(std::mem::take(&mut lit))), line));
                 }
                 i += 1;
                 let start = i;
@@ -680,7 +713,7 @@ fn parse_fstring(src: &str, line: usize) -> Result<ExprKind, CryoError> {
                 for t in &mut toks {
                     t.line = line;
                 }
-                let mut sub = Parser { toks, pos: 0, loop_depth: 0, expr_depth: 0 };
+                let mut sub = Parser { toks, pos: 0, loop_depth: 0, nested };
                 let e = sub.expr()?;
                 if sub.peek() != &Tok::Eof {
                     return Err(CryoError::new(
@@ -700,7 +733,7 @@ fn parse_fstring(src: &str, line: usize) -> Result<ExprKind, CryoError> {
         }
     }
     if !lit.is_empty() || parts.is_empty() {
-        parts.push(Expr { kind: ExprKind::Str(Rc::from(lit)), line });
+        parts.push(Expr::new(ExprKind::Str(Rc::from(lit)), line));
     }
     if parts.len() == 1 {
         if let ExprKind::Str(s) = &parts[0].kind {
@@ -710,7 +743,15 @@ fn parse_fstring(src: &str, line: usize) -> Result<ExprKind, CryoError> {
     Ok(ExprKind::Interp(parts))
 }
 
+/// The name of a keyword (`state` is not one for the lexer).
+fn keyword_name(t: &Tok) -> Option<&'static str> {
+    crate::lexer::KEYWORDS.iter().copied().find(|k| crate::lexer::keyword(k).as_ref() == Some(t))
+}
+
 fn describe(t: &Tok) -> String {
+    if let Some(k) = keyword_name(t) {
+        return format!("the word `{k}`, which has a meaning in the language");
+    }
     match t {
         Tok::Num(n) => format!("the number {n}"),
         Tok::Str(_) | Tok::FStr(_) => "a text".into(),

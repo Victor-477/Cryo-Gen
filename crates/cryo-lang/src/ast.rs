@@ -58,6 +58,24 @@ pub enum BinOp {
 pub struct Expr {
     pub kind: ExprKind,
     pub line: usize,
+    /// How many expressions are one inside the other, this one included.
+    pub height: u32,
+}
+
+impl Expr {
+    pub fn new(kind: ExprKind, line: usize) -> Expr {
+        let of = |list: &[Expr]| list.iter().map(|e| e.height).max().unwrap_or(0);
+        let inner = match &kind {
+            ExprKind::Num(_) | ExprKind::Str(_) | ExprKind::Bool(_) | ExprKind::Nil | ExprKind::Ident(_) => 0,
+            ExprKind::Interp(l) | ExprKind::List(l) => of(l),
+            ExprKind::Map(l) => l.iter().map(|(k, v)| k.height.max(v.height)).max().unwrap_or(0),
+            ExprKind::Neg(a) | ExprKind::Not(a) | ExprKind::Member(a, _) => a.height,
+            ExprKind::Ternary(a, b, c) => a.height.max(b.height).max(c.height),
+            ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => a.height.max(b.height),
+            ExprKind::Call(a, l) => a.height.max(of(l)),
+        };
+        Expr { kind, line, height: inner + 1 }
+    }
 }
 
 #[derive(Debug, Clone)]

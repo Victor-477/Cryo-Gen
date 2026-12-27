@@ -20,7 +20,7 @@ pub mod lexer;
 pub mod parser;
 
 pub use ast::{Script, Type};
-pub use interp::{default_props, DebugHook, Host, Instance, NullHost, Snapshot, Value, BUILTINS};
+pub use interp::{default_props, DebugHook, Host, Instance, NullHost, Shared, Snapshot, Value, BUILTINS};
 pub use parser::{parse, validate};
 
 use std::fmt;
@@ -369,5 +369,185 @@ mod tests {
         assert!(parse("script S { on start() { break } }").is_err());
         assert!(parse("script S { on start() { continue } }").is_err());
         assert!(parse("script S { fn f(a, a) { return a } }").is_err());
+    }
+
+    /// Runs on a stack as small as the one threads get.
+    fn on_a_small_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        std::thread::Builder::new().stack_size(2 << 20).spawn(f).unwrap().join().unwrap()
+    }
+
+    #[test]
+    fn goto_inside_a_helper_ends_the_event() {
+        let logs = ok(
+            "fn aim() -> num { if true { goto far }\n return 1 }\n\
+             on start() { }\n\
+             state near { on enter() { log(\"near\")\n log(\"aim \" + (aim() + 1))\n log(\"never\") } }\n\
+             state far { on enter() { log(\"far\") } }",
+        );
+        assert_eq!(logs, ["near", "far"]);
+        // in a condition, in a loop, and through two functions
+        let logs = ok(
+            "fn a() { return b() }\n fn b() { goto far }\n\
+             state near { on enter() { for i in 0..3 { log(i)\n if a() { log(\"never\") } } } }\n\
+             state far { on enter() { log(\"far\") } }",
+        );
+        assert_eq!(logs, ["0", "far"]);
+    }
+
+    #[test]
+    fn escaped_backslashes_before_a_brace() {
+        assert_eq!(ok(r#"on start() { let x = 5 log(f"\\{x}") log(f"\{x\}") log(f"a\\") }"#), ["\\5", "{x}", "a\\"]);
+    }
+
+    #[test]
+    fn an_event_that_fails_after_a_breakpoint_still_shows_its_steps() {
+        let script = Rc::new(parse("script S {\n on start() {\n let a = 1\n let b = nil\n b.x()\n }\n}").unwrap());
+        let mut host = NullHost::new();
+        let mut inst = Instance::new(script, &mut host).unwrap();
+        inst.debug = Some(Default::default());
+        inst.debug.as_mut().unwrap().breakpoints.insert(3);
+        assert!(inst.call_event("start", &[], &mut host).is_err());
+        let d = inst.debug.unwrap();
+        assert!(d.hit);
+        assert_eq!(d.trace.iter().map(|s| s.line).collect::<Vec<_>>(), [3, 4, 5]);
+    }
+
+    #[test]
+    fn scripts_nested_without_end_are_errors_not_crashes() {
+        on_a_small_stack(|| {
+            let n = 60_000;
+            let many = |open: &str, middle: &str, close: &str| format!("script S {{ on start() {{ log({}{middle}{}) }} }}", open.repeat(n), close.repeat(n));
+            for src in [
+                many("(", "1", ")"),
+                many("-", "1", ""),
+                many("not ", "true", ""),
+                many("[", "", "]"),
+                many("{a: ", "1", "}"),
+                many("2 ** ", "2", ""),
+                many("1 + ", "1", ""),
+                many("true ? 1 : ", "1", ""),
+                many("a", "", ".a"),
+                many("a", "", "[0]"),
+                many("a", "", "()"),
+                format!("script S {{ on start() {{ {} {} }} }}", "if true {".repeat(n), "}".repeat(n)),
+                format!("script S {{ on start() {{ if true {{ }} {} }} }}", "else if true { }".repeat(n)),
+                format!("script S {{ on start() {{ {} log(1) }} }}", "match 1 { 1 => ".repeat(n)),
+            ] {
+                assert!(parse(&src).is_err(), "{}", &src[..60]);
+            }
+            // long but reasonable ones are fine
+            let sum = format!("script S {{ on start() {{ log({}1) }} }}", "1 + ".repeat(150));
+            let chain = format!("script S {{ on start() {{ let k = 5 if k == 0 {{ }} {} }} }}", "else if k == 1 { }".repeat(100));
+            for src in [sum, chain] {
+                let script = Rc::new(parse(&src).unwrap());
+                let mut host = NullHost::new();
+                Instance::new(script, &mut host).unwrap().call_event("start", &[], &mut host).unwrap();
+            }
+        });
+    }
+
+    #[test]
+    fn deep_recursion_is_an_error_on_a_small_stack_too() {
+        on_a_small_stack(|| {
+            let e = fail(
+                "fn f(n) { if n > 0 { for i in 0..1 { match 1 { 1 => { return [[[(1 + (2 * (3 + f(n + 1))))]]] } } } } }\n\
+                 on start() { f(1) }",
+            );
+            assert!(e.contains("deep"), "{e}");
+        });
+        // whatever the calls go through
+        for body in [
+            format!("return {}f(){}", "[".repeat(120), "]".repeat(120)),
+            format!("return {}f(){}", "g(".repeat(90), ")".repeat(90)),
+            format!("return {}f(){}", "{a: ".repeat(90), "}".repeat(90)),
+            format!("return {}f()", "0 + ".repeat(150)),
+            format!("return {}f()", "true ? 0 : ".repeat(0) + &"- ".repeat(150)),
+            format!("{} f() {}", "if true {".repeat(100), "}".repeat(100)),
+            format!("{} f() {}", "for i in 0..2 {".repeat(100), "}".repeat(100)),
+            format!("{} f() {}", "match 1 { 1 => {".repeat(80), "} }".repeat(80)),
+            format!("{} f() {}", "while true {".repeat(100), "}".repeat(100)),
+        ] {
+            on_a_small_stack(move || {
+                let e = fail(&format!("fn g(x) {{ return x }}\n fn f() {{ {body} }}\n on start() {{ f() }}"));
+                assert!(e.contains("deep"), "{e}");
+            });
+        }
+        // the depth people use
+        assert_eq!(ok("fn f(n) { return n == 0 ? 0 : 1 + f(n - 1) }\n on start() { log(f(100)) }"), ["100"]);
+    }
+
+    #[test]
+    fn values_nested_without_end_are_dropped_and_shown_safely() {
+        on_a_small_stack(|| {
+            // a history that links to the one before it, as a game could keep for hours
+            let logs = ok(
+                "on start() { var h = nil var l = [] for i in 0..100000 { h = { prev: h, n: i } l = [l] }\n\
+                 log(h.n) log(len(str(l)) < 100000) log(h == l) h = nil l = nil log(\"done\") }",
+            );
+            assert_eq!(logs, ["99999", "true", "false", "done"]);
+        });
+    }
+
+    #[test]
+    fn texts_that_would_fill_the_memory_are_errors() {
+        for line in [
+            "let l = []\n for i in 0..5000 { l.push(big) }\n log(len(l.join(\"\")))",
+            "log(len(big.replace(\"a\", big)))",
+            "log(len(format(\"{}{}{}{}{}{}{}{}{}{}{}{}\", big, big, big, big, big, big, big, big, big, big, big, big)))",
+            // each list holds the one before twice: 2^40 numbers when written out
+            "var l = [1]\n for i in 0..40 { l = [l, l] }\n log(len(str(l)))",
+        ] {
+            let e = fail(&format!("on start() {{ var big = \"a\"\n for i in 0..17 {{ big += big }}\n {line} }}"));
+            assert!(e.contains("too long"), "{line}: {e}");
+        }
+        // two values like that are compared in a moment
+        let e = run("on start() { var a = [1] var b = [1]\n for i in 0..40 { a = [a, a] b = [b, b] }\n log(a == b) }");
+        assert!(e.is_ok(), "{e:?}");
+    }
+
+    #[test]
+    fn events_may_name_more_than_the_engine_sends() {
+        let script = Rc::new(parse("script S { on hit(who, power: num, from) { log(who) log(power == nil) log(from) } }").unwrap());
+        let mut host = NullHost::new();
+        let mut inst = Instance::new(script, &mut host).unwrap();
+        inst.call_event("hit", &[Value::text("me")], &mut host).unwrap();
+        assert_eq!(host.logs, ["me", "true", "nil"]);
+    }
+
+    #[test]
+    fn indices_are_evaluated_once() {
+        let logs = ok(
+            "var calls = 0\n fn idx() { calls += 1 return 0 }\n\
+             on start() { let l = [vec3(1, 2, 3)]\n l[idx()].x += 1\n l[idx()].y = 9\n log(l[0]) log(calls) }",
+        );
+        assert_eq!(logs, ["(2, 9, 3)", "2"]);
+    }
+
+    #[test]
+    fn powers_not_and_exponents_read_as_in_mathematics() {
+        assert_eq!(
+            ok("on start() { log(-2 ** 2) log(2 ** -1) log(2 ** 3 ** 2) let x = 3 log(not x == 4) log(not true and false) log(1e3) log(2.5e-1) log(1E+2) }"),
+            ["-4", "0.5", "512", "true", "false", "1000", "0.25", "100"]
+        );
+    }
+
+    #[test]
+    fn keywords_can_name_members_and_map_keys() {
+        assert_eq!(ok("on start() { let m = { on: 1, in: 2, match: 3 }\n m.on = 5\n log(m.on + m.in + m.match) }"), ["10"]);
+    }
+
+    #[test]
+    fn operators_of_other_languages_say_what_to_use() {
+        assert!(fail("on start() { if !true { } }").contains("`not`"));
+        assert!(fail("on start() { if true && true { } }").contains("`and`"));
+        assert!(fail("on start() { if true || true { } }").contains("`or`"));
+        assert!(fail("on start() { var i = 0 i++ }").contains("`+= 1`"));
+    }
+
+    #[test]
+    fn problems_are_listed_in_the_order_of_the_file() {
+        let body: String = (0..12).map(|i| format!("on e{i}() {{ goto nowhere{i} }}\n")).collect();
+        let lines: Vec<usize> = validate(&parse(&format!("script S {{\n{body}}}")).unwrap()).iter().map(|e| e.line).collect();
+        assert_eq!(lines, (2..14).collect::<Vec<_>>());
     }
 }

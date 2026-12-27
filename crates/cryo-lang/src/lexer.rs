@@ -88,7 +88,7 @@ pub const KEYWORDS: &[&str] = &[
 
 pub const TYPES: &[&str] = &["num", "bool", "text", "vec3", "entity", "list", "map", "any"];
 
-fn keyword(s: &str) -> Option<Tok> {
+pub fn keyword(s: &str) -> Option<Tok> {
     Some(match s {
         "script" => Tok::Script,
         "prop" => Tok::Prop,
@@ -203,6 +203,22 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CryoError> {
                             i += 1;
                         }
                     }
+                    // exponent: 1e5, 2.5e-3
+                    if i < chars.len() && matches!(chars[i], 'e' | 'E') {
+                        let sign = matches!(chars.get(i + 1), Some('+' | '-')) as usize;
+                        if chars.get(i + 1 + sign).is_some_and(|c| c.is_ascii_digit()) {
+                            s.push('e');
+                            i += 1;
+                            if sign == 1 {
+                                s.push(chars[i]);
+                                i += 1;
+                            }
+                            while i < chars.len() && chars[i].is_ascii_digit() {
+                                s.push(chars[i]);
+                                i += 1;
+                            }
+                        }
+                    }
                     let n = s
                         .parse::<f64>()
                         .map_err(|_| CryoError::new(line, format!("invalid number: {s}")))?;
@@ -280,6 +296,8 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CryoError> {
                                     s.push('\\');
                                     s.push('}');
                                 }
+                                // kept in two, so that `f"\\{x}"` is a backslash and the value of x
+                                Some('\\') => s.push_str("\\\\"),
                                 Some(&c) => s.push(c),
                                 None => {
                                     return Err(CryoError::new(
@@ -350,6 +368,12 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CryoError> {
             _ => {
                 let (tok, len) = match (c, next) {
                     ('.', '.') => (Tok::DotDot, 2),
+                    // what other languages write
+                    ('&', '&') => return Err(CryoError::new(line, "use `and` instead of `&&`")),
+                    ('|', '|') => return Err(CryoError::new(line, "use `or` instead of `||`")),
+                    ('+', '+') if out.last().is_some_and(|t: &Token| matches!(t.tok, Tok::Ident(_) | Tok::RBracket)) => {
+                        return Err(CryoError::new(line, "there is no `++`; use `+= 1`"))
+                    }
                     ('-', '>') => (Tok::Arrow, 2),
                     ('+', '=') => (Tok::PlusEq, 2),
                     ('-', '=') => (Tok::MinusEq, 2),
@@ -363,6 +387,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CryoError> {
                     ('=', '=') => (Tok::Eq, 2),
                     ('=', '>') => (Tok::FatArrow, 2),
                     ('!', '=') => (Tok::Ne, 2),
+                    ('!', _) => return Err(CryoError::new(line, "use `not` instead of `!`")),
                     ('<', '=') => (Tok::Le, 2),
                     ('>', '=') => (Tok::Ge, 2),
                     ('(', _) => (Tok::LParen, 1),

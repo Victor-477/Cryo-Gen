@@ -317,7 +317,7 @@ fn from_json(j: &serde_json::Value) -> Value {
                     return Value::Vec3([0, 1, 2].map(|i| a[i].as_f64().unwrap_or(0.0)));
                 }
             }
-            Value::Map(Rc::new(std::cell::RefCell::new(o.iter().map(|(k, v)| (k.clone(), from_json(v))).collect())))
+            Value::map(o.iter().map(|(k, v)| (k.clone(), from_json(v))).collect())
         }
     }
 }
@@ -437,7 +437,7 @@ impl Host for EngineHost<'_> {
                             m.insert("id".to_string(), Value::text(&s.id));
                             m.insert("name".to_string(), Value::text(def.item(&s.id).map(|i| i.name.as_str()).unwrap_or(&s.id)));
                             m.insert("count".to_string(), Value::Num(s.count as f64));
-                            Value::Map(Rc::new(std::cell::RefCell::new(m.into_iter().collect())))
+                            Value::map(m.into_iter().collect())
                         })
                         .collect();
                     Ok(Value::list(list))
@@ -927,7 +927,7 @@ impl Host for EngineHost<'_> {
                             m.insert("distance".to_string(), Value::Num(t as f64));
                             m.insert("point".to_string(), to_v(o + d.normalize_or_zero() * t));
                             m.insert("normal".to_string(), to_v(n));
-                            Value::Map(Rc::new(std::cell::RefCell::new(m)))
+                            Value::map(m)
                         }
                         None => Value::Nil,
                     })
@@ -960,7 +960,7 @@ impl Host for EngineHost<'_> {
                             m.insert("distance".to_string(), Value::Num(t as f64));
                             m.insert("point".to_string(), to_v(o + dn * t));
                             m.insert("normal".to_string(), to_v(n));
-                            Value::Map(Rc::new(std::cell::RefCell::new(m)))
+                            Value::map(m)
                         })
                         .collect();
                     Ok(Value::list(list))

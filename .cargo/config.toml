@@ -1,0 +1,7 @@
+# Windows gives a program 1 MB of stack, the other systems 8 MB. Same everywhere: scripts that
+# call themselves too many times then end in an error, never in a crash.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "link-arg=/STACK:8388608"]
+
+[target.'cfg(all(windows, target_env = "gnu"))']
+rustflags = ["-C", "link-arg=-Wl,--stack,8388608"]
