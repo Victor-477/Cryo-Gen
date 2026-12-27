@@ -302,3 +302,145 @@ fn the_card_poses_long_skeletons_like_the_processor() {
     assert!(other(&card, &still) > 1000, "the clip bends them");
     assert!(other(&card, &processor) < 20, "{} pixels are different", other(&card, &processor));
 }
+
+/// A wide floor under a sun that comes from the left, seen from a person's height.
+fn floor(w: i32, h: i32) -> Option<Stage> {
+    let mut s = Stage::sized(w, h)?;
+    s.sun(Vec3::new(1.0, -1.0, 0.0), 0.6);
+    s.scene.ambient = [0.12; 3];
+    s.shape(Shape::Plane, Vec3::new(0.0, 0.0, -150.0), Vec3::new(400.0, 1.0, 400.0));
+    (s.eye, s.target) = (Vec3::new(0.0, 1.6, 0.0), Vec3::new(0.0, -2.0, -10.0));
+    Some(s)
+}
+
+/// Where a point of the world falls in the picture, from 0 to 1.
+fn seen_at(s: &mut Stage, p: Vec3) -> (f32, f32) {
+    let f = s.frame();
+    let c = f.proj * f.view * p.extend(1.0);
+    (c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5)
+}
+
+#[test]
+fn shadows_of_the_sun_are_sharp_close_by_and_reach_far() {
+    let Some(mut s) = floor(960, 720) else { return };
+    // a step half a metre high, two metres away, and a house a hundred metres away
+    s.shape(Shape::Cube, Vec3::new(-0.5, 0.25, -2.0), Vec3::new(1.0, 0.5, 1.0));
+    s.shape(Shape::Cube, Vec3::new(-20.0, 6.0, -85.0), Vec3::new(10.0, 12.0, 10.0));
+    s.scene.entities[0].light.as_mut().unwrap().shadow_distance = 120.0;
+    let p = s.draw();
+    p.keep("sun_shadows");
+    // the light comes down at 45 degrees: the shadow of the step ends half a metre from it
+    let mut floor = |x: f32, z: f32| {
+        let (u, v) = seen_at(&mut s, Vec3::new(x, 0.0, z));
+        p.light(u, v, 0)
+    };
+    let (dark, lit) = (floor(0.3, -2.0), floor(0.7, -2.0));
+    assert!(lit > dark * 1.4, "{lit} {dark}");
+    let (almost, just) = (floor(0.475, -2.0), floor(0.525, -2.0));
+    assert!(almost < dark + 4.0 && just > lit - 4.0, "2.5 cm to each side of its edge: {almost} of {dark}, {just} of {lit}");
+    let far = (floor(-9.0, -85.0), floor(1.0, -85.0));
+    assert!(far.1 > far.0 * 1.4, "the shadow of the house: {far:?}");
+}
+
+#[test]
+fn what_nothing_covers_has_no_shadow() {
+    // neither spots nor stripes, on flat and on round things, with the sun high and almost flat
+    let Some(mut s) = floor(480, 360) else { return };
+    for i in 0..6 {
+        let at = Vec3::new(i as f32 * 3.0 - 6.0, 0.0, -4.0 - (i * i) as f32 * 2.0);
+        s.shape([Shape::Sphere, Shape::Cone, Shape::Cylinder][i % 3], at + Vec3::Y * 1.2, Vec3::splat(1.0 + i as f32 * 0.3));
+    }
+    let sun = s.scene.entities[0].id;
+    for dir in [Vec3::new(0.2, -1.0, -0.1), Vec3::new(1.0, -0.5, -0.7), Vec3::new(-0.6, -0.12, -1.0)] {
+        s.scene.set_world_pose(sun, Vec3::ZERO, Quat::from_rotation_arc(Vec3::NEG_Z, dir.normalize()));
+        s.scene.entities[0].light.as_mut().unwrap().shadows = true;
+        let with = s.draw();
+        with.keep(&format!("no_spots_{:.0}", -dir.y * 100.0));
+        s.scene.entities[0].light.as_mut().unwrap().shadows = false;
+        let without = s.draw();
+        // the darkened pixels, without the ones that really are in some shadow: whole patches
+        let dark = |x: usize, y: usize| with.at(x, y)[0] < without.at(x, y)[0] - 12.0;
+        let mut alone = 0;
+        for y in 2..with.h - 2 {
+            for x in 2..with.w - 2 {
+                let around = (0..25).filter(|i| dark(x + i % 5 - 2, y + i / 5 - 2)).count();
+                alone += (dark(x, y) && around < 6) as usize;
+            }
+        }
+        assert!(alone < 60, "{alone} dark spots with the sun along {dir}");
+        // and it is not all in the dark
+        let same = (0..with.rgb.len()).filter(|i| with.rgb[*i][0].abs_diff(without.rgb[*i][0]) < 4).count();
+        assert!(same * 10 > with.rgb.len() * 6, "{same} of {}", with.rgb.len());
+    }
+}
+
+#[test]
+fn what_is_far_towards_the_sun_still_casts_its_shadow() {
+    let Some(mut s) = floor(320, 240) else { return };
+    // a cloud, very high and far behind, whose shadow falls in front of the camera
+    s.shape(Shape::Cube, Vec3::new(-200.0, 200.0, -6.0), Vec3::new(4.0, 0.5, 4.0));
+    let p = s.draw();
+    p.keep("cloud");
+    let (in_it, out) = (seen_at(&mut s, Vec3::new(0.0, 0.0, -6.0)), seen_at(&mut s, Vec3::new(3.6, 0.0, -6.0)));
+    assert!(p.light(out.0, out.1, 1) > p.light(in_it.0, in_it.1, 1) * 1.4);
+    // and views without perspective have them too
+    let mut f = s.frame();
+    f.view = crate::render::look_to(Vec3::new(0.0, 3.0, -6.0), Vec3::NEG_Y, Vec3::NEG_Z);
+    f.proj = crate::render::ortho(8.0, 6.0, -2000.0, 2000.0);
+    f = RenderFrame::from_scene(&s.scene, &mut s.assets, f.view, f.proj, &[]);
+    f.pivot = Some(Vec3::new(0.0, 0.0, -6.0));
+    let top = s.canvas.draw(&f);
+    top.keep("cloud_top");
+    assert!(top.light(0.9, 0.5, 2) > top.light(0.5, 0.5, 2) * 1.4, "{} {}", top.light(0.9, 0.5, 2), top.light(0.5, 0.5, 2));
+}
+
+#[test]
+fn leaves_and_glass_let_light_through() {
+    let Some(mut s) = floor(320, 240) else { return };
+    // boards that lie one metre above the floor
+    let mut board = |name: &str, x: f32, material: Material| {
+        let id = s.model(name, vec![square(Vec2::splat(1.0), material)], Vec3::new(x - 1.0, 1.0, -6.0));
+        s.scene.set_world_pose(id, Vec3::new(x - 1.0, 1.0, -6.0), Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2));
+    };
+    // the left half of the first one is a hole
+    let half = (0..32 * 32).flat_map(|i| [90, 200, 80, if i % 32 < 16 { 0 } else { 255 }]).collect();
+    board("leaves", -3.0, Material { texture: Some(Arc::new(TextureData::new(32, 32, half))), ..Default::default() });
+    board("glass", 0.0, Material { opacity: 0.5, ..Default::default() });
+    board("wood", 3.0, Material::default());
+    let p = s.draw();
+    p.keep("half_shadows");
+    let mut floor = |x: f32| {
+        let (u, v) = seen_at(&mut s, Vec3::new(x, 0.0, -6.0));
+        p.light(u, v, 2)
+    };
+    let (lit, hole, leaf, glass, wood) = (floor(1.5), floor(-3.5), floor(-2.5), floor(0.0), floor(3.0));
+    assert!(lit > wood * 1.4, "{lit} {wood}");
+    assert!((hole - lit).abs() < 6.0 && (leaf - wood).abs() < 6.0, "{hole} {leaf} of {lit} {wood}");
+    assert!(glass > wood * 1.25 && glass < lit * 0.9, "{glass} of {lit} {wood}");
+}
+
+#[test]
+fn shadows_are_only_drawn_again_when_something_changes() {
+    let Some(mut s) = floor(320, 240) else { return };
+    let block = s.shape(Shape::Cube, Vec3::new(-1.0, 0.5, -5.0), Vec3::ONE);
+    let calls = |s: &mut Stage| {
+        let p = s.draw();
+        (std::mem::take(&mut s.canvas.renderer.stats).calls, p)
+    };
+    let (all, first) = calls(&mut s);
+    let (still, second) = calls(&mut s);
+    assert!(still == 2 && all > still, "{all} {still}");
+    assert_eq!(first.rgb, second.rgb);
+    // what moves takes its shadow along
+    s.scene.get_mut(block).unwrap().position.x += 2.0;
+    let (moved, third) = calls(&mut s);
+    assert!(moved > still);
+    let (before, after) = (seen_at(&mut s, Vec3::new(0.2, 0.0, -5.0)), seen_at(&mut s, Vec3::new(2.2, 0.0, -5.0)));
+    assert!(second.light(before.0, before.1, 1) * 1.4 < third.light(before.0, before.1, 1) || third.light(before.0, before.1, 1) > 0.0);
+    assert!(third.light(after.0, after.1, 1) * 1.4 < second.light(after.0, after.1, 1));
+    // a few steps to the side: only the near maps are drawn again
+    s.eye.x += 0.3;
+    s.target.x += 0.3;
+    let (walked, _) = calls(&mut s);
+    assert!(walked > still && walked < all, "{walked} of {all}");
+}

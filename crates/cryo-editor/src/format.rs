@@ -8,14 +8,25 @@ use serde_json::Value;
 /// One change of format: makes a file of a version into one of the next.
 pub type Step = fn(&mut Value);
 
-/// Scenes. 0: until 0.25, when they did not say.
-pub const SCENE: &[Step] = &[|_| {}];
-/// Prefabs. 1: until 0.19, without links to other prefabs.
-pub const PREFAB: &[Step] = &[|_| {}, |_| {}];
+/// Scenes. 0: until 0.25, when they did not say; 1: until 0.27.
+pub const SCENE: &[Step] = &[|_| {}, farther_shadows];
+/// Prefabs. 1: until 0.19, without links to other prefabs; 2: until 0.27.
+pub const PREFAB: &[Step] = &[|_| {}, |_| {}, farther_shadows];
 /// What `save.set` keeps.
 pub const SAVE: &[Step] = &[|_| {}];
 /// `project.json`.
 pub const PROJECT: &[Step] = &[|_| {}];
+
+/// Shadows of the sun reached 26 metres unless told otherwise, as farther ones were less sharp.
+/// Where nobody chose, they reach as far as they do now.
+fn farther_shadows(v: &mut Value) {
+    for e in v.get_mut("entities").and_then(Value::as_array_mut).into_iter().flatten() {
+        let Some(light) = e.get_mut("light").and_then(Value::as_object_mut) else { continue };
+        if light.get("shadow_distance").and_then(Value::as_f64) == Some(26.0) {
+            light.remove("shadow_distance");
+        }
+    }
+}
 
 /// The version written now: one more for each step.
 pub const fn current(steps: &[Step]) -> u32 {

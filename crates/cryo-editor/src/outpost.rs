@@ -247,7 +247,6 @@ pub fn build_scene(dir: &Path) -> Scene {
         let l = e.light.as_mut().unwrap();
         l.color = [0.55, 0.68, 1.0];
         l.intensity = 0.55;
-        l.shadow_distance = 40.0;
     }
 
     // ------------------------------------------------------------ floors, roofs, walls

@@ -79,7 +79,9 @@ pub fn depth_vs() -> String {
         "{COPIES}{}",
         r#"
 uniform mat4 u_view_proj;
+out vec2 v_uv;
 void main() {
+    v_uv = a_uv;
     int copy = listed(u_first + gl_InstanceID) * 8;
     vec3 p = a_pos;
     if (u_skin >= 0) {
@@ -94,6 +96,20 @@ void main() {
 
 pub const DEPTH_FS: &str = r#"
 void main() {}
+"#;
+
+/// The same for what lets some light through: leaves with holes, glass.
+pub const CUT_FS: &str = r#"
+in vec2 v_uv;
+uniform sampler2D u_tex;
+uniform float u_opacity;
+// the order in which the pixels of each block of 4 x 4 go dark as something gets more solid
+const float order[16] = float[](0., 8., 2., 10., 12., 4., 14., 6., 3., 11., 1., 9., 15., 7., 13., 5.);
+void main() {
+    float a = texture(u_tex, v_uv).a;
+    ivec2 at = ivec2(gl_FragCoord.xy) & 3;
+    if (u_opacity > 0.998 ? a < 0.3 : a * u_opacity < (order[at.y * 4 + at.x] + 0.5) / 16.0) discard;
+}
 "#;
 
 pub const MESH_FS: &str = r#"
@@ -123,9 +139,12 @@ uniform float u_pcone[16];
 uniform int u_mode; // 0 = lit, 1 = unlit, 2 = flat colour (outline)
 uniform sampler2D u_tex;
 uniform int u_has_tex;
-uniform sampler2DShadow u_shadow;
-uniform mat4 u_light_vp;
-uniform int u_has_shadow;
+// shadows of the sun: a few maps, near to far, each of a cube lined up with the light
+uniform sampler2DArrayShadow u_sun_map;
+uniform int u_sun_maps;
+uniform mat3 u_sun_axes;
+uniform vec4 u_sun_area[4]; // the middle, and half the side
+uniform float u_sun_reach;
 uniform sampler2DShadow u_spot_shadow;
 uniform mat4 u_spot_vp[16];
 uniform int u_pshadow[16];
@@ -225,20 +244,35 @@ vec3 perturb(sampler2D map, vec3 N, vec3 p, vec2 uv) {
     return safe_normal(mat3(T * invmax, B * invmax, N) * m, N);
 }
 
-float shadow_factor(vec3 n) {
-    if (u_has_shadow == 0) return 1.0;
-    vec4 lp = u_light_vp * vec4(v_world + n * 0.06, 1.0);
-    vec3 p = lp.xyz / lp.w * 0.5 + 0.5;
-    if (p.x <= 0.0 || p.x >= 1.0 || p.y <= 0.0 || p.y >= 1.0 || p.z >= 1.0) return 1.0;
-    float texel = 1.0 / float(textureSize(u_shadow, 0).x);
-    float sum = 0.0;
-    for (int x = -1; x <= 1; x++)
-        for (int y = -1; y <= 1; y++)
-            sum += texture(u_shadow, vec3(p.xy + vec2(float(x), float(y)) * texel * 1.3, p.z - 0.0015));
-    // softens the edge of the covered area
-    vec2 e = abs(p.xy * 2.0 - 1.0);
-    float fade = smoothstep(0.85, 1.0, max(e.x, e.y));
-    return mix(sum / 9.0, 1.0, fade);
+// how much of the light of the sun gets here; `n`: where the surface looks, without its relief
+float sun_shadow(vec3 n) {
+    if (u_sun_maps == 0) return 1.0;
+    float side = float(textureSize(u_sun_map, 0).x);
+    // the place and the normal as the sun sees them (z away from it)
+    vec3 at = u_sun_axes * v_world;
+    vec3 out_ = u_sun_axes * n;
+    // the pixels of a map are flat: they stick out of a surface that is at a slant to the light, so
+    // the more slanted it is, the farther from it the map is read
+    float slant = 1.0 + 2.6 * length(out_.xy);
+    float lit = 0.0, left = 1.0;
+    for (int i = 0; i < 4; i++) {
+        if (i >= u_sun_maps) break;
+        vec4 area = u_sun_area[i];
+        vec3 p = (at - area.xyz) / area.w + out_ * slant * 2.0 / side;
+        // near the edge of a map, the next one takes over
+        float share = 1.0 - smoothstep(0.88, 0.98, max(max(abs(p.x), abs(p.y)), abs(p.z)));
+        if (share <= 0.0) continue;
+        p = p * 0.5 + 0.5;
+        float sum = 0.0;
+        for (int x = -1; x <= 1; x++)
+            for (int y = -1; y <= 1; y++)
+                sum += texture(u_sun_map, vec4(p.xy + vec2(float(x), float(y)) * 1.3 / side, float(i), p.z - 1.0 / side));
+        lit += left * share * sum / 9.0;
+        left *= 1.0 - share;
+        if (left < 0.01) break;
+    }
+    // the shadows fade away where they end
+    return mix(lit + left, 1.0, smoothstep(u_sun_reach * 0.9, u_sun_reach, length(u_cam - v_world)));
 }
 
 void main() {
@@ -269,6 +303,7 @@ void main() {
     // models can carry vertices without a normal: the face itself tells where it looks
     vec3 n = dot(v_normal, v_normal) > 1e-12 ? normalize(v_normal) : safe_normal(cross(dFdx(v_world), dFdy(v_world)), vec3(0.0, 1.0, 0.0));
     if (!gl_FrontFacing) n = -n;
+    vec3 face = n;
     if (u_blend == 1 && (u_has_normal == 1 || u_has_normal2 == 1)) {
         vec3 n_flat = u_has_normal == 1 ? perturb(u_normal_tex, n, v_world, v_uv) : n;
         vec3 n_steep = u_has_normal2 == 1 ? perturb(u_normal_tex2, n, v_world, v_uv * u_blend_scale) : n_flat;
@@ -312,8 +347,10 @@ void main() {
     vec3 col = base * (1.0 - g_metal) * amb;
     for (int i = 0; i < 4; i++) {
         if (i >= u_ndir) break;
-        float s = i == 0 ? shadow_factor(n) : 1.0;
-        col += shade(n, v, normalize(-u_ldir[i]), u_ldir_color[i], base) * s;
+        vec3 l = normalize(-u_ldir[i]);
+        // (what looks away from the light needs no shadow to be dark)
+        float s = i == 0 && dot(n, l) > 0.0 ? sun_shadow(face) : 1.0;
+        col += shade(n, v, l, u_ldir_color[i], base) * s;
     }
     for (int i = 0; i < 16; i++) {
         if (i >= u_npoints) break;
@@ -327,7 +364,7 @@ void main() {
             float c = dot(-l, u_pdir[i]);
             att *= smoothstep(u_pcone[i], mix(u_pcone[i], 1.0, 0.25), c);
         }
-        if (att > 0.0) att *= spot_shadow(i, n);
+        if (att > 0.0) att *= spot_shadow(i, face);
         col += shade(n, v, l, u_pcolor[i] * att, base);
         if (u_indirect > 0.0) {
             // light bounced off the surroundings: a soft fill around each lamp, from all sides

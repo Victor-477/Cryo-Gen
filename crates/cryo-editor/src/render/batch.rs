@@ -77,6 +77,22 @@ impl Groups {
     }
 }
 
+/// A number that tells apart the shadow of a thing: it changes when the thing moves, turns, bends
+/// or takes another shape. Adding up the marks of several things tells apart what they cast together.
+pub fn mark(item: &DrawItem) -> u64 {
+    let mut mark = match &item.mesh {
+        MeshRef::Shape(s) => *s as u64,
+        MeshRef::Model(m) => (m.id << 20) ^ m.version.rotate_left(40) ^ (1 << 63),
+    };
+    let mut mix = |n: u64| mark = (mark.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95);
+    mix(item.texture.as_ref().map_or(0, |t| t.id));
+    item.model.to_cols_array().iter().for_each(|n| mix(n.to_bits() as u64));
+    for joint in item.joints.iter().flat_map(|skins| skins.iter().flatten()) {
+        joint.to_cols_array().iter().for_each(|n| mix(n.to_bits() as u64));
+    }
+    mark
+}
+
 /// How many groups of four numbers describe a copy (see `Copy` in the shaders).
 const COPY: usize = 8;
 

@@ -349,6 +349,8 @@ impl State {
             "ultra" => f32::INFINITY,
             _ => 1500.0,
         };
+        frame.quality = crate::render::Quality::named(&self.settings.graphics);
+        frame.live = self.play.as_ref().is_some_and(|p| !p.paused);
         frame.render_scale = match std::env::var("CRYO_RENDER_SCALE").ok().and_then(|v| v.parse::<f32>().ok()) {
             Some(v) => v.clamp(0.25, 1.0),
             None => match self.settings.resolution {
@@ -878,10 +880,7 @@ impl State {
         } else if !self.editor_fx.list.is_empty() {
             self.editor_fx.clear();
         }
-        if self.cam.ortho {
-            // in orthographic views the "camera" has no useful position: shadows around the pivot
-            frame.shadow = frame.shadow.map(|(_, r)| (self.cam.pivot(), r.max(self.cam.dist)));
-        }
+        frame.pivot = Some(self.cam.pivot());
         if self.show_grid {
             frame.add_grid(40);
         }
@@ -1162,7 +1161,7 @@ impl State {
         let t = std::time::Instant::now();
         let mut frame = RenderFrame::from_scene(&self.scene, &mut self.assets, view, proj, &[]);
         self.render_cpu_ms += t.elapsed().as_secs_f32() * 1000.0;
-        self.objects_drawn = frame.items.len();
+        self.objects_drawn = frame.items.iter().filter(|i| i.in_view).count();
         self.apply_quality(&mut frame, rect.height() * ui.ctx().pixels_per_point());
         if let Some(play) = &self.play {
             frame.particles = play.rt.fx.sprites();

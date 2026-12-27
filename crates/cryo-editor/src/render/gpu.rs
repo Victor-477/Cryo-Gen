@@ -5,7 +5,7 @@ use crate::assets::{Material, ModelData, PastEdge, SubMesh, TextureData};
 use crate::scene::Shape;
 use crate::texcomp::Kind;
 use eframe::glow::{self, HasContext};
-use glam::{Mat4, Vec3};
+use glam::{Mat3, Mat4, Vec3};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -85,6 +85,12 @@ impl Program {
     pub unsafe fn vec3s(&self, gl: &glow::Context, name: &'static str, v: &[[f32; 3]]) {
         gl.uniform_3_f32_slice(self.place(gl, name).as_ref(), v.as_flattened());
     }
+    pub unsafe fn vec4s(&self, gl: &glow::Context, name: &'static str, v: &[[f32; 4]]) {
+        gl.uniform_4_f32_slice(self.place(gl, name).as_ref(), v.as_flattened());
+    }
+    pub unsafe fn mat3(&self, gl: &glow::Context, name: &'static str, m: &Mat3) {
+        gl.uniform_matrix_3_f32_slice(self.place(gl, name).as_ref(), false, &m.to_cols_array());
+    }
     pub unsafe fn mat4(&self, gl: &glow::Context, name: &'static str, m: &Mat4) {
         gl.uniform_matrix_4_f32_slice(self.place(gl, name).as_ref(), false, &m.to_cols_array());
     }
@@ -98,6 +104,28 @@ impl Program {
         self.int(gl, name, unit as i32);
         gl.active_texture(glow::TEXTURE0 + unit);
         gl.bind_texture(glow::TEXTURE_2D, picture);
+    }
+
+    /// The same, for a pile of pictures of one size.
+    pub unsafe fn pile(&self, gl: &glow::Context, name: &'static str, unit: u32, pile: Option<glow::Texture>) {
+        self.int(gl, name, unit as i32);
+        gl.active_texture(glow::TEXTURE0 + unit);
+        gl.bind_texture(glow::TEXTURE_2D_ARRAY, pile);
+    }
+}
+
+/// Makes the picture in use (of this kind) answer whether something is nearer than what it holds,
+/// instead of how near that is: what shadows are read with.
+pub unsafe fn compares(gl: &glow::Context, kind: u32) {
+    for (what, how) in [
+        (glow::TEXTURE_MIN_FILTER, glow::LINEAR),
+        (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
+        (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+        (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+        (glow::TEXTURE_COMPARE_MODE, glow::COMPARE_REF_TO_TEXTURE),
+        (glow::TEXTURE_COMPARE_FUNC, glow::LEQUAL),
+    ] {
+        gl.tex_parameter_i32(kind, what, how as i32);
     }
 }
 
@@ -259,6 +287,8 @@ struct Model {
 
 struct Picture {
     id: glow::Texture,
+    /// Solid things have holes where it is clear.
+    holes: bool,
     used: u64,
     /// Memory it takes: as plain pixels, and compressed.
     plain: usize,
@@ -378,6 +408,11 @@ impl Store {
         self.pictures.get(&t?.id).map(|p| p.id)
     }
 
+    /// Whether a picture opens holes in what is covered with it.
+    pub fn holes(&self, t: Option<&Arc<TextureData>>) -> bool {
+        t.and_then(|t| self.pictures.get(&t.id)).is_some_and(|p| p.holes)
+    }
+
     unsafe fn keep_model(&mut self, gl: &glow::Context, m: &Arc<ModelData>) {
         if let Some(known) = self.models.get_mut(&m.id) {
             known.used = self.frame;
@@ -426,7 +461,9 @@ impl Store {
         gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
         let bytes = self.tex_bytes;
         self.tex_bytes = (bytes.0 + plain, bytes.1 + packed, bytes.2 + 1);
-        self.pictures.insert(t.id, Picture { id, used: self.frame, plain, packed });
+        // (the shaders leave out what is clearer than this)
+        let holes = matches!(kind, Kind::Color) && t.rgba.chunks_exact(4).any(|p| p[3] < 77);
+        self.pictures.insert(t.id, Picture { id, holes, used: self.frame, plain, packed });
     }
 
     /// Sends a picture in a block format when the card draws it: files already compressed as they

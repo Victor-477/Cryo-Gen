@@ -379,13 +379,13 @@ pub struct Light {
     /// Casts shadows (first directional light only).
     #[serde(default = "yes")]
     pub shadows: bool,
-    /// How far around the camera the shadows reach, in metres. Larger is softer.
-    #[serde(default = "default_shadow_distance")]
+    /// How far from the camera the shadows of a directional light reach, in metres.
+    #[serde(default = "shadow_reach")]
     pub shadow_distance: f32,
 }
 
-fn default_shadow_distance() -> f32 {
-    26.0
+pub fn shadow_reach() -> f32 {
+    100.0
 }
 
 fn default_angle() -> f32 {
@@ -874,7 +874,7 @@ impl Scene {
             range: 12.0,
             angle: 35.0,
             shadows: true,
-            shadow_distance: 26.0,
+            shadow_distance: shadow_reach(),
         });
         id
     }
@@ -1276,15 +1276,16 @@ mod tests {
           "next_id": 2, "ambient": [0.3, 0.33, 0.4], "sky_top": [0.16, 0.32, 0.58], "sky_horizon": [0.66, 0.78, 0.9]
         }"#;
         let s = Scene::from_json(old).unwrap();
-        assert_eq!((s.version, s.entities.len(), s.physics_engine), (1, 1, PhysicsEngine::Classic));
+        let version = crate::format::current(crate::format::SCENE);
+        assert_eq!((s.version, s.entities.len(), s.physics_engine), (version, 1, PhysicsEngine::Classic));
         let json = s.to_json();
-        assert!(json.contains("\"version\": 1"));
+        assert!(json.contains(&format!("\"version\": {version}")));
         assert_eq!(Scene::from_json(&json).unwrap(), s);
-        let newer = json.replace("\"version\": 1", "\"version\": 99");
+        let newer = json.replace(&format!("\"version\": {version}"), "\"version\": 99");
         assert!(Scene::from_json(&newer).unwrap_err().contains("newer version"));
         // one of version 0.25, with every kind of component
         let s = Scene::from_json(include_str!("../testdata/scene-0.25.cryoscene")).unwrap();
-        assert_eq!((s.version, s.next_id, s.physics_engine), (1, 302, PhysicsEngine::Rapier));
+        assert_eq!((s.version, s.next_id, s.physics_engine), (version, 302, PhysicsEngine::Rapier));
         let named = |n: &str| s.get(s.find_by_name(n).unwrap()).unwrap();
         assert!(named("Setting Sun").light.is_some() && named("Camera").camera.is_some() && named("Flame").emitter.is_some());
         assert!(named("Hills").mesh.as_ref().unwrap().model.is_some() && named("HeroModel").mesh.as_ref().unwrap().ik.feet);
@@ -1294,6 +1295,16 @@ mod tests {
         assert_eq!((named("Guard").agent.as_ref().unwrap().speed, named("Guard").prefab.as_ref().unwrap().overrides.len()), (2.5, 1));
         assert_eq!((s.animations[0].name.as_str(), s.animations[0].markers.len()), ("Intro", 2));
         assert_eq!(Scene::from_json(&s.to_json()).unwrap(), s);
+        // the reach of the shadows that nobody had chosen follows the new one
+        assert_eq!(named("Setting Sun").light.as_ref().unwrap().shadow_distance, 46.0);
+        let reach = |version: u32, metres: f32| {
+            let mut s = Scene::empty();
+            let id = s.add_light(LightKind::Directional);
+            s.get_mut(id).unwrap().light.as_mut().unwrap().shadow_distance = metres;
+            s.version = version;
+            Scene::from_json(&s.to_json()).unwrap().get(id).unwrap().light.as_ref().unwrap().shadow_distance
+        };
+        assert_eq!((reach(1, 26.0), reach(1, 27.0), reach(2, 26.0)), (shadow_reach(), 27.0, 26.0));
         let parts = crate::prefab::parse(include_str!("../testdata/prefab-0.25.cryoprefab")).unwrap();
         assert_eq!((parts.len(), parts[1].parent), (2, Some(1)));
     }

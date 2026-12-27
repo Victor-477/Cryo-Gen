@@ -360,7 +360,6 @@ pub fn build_scene(dir: &Path) -> Scene {
         let l = e.light.as_mut().unwrap();
         l.color = [0.78, 0.83, 0.92];
         l.intensity = 0.95;
-        l.shadow_distance = 46.0;
     }
     let sky = s.add_light(LightKind::Directional);
     {

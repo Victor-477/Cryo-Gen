@@ -9,6 +9,7 @@ mod post;
 mod renderer;
 mod shaders;
 mod shapes;
+mod sun;
 
 pub use renderer::{DrawStats, Renderer};
 
@@ -21,6 +22,28 @@ pub const MAX_DIR: usize = 4;
 pub const MAX_POINT: usize = 16;
 /// Joints per skin that the graphics card takes; larger skeletons are posed by the processor.
 pub const MAX_JOINTS: usize = 1024;
+
+/// How much is asked of the graphics card.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Quality {
+    Low,
+    Medium,
+    #[default]
+    High,
+    Ultra,
+}
+
+impl Quality {
+    /// The one with this name in the settings.
+    pub fn named(name: &str) -> Quality {
+        match name {
+            "low" => Quality::Low,
+            "medium" => Quality::Medium,
+            "ultra" => Quality::Ultra,
+            _ => Quality::High,
+        }
+    }
+}
 
 pub enum MeshRef {
     Shape(Shape),
@@ -42,6 +65,7 @@ pub struct DrawItem {
     pub center: Vec3,
     pub radius: f32,
     pub in_view: bool,
+    /// Its shadow may fall on something in view.
     pub in_shadow: bool,
 }
 
@@ -90,11 +114,22 @@ pub struct RenderFrame {
     pub lines: Vec<f32>,
     /// Particles to draw.
     pub particles: Vec<crate::fx::Sprite>,
-    /// Shadows from the first directional light: (centre of the covered area, radius).
-    pub shadow: Option<(Vec3, f32)>,
+    /// The first directional light casts shadows, up to this distance from the camera.
+    pub shadow: Option<f32>,
+    /// What a view without perspective looks at: its shadows are the ones around it.
+    pub pivot: Option<Vec3>,
+    pub quality: Quality,
+    /// A game is running: a new picture follows this one right away.
+    pub live: bool,
 }
 
 impl RenderFrame {
+    /// Without perspective (Top, Front… views of the editor) things keep their size however far
+    /// they are, and the camera has no useful position.
+    pub fn flat(&self) -> bool {
+        self.proj.w_axis.w != 0.0
+    }
+
     /// Adds the lights of particle emitters (torches, campfires), keeping the ones that
     /// matter most when there are too many.
     pub fn add_fx_lights(&mut self, lights: &[crate::fx::FxLight]) {
@@ -120,7 +155,7 @@ impl RenderFrame {
         let mut items = vec![];
         let mut dir_lights = vec![];
         let mut locals = vec![];
-        let mut first_dir_shadows = None;
+        let mut shadow = None;
         // bodies for the rays of inverse kinematics (gathered once, only when needed)
         let mut rays: Option<crate::physics::RayWorld> = None;
         for e in &scene.entities {
@@ -187,7 +222,7 @@ impl RenderFrame {
                 match l.kind {
                     LightKind::Directional if dir_lights.len() < MAX_DIR => {
                         if dir_lights.is_empty() {
-                            first_dir_shadows = l.shadows.then_some(l.shadow_distance.clamp(8.0, 150.0));
+                            shadow = l.shadows.then_some(l.shadow_distance.clamp(8.0, 300.0));
                         }
                         dir_lights.push((dir, c));
                     }
@@ -209,9 +244,6 @@ impl RenderFrame {
                 }
             }
         }
-        // shadow area centred a little ahead of the camera
-        let forward = inv_view.transform_vector3(Vec3::NEG_Z).normalize_or_zero();
-        let shadow = first_dir_shadows.map(|reach| (cam_pos + forward * reach * 0.54, reach));
         // more lights than the shader takes: keep the ones that matter most to this view
         if locals.len() > MAX_POINT {
             locals.sort_by(|a, b| {
@@ -220,6 +252,18 @@ impl RenderFrame {
             });
             locals.truncate(MAX_POINT);
         }
+        let flat = proj.w_axis.w != 0.0;
+        // whose shadow may fall on what is seen: what is around the camera, or between that and the sun
+        let sun = shadow.zip(dir_lights.first().map(|l| l.0));
+        let shades = |item: &DrawItem| {
+            sun.is_some_and(|(reach, dir)| {
+                let from = item.center - cam_pos;
+                let along = from.dot(dir);
+                // (the maps cover more than what is seen: see `sun.rs`)
+                let room = reach * 2.2 + item.radius;
+                flat || along < room && (from - dir * along).length_squared() < room * room
+            })
+        };
         // skip what is outside the camera's view, and shadow casters too far to matter
         let vp = proj * view;
         let rows = [vp.row(0), vp.row(1), vp.row(2), vp.row(3)];
@@ -230,18 +274,11 @@ impl RenderFrame {
                     let n = p.truncate();
                     n.dot(item.center) + p.w >= -item.radius * n.length()
                 });
-            let in_dir_shadow = match shadow {
-                Some((c, reach)) => item.cast_shadow && item.center.distance_squared(c) < (reach * 1.8 + item.radius).powi(2),
-                None => false,
-            };
-            let in_local_shadow = item.cast_shadow
-                && locals.iter().any(|l| l.shadow && item.center.distance_squared(l.pos) < (l.range + item.radius).powi(2));
-            item.in_shadow = in_dir_shadow || in_local_shadow;
+            let near = |l: &LocalLight| l.shadow && item.center.distance_squared(l.pos) < (l.range + item.radius).powi(2);
+            item.in_shadow = item.cast_shadow && (shades(item) || locals.iter().any(near));
         }
         // far away, detailed models switch to their simpler versions; specks are skipped
         let focal = proj.y_axis.y.abs();
-        // without perspective (Top, Front… views) things keep their size however far they are
-        let flat = proj.w_axis.w != 0.0;
         for item in &mut items {
             let size = item.radius * focal / if flat { 1.0 } else { item.center.distance(cam_pos).max(0.01) };
             if size < 0.004 && !item.selected {
@@ -280,6 +317,9 @@ impl RenderFrame {
             lines: vec![],
             particles: vec![],
             shadow,
+            pivot: None,
+            quality: Quality::default(),
+            live: false,
         }
     }
 

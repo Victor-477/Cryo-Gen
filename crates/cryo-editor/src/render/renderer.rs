@@ -1,16 +1,16 @@
 //! Draws a frame: shadows, sky, meshes, particles, effects and lines.
 
-use super::batch::{describe, Groups, Run};
-use super::gpu::{bytes, stream, GpuMesh, Numbers, Program, Store, Timer};
+use super::batch::{describe, mark, Groups, Run};
+use super::gpu::{bytes, compares, stream, GpuMesh, Numbers, Program, Store, Timer};
 use super::post::Post;
 use super::shaders::*;
-use super::{look_to, ortho, DrawItem, MeshRef, RenderFrame, MAX_DIR, MAX_POINT};
+use super::sun::{self, Sun};
+use super::{look_to, DrawItem, MeshRef, RenderFrame, MAX_DIR, MAX_POINT};
 use crate::scene::Shape;
 use eframe::glow::{self, HasContext};
 use glam::{Mat4, Vec3};
 use std::cell::Cell;
 
-const SHADOW_SIZE: i32 = 2048;
 /// Shadow maps of local lights: 16 tiles of 512 x 512 (a spotlight uses one, a point light six).
 const SPOT_ATLAS: i32 = 2048;
 const SHADOW_TILES: usize = 16;
@@ -31,7 +31,9 @@ pub struct Renderer {
     timer: Timer,
     store: Store,
     mesh: Program,
+    /// Only how far things are, for shadows: solid ones, and the ones that let some light through.
     depth: Program,
+    cut: Program,
     line: Program,
     fx: Program,
     sky: Program,
@@ -41,8 +43,7 @@ pub struct Renderer {
     nothing: glow::VertexArray,
     numbers: Numbers,
     lists: Numbers,
-    /// Shadows of the sun; `None` when the card cannot do them.
-    sun: Option<(glow::Framebuffer, glow::Texture)>,
+    sun: Sun,
     /// Shadows of lamps, in tiles.
     lamps: Option<(glow::Framebuffer, glow::Texture)>,
     /// The view of each local-light shadow tile last frame: a tile whose view did not change is
@@ -88,13 +89,31 @@ impl Drawing<'_> {
         self.store.parts(&self.items[run.item].mesh)
     }
 
-    /// Everything in `runs`, only as shapes (for shadows).
-    unsafe fn shapes(&self, p: &Program, runs: &[Run], view_proj: &Mat4) {
-        p.mat4(self.gl, "u_view_proj", view_proj);
+    /// Everything in `runs`, only as shapes (for shadows): what is solid with one program, what lets
+    /// some light through with another.
+    unsafe fn shapes(&self, solid: &Program, cut: &Program, runs: &[Run], view_proj: &Mat4) {
+        let mut airy = vec![];
+        solid.choose(self.gl);
+        solid.mat4(self.gl, "u_view_proj", view_proj);
         for run in runs {
             for part in self.parts(run) {
-                self.part(p, part, run);
+                let texture = self.items[run.item].texture.as_ref().or(part.material.texture.as_ref());
+                if part.material.see_through() || self.store.holes(texture) {
+                    airy.push((run, part, self.store.picture(texture)));
+                } else {
+                    self.part(solid, part, run);
+                }
             }
+        }
+        if airy.is_empty() {
+            return;
+        }
+        cut.choose(self.gl);
+        cut.mat4(self.gl, "u_view_proj", view_proj);
+        for (run, part, picture) in airy {
+            cut.picture(self.gl, "u_tex", 0, picture.or(Some(self.store.white)));
+            cut.float(self.gl, "u_opacity", part.material.opacity);
+            self.part(cut, part, run);
         }
     }
 }
@@ -115,6 +134,7 @@ impl Renderer {
                 store: Store::new(gl)?,
                 mesh: Program::new(gl, &mesh_vs(), MESH_FS, &CORNER)?,
                 depth: Program::new(gl, &depth_vs(), DEPTH_FS, &CORNER)?,
+                cut: Program::new(gl, &depth_vs(), CUT_FS, &CORNER)?,
                 line: Program::new(gl, LINE_VS, LINE_FS, &["a_pos", "a_color"])?,
                 fx: Program::new(gl, FX_VS, FX_FS, &["a_pos", "a_color", "a_uv", "a_shape"])?,
                 sky: Program::new(gl, SKY_VS, SKY_FS, &[])?,
@@ -123,7 +143,7 @@ impl Renderer {
                 nothing: gl.create_vertex_array()?,
                 numbers: Numbers::decimal(),
                 lists: Numbers::whole(),
-                sun: shadow_map(gl, SHADOW_SIZE).ok(),
+                sun: Sun::default(),
                 lamps: shadow_map(gl, SPOT_ATLAS).ok(),
                 lamp_views: vec![],
                 post,
@@ -161,11 +181,8 @@ impl Renderer {
         let mut lists = vec![];
         let shown = groups.seen(&mut lists, |i| f.items[i].in_view);
         let chosen = groups.seen(&mut lists, |i| f.items[i].in_view && f.items[i].selected);
-        let sun_view = self.sun.and_then(|_| sun_view(f));
-        let in_sun = match sun_view {
-            Some(_) => groups.seen(&mut lists, |i| f.items[i].cast_shadow && f.items[i].in_shadow),
-            None => vec![],
-        };
+        let marks: Vec<u64> = f.items.iter().map(mark).collect();
+        let sun = self.sun.plan(gl, f, &marks, &groups, &mut lists);
         let (tiles, tile_of) = if self.lamps.is_some() { self.lamp_tiles(f, &groups, &mut lists) } else { (vec![], [-1; MAX_POINT]) };
         let glass = self.see_through(f, &mut lists);
         let numbers = self.numbers.send(gl, &mut describe(f));
@@ -188,15 +205,20 @@ impl Renderer {
         // --- shadows ---
         gl.disable(glow::CULL_FACE);
         gl.enable(glow::POLYGON_OFFSET_FILL);
-        gl.polygon_offset(2.0, 4.0);
         give_lists(&self.depth);
-        if let (Some(view), Some((fbo, _))) = (&sun_view, self.sun) {
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
-            gl.viewport(0, 0, SHADOW_SIZE, SHADOW_SIZE);
-            gl.disable(glow::SCISSOR_TEST);
-            gl.clear(glow::DEPTH_BUFFER_BIT);
-            draw.shapes(&self.depth, &in_sun, view);
+        give_lists(&self.cut);
+        if let Some(plan) = &sun {
+            // what is between the light and a map counts too, pressed against its near side
+            gl.enable(glow::DEPTH_CLAMP);
+            gl.polygon_offset(1.0, 1.0);
+            for (i, (area, casters)) in plan.areas.iter().zip(&plan.draw).enumerate() {
+                let Some(casters) = casters else { continue };
+                self.sun.begin(gl, i);
+                draw.shapes(&self.depth, &self.cut, casters, &area.view_proj(&plan.axes));
+            }
+            gl.disable(glow::DEPTH_CLAMP);
         }
+        gl.polygon_offset(2.0, 4.0);
         if let (false, Some((fbo, _))) = (tiles.is_empty(), self.lamps) {
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
             gl.enable(glow::SCISSOR_TEST);
@@ -207,7 +229,7 @@ impl Renderer {
                 gl.viewport(x, y, side, side);
                 gl.scissor(x, y, side, side);
                 gl.clear(glow::DEPTH_BUFFER_BIT);
-                draw.shapes(&self.depth, casters, &tile.view_proj);
+                draw.shapes(&self.depth, &self.cut, casters, &tile.view_proj);
             }
         }
         gl.disable(glow::POLYGON_OFFSET_FILL);
@@ -233,7 +255,7 @@ impl Renderer {
         // --- meshes ---
         let p = &self.mesh;
         give_lists(p);
-        self.send_light(gl, f, sun_view, &tiles, &tile_of, post_on);
+        self.send_light(gl, f, sun.as_ref(), &tiles, &tile_of, post_on);
         for run in &shown {
             self.two_sided(gl, &f.items[run.item]);
             for part in draw.parts(run).iter().filter(|part| !part.material.see_through()) {
@@ -278,6 +300,7 @@ impl Renderer {
         for unit in (0..11).rev() {
             gl.active_texture(glow::TEXTURE0 + unit);
             gl.bind_texture(glow::TEXTURE_2D, None);
+            gl.bind_texture(glow::TEXTURE_2D_ARRAY, None);
         }
 
         if let (Some(post), Some(target)) = (&self.post, target) {
@@ -364,7 +387,7 @@ impl Renderer {
     }
 
     /// Tells the program of the meshes about the camera, the lights and the shadows.
-    unsafe fn send_light(&self, gl: &glow::Context, f: &RenderFrame, sun: Option<Mat4>, tiles: &[Tile], tile_of: &[i32], post_on: bool) {
+    unsafe fn send_light(&self, gl: &glow::Context, f: &RenderFrame, sun: Option<&sun::Plan>, tiles: &[Tile], tile_of: &[i32], post_on: bool) {
         let p = &self.mesh;
         p.mat4(gl, "u_view_proj", &(f.proj * f.view));
         p.vec3(gl, "u_cam", f.cam_pos.to_array());
@@ -396,11 +419,14 @@ impl Renderer {
         if !tiles.is_empty() {
             p.mat4s(gl, "u_spot_vp[0]", &tiles.iter().map(|t| t.view_proj).collect::<Vec<_>>());
         }
-        let map = |m: Option<(glow::Framebuffer, glow::Texture)>| m.or(self.sun).map(|m| m.1);
-        p.picture(gl, "u_shadow", 1, map(self.sun));
-        p.picture(gl, "u_spot_shadow", 2, map(self.lamps));
-        p.int(gl, "u_has_shadow", sun.is_some() as i32);
-        p.mat4(gl, "u_light_vp", &sun.unwrap_or_default());
+        p.picture(gl, "u_spot_shadow", 2, self.lamps.map(|m| m.1));
+        p.pile(gl, "u_sun_map", 1, self.sun.texture());
+        p.int(gl, "u_sun_maps", sun.map_or(0, |s| s.areas.len() as i32));
+        if let Some(s) = sun {
+            p.mat3(gl, "u_sun_axes", &s.axes);
+            p.vec4s(gl, "u_sun_area[0]", &s.areas.iter().map(|a| a.middle.extend(a.half).to_array()).collect::<Vec<_>>());
+            p.float(gl, "u_sun_reach", s.reach);
+        }
         p.float(gl, "u_outline", 0.0);
     }
 
@@ -516,20 +542,6 @@ impl Renderer {
     }
 }
 
-/// The view of the sun over the area it shades (moved by whole pixels of the shadow map, so that
-/// edges do not swim while the camera moves).
-fn sun_view(f: &RenderFrame) -> Option<Mat4> {
-    let ((center, radius), (dir, _)) = (f.shadow?, f.dir_lights.first()?);
-    let light_view = look_to(Vec3::ZERO, *dir, Vec3::Y);
-    let texel = (2.0 * radius) / SHADOW_SIZE as f32;
-    let mut lc = light_view.transform_point3(center);
-    lc.x = (lc.x / texel).floor() * texel;
-    lc.y = (lc.y / texel).floor() * texel;
-    let snapped = light_view.inverse().transform_point3(lc);
-    let eye = snapped - *dir * radius * 2.0;
-    Some(ortho(radius, radius, 0.1, radius * 4.0) * look_to(eye, *dir, Vec3::Y))
-}
-
 /// A square picture that keeps only depth, and compares it when read.
 unsafe fn shadow_map(gl: &glow::Context, size: i32) -> Result<(glow::Framebuffer, glow::Texture), String> {
     let before = gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
@@ -537,16 +549,7 @@ unsafe fn shadow_map(gl: &glow::Context, size: i32) -> Result<(glow::Framebuffer
     gl.bind_texture(glow::TEXTURE_2D, Some(tex));
     let nothing = glow::PixelUnpackData::Slice(None);
     gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::DEPTH_COMPONENT24 as i32, size, size, 0, glow::DEPTH_COMPONENT, glow::FLOAT, nothing);
-    for (what, how) in [
-        (glow::TEXTURE_MIN_FILTER, glow::LINEAR),
-        (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
-        (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
-        (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
-        (glow::TEXTURE_COMPARE_MODE, glow::COMPARE_REF_TO_TEXTURE),
-        (glow::TEXTURE_COMPARE_FUNC, glow::LEQUAL),
-    ] {
-        gl.tex_parameter_i32(glow::TEXTURE_2D, what, how as i32);
-    }
+    compares(gl, glow::TEXTURE_2D);
     let fbo = gl.create_framebuffer()?;
     gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
     gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::DEPTH_ATTACHMENT, glow::TEXTURE_2D, Some(tex), 0);

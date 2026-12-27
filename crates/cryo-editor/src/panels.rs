@@ -579,9 +579,9 @@ impl State {
                         });
                         if l.shadows {
                             row(ui, tr!("Shadow reach", "Alcance da sombra"), |ui| {
-                                ui.add(egui::Slider::new(&mut l.shadow_distance, 8.0..=150.0).suffix(" m")).on_hover_text(tr!(
-                                    "How far from the camera shadows are drawn. Larger covers more of the scene but is less sharp.",
-                                    "Até que distância da câmera as sombras aparecem. Maior cobre mais da cena, com menos nitidez."
+                                ui.add(egui::Slider::new(&mut l.shadow_distance, 8.0..=300.0).suffix(" m")).on_hover_text(tr!(
+                                    "How far from the camera shadows are drawn. Near the camera they are always sharp; a shorter reach makes them a little sharper still, and costs less.",
+                                    "Até que distância da câmera as sombras aparecem. Perto da câmera são sempre nítidas; um alcance menor as deixa um pouco mais nítidas e custa menos."
                                 ))
                             });
                         }
@@ -859,7 +859,7 @@ impl State {
                             range: 10.0,
                             angle: 35.0,
                             shadows: true,
-                            shadow_distance: 26.0,
+                            shadow_distance: crate::scene::shadow_reach(),
                         });
                         ui.close();
                     }

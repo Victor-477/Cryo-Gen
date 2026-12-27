@@ -225,7 +225,7 @@ footer { margin-top: 70px; color: var(--muted); font-size: .86rem; border-top: 1
 <div class="table-wrap"><table>
 <tr><th>Component</th><th>Settings</th></tr>
 <tr><td><b>Mesh</b></td><td>A primitive (cube, sphere, plane, cylinder, cone, capsule) or an imported model; texture, colour, shininess, unlit, casts shadow.</td></tr>
-<tr><td><b>Light</b></td><td>Directional, point or spot; colour, intensity, range, cone angle, shadows.</td></tr>
+<tr><td><b>Light</b></td><td>Directional, point or spot; colour, intensity, range, cone angle, shadows. The first directional light casts the shadows of the sun, up to its <b>Shadow reach</b> (100 m unless you change it): they are fine near the camera and coarser far away, and fade out where they end. Leaves with holes in their texture cast shadows with holes, and see-through things lighter ones.</td></tr>
 <tr><td><b>Camera</b></td><td>Field of view, near and far planes. The first camera in the scene is the game camera.</td></tr>
 <tr><td><b>Physics</b></td><td>Static or dynamic body; box or sphere collider; trigger; gravity, bounciness, friction.</td></tr>
 <tr><td><b>Cryo Script</b></td><td>A <code>.cryo</code> file plus the values of its <code>prop</code> fields.</td></tr>
@@ -886,6 +886,7 @@ color = 1 1 1</code></pre>
 <ul>
   <li><b>Window &gt; Graphics quality</b> (and the pause menu in exported games): <b>High</b> uses every effect, <b>Medium</b> drops screen-space reflections, <b>Low</b> drops post-processing and the shadows of local lights.</li>
   <li>Models over 2500 triangles get two simpler versions automatically, used when they are far away; animated models keep their skeleton in them. Tiny far objects are skipped.</li>
+  <li>The shadows of the sun are kept in four maps (three on Medium and Low), from what is near the camera to what is far, and each is drawn again only when what it shows changes.</li>
   <li>Lamps only light the objects they can reach, the shadows of lamps that stay still are redrawn every other frame, and the renderer asks the graphics driver for each shader setting once instead of every frame.</li>
   <li><b>Window &gt; Frame rate limit</b> (and the pause menu): 30, 60, 120 or no limit; 60 by default. A lower limit keeps the computer cooler and quieter. "No limit" also turns off the screen's own sync the next time the program starts.</li>
   <li>On very dense screens (Retina, 4K) the 3D picture is drawn up to 1500 lines high on High, 1200 on Medium and 900 on Low (Ultra draws every pixel), then enlarged to the window with a sharp filter; the interface stays sharp. Options &gt; Sharpness can raise it. <code>CRYO_RENDER_SCALE=1</code> forces full size.</li>
@@ -1000,7 +1001,7 @@ cargo build --profile dist               <span class="c"># the shipped build (th
   <li>Materials: the maps of a material share one set of texture coordinates; a map that uses another set is left out. Clear coat, cloth, glass that bends light and other extras of glTF are not read.</li>
   <li>Bounced light is computed from what is on screen: light from things outside the view, or hidden behind others, does not bounce.</li>
   <li>Terrains blend two textures by slope (gentle ground and steep rock); there is no painting of texture layers yet.</li>
-  <li>Shadows come from the first directional light and from the local lights nearest the camera (16 shadow tiles: a spotlight uses one, a point light six).</li>
+  <li>Shadows come from the first directional light (up to 300 m from the camera) and from the local lights nearest the camera (16 shadow tiles: a spotlight uses one, a point light six).</li>
   <li>Up to 4 directional lights, and the 16 point/spot lights closest to the camera, are used in each view.</li>
   <li>Mesh colliders are for static bodies. The classic physics uses a simplified model for rotating bodies (stacks of boxes are not stable): choose Rapier in Scene settings for that; joints, the character controller and CCD need Rapier.</li>
   <li>FBX files with animations only (no mesh, as Mixamo's "without skin" downloads) cannot be added to another model yet; morph targets in FBX are not read. Basis Universal <code>.ktx2</code> textures are not supported (BC formats are).</li>
