@@ -657,29 +657,30 @@ impl State {
 
         // --- shortcuts ---
         if resp.hovered() && !typing && !flying {
-            let pressed = |k: Key| ctx.input(|i| i.key_pressed(k));
-            if pressed(Key::F) {
-                if cmd && shift {
+            let keys = crate::input::Strokes::of(&ctx);
+            for (_, m) in keys.0.iter().filter(|k| k.0 == Key::F) {
+                if m.command && m.shift {
                     self.align_game_camera_to_view();
-                } else if !cmd {
+                } else if !m.command {
                     self.focus_selected();
                 }
             }
-            if pressed(Key::Home) {
+            if keys.pressed(Key::Home) {
                 self.frame_all();
             }
-            if pressed(Key::O) && !cmd {
+            if keys.plain(Key::O) {
                 self.cam.ortho = !self.cam.ortho;
                 if !self.cam.ortho {
                     self.cam.view_name.clear();
                 }
             }
             for (i, key) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4].into_iter().enumerate() {
-                if pressed(key) {
-                    if cmd {
-                        self.cam.bookmarks[i] = Some(self.cam.pose());
-                        self.info(tr!("Camera bookmark {} saved.", "Marcador de câmera {} salvo.", i + 1));
-                    } else if let Some(p) = self.cam.bookmarks[i] {
+                if keys.cmd(key) {
+                    self.cam.bookmarks[i] = Some(self.cam.pose());
+                    self.info(tr!("Camera bookmark {} saved.", "Marcador de câmera {} salvo.", i + 1));
+                } else if keys.plain(key) && self.mesh_edit.is_none() {
+                    // (while editing a mesh, 1 to 3 choose vertices, edges or faces)
+                    if let Some(p) = self.cam.bookmarks[i] {
                         self.cam.animate_to(p);
                     }
                 }
@@ -696,6 +697,8 @@ impl State {
         let resp = ui.allocate_rect(rect, Sense::click_and_drag());
         let ctx = ui.ctx().clone();
         let alt = ctx.input(|i| i.modifiers.alt);
+        let held = crate::input::click_modifiers(&ctx);
+        let adding = held.shift || held.command;
         let delta = resp.drag_delta();
 
         self.camera_input(ui, &resp, rect);
@@ -820,7 +823,7 @@ impl State {
             }
             if let (Some(from), Some(to)) = (self.marquee.take(), resp.interact_pointer_pos()) {
                 let inside = self.objects_in(vp, rect, Rect::from_two_pos(from, to));
-                self.select_with(inside, ctx.input(|i| i.modifiers.shift || i.modifiers.command));
+                self.select_with(inside, adding);
             }
         }
 
@@ -829,8 +832,7 @@ impl State {
             if resp.clicked() && hovered_axis.is_none() && widget_hover.is_none() {
                 if let Some(p) = resp.interact_pointer_pos() {
                     let (o, d) = screen_ray(vp, rect, p);
-                    let add = ctx.input(|i| i.modifiers.shift || i.modifiers.command);
-                    self.mesh_click(o, d, p, vp, rect, add);
+                    self.mesh_click(o, d, p, vp, rect, adding);
                 }
             }
             if resp.hovered() {
@@ -840,7 +842,7 @@ impl State {
             if let Some(p) = resp.interact_pointer_pos() {
                 let (o, d) = screen_ray(vp, rect, p);
                 let hit = self.pick(o, d, if self.cam.ortho { f32::NEG_INFINITY } else { 0.0 });
-                if ctx.input(|i| i.modifiers.shift || i.modifiers.command) {
+                if adding {
                     if let Some(id) = hit {
                         self.select_toggle(id);
                     }

@@ -505,7 +505,7 @@ impl State {
                         .on_hover_text(format!("{:.2} s", key.t));
                     let selected = self.timeline.selected_key == Some((ti, ki)) || self.timeline.extra_keys.contains(&(ti, ki));
                     diamond(&painter, c, 6.0, if selected { ACCENT } else { Color32::from_rgb(230, 190, 90) }, selected);
-                    let shift = ui.input(|i| i.modifiers.shift);
+                    let shift = crate::input::click_modifiers(ui.ctx()).shift;
                     if resp.clicked() && shift {
                         if let Some(p) = self.timeline.extra_keys.iter().position(|k| *k == (ti, ki)) {
                             self.timeline.extra_keys.remove(p);

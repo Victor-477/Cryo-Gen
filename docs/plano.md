@@ -1,11 +1,11 @@
 # Plano de desenvolvimento da Cryo Engine
 
 Escrito em 27/12/2026, depois de ler toda a engine, testar os recursos e corrigir os erros encontrados
-(a lista está em [release-notes.md](release-notes.md)). Parte da versão 0.25.0-beta.
+(a lista está em [release-notes.md](release-notes.md)). Parte da versão 0.25.0-beta; a 0.26 está pronta.
 
 **Como ler.** Cada item diz o que falta hoje, o que fazer e quando está pronto. Tamanho relativo:
 **P** (um ou dois arquivos), **M** (um módulo), **G** (vários módulos ou formato de arquivo novo).
-"Melhoria" mexe em algo que já existe; "Novo" cria um recurso.
+"Melhoria" mexe em algo que já existe; "Novo" cria um recurso. ✅ marca o que já está pronto.
 
 ## A ordem, em resumo
 
@@ -27,15 +27,15 @@ Se só der para fazer cinco coisas, sugiro: **1.1** (salvamento automático), **
 
 | # | Item | Hoje | O que fazer | Pronto quando | Tam. |
 |---|---|---|---|---|---|
-| 1.1 | **Salvamento automático** (novo) | O editor pergunta antes de fechar com trabalho não salvo, mas uma queda de energia perde tudo desde o último Ctrl+S | Cópia da cena e do script aberto a cada 2 minutos em `.cryo/autosave`; oferecer a recuperação ao abrir | Um teste mata o editor com mudanças e as recupera na abertura seguinte | M |
-| 1.2 | **Seleção múltipla** (novo) | Só um objeto por vez (`selected: Option<u64>`) | Ctrl/Shift+clique e retângulo na Cena; mover, girar, duplicar, apagar e agrupar juntos; Inspetor edita o que é comum | Mover 10 objetos é um único passo de desfazer | G |
-| 1.3 | **Encaixe** (novo) | Mover, girar e escalar são sempre livres | Ctrl ao arrastar encaixa em 0,5 m / 15° / 0,1 (ajustável); "encostar no chão"; alinhar | Peças de parede de 2 m se juntam sem fresta | P |
-| 1.4 | **Desfazer por diferenças** (melhoria) | Cada passo guarda a cena inteira em JSON, até 200 (Ashen Keep: 240 KB × 200 ≈ 48 MB), e compara a cena toda a cada quadro parado | Guardar só as entidades que mudaram; marcar mudanças em vez de comparar; dar nome aos passos | Mesmo comportamento nos testes atuais, com memória proporcional ao que mudou | M |
-| 1.5 | **Formato com versão** (melhoria) | Cenas, prefabs e saves não dizem a versão que os escreveu | Campo `version` e uma função de conversão por mudança de formato; aviso ao abrir algo mais novo que o editor | Cenas da 0.25 abrem por um conversor testado | P |
-| 1.6 | **Edição de prefab isolada** (melhoria) | Prefabs são editados por uma cópia dentro de uma cena | Duplo clique abre o prefab sozinho, com botão de voltar; salvar aplica em todas as cópias | Editar um prefab sem ter uma cena com ele | M |
-| 1.7 | **Projeto com cena inicial** (melhoria) | A exportação usa a cena que estiver aberta | `project.json`: título, ícone, versão, cena inicial; janela "Configurações do projeto" | Exportar com qualquer cena aberta gera o mesmo jogo | P |
-| 1.8 | **Exportação por linha de comando** (novo) | Só pelo menu | `cryo Projeto --export pasta [--runtime cryo.exe]`, com código de saída | O CI exporta os três exemplos | P |
-| 1.9 | **CI mais completo** (melhoria) | Testa só na `main` e em pull requests, e nunca abre a janela | Abrir os exemplos com Xvfb por alguns segundos no Linux; rodar passeios aleatórios com sementes novas toda noite | Uma tela preta ou um erro no log reprova o CI | P |
+| 1.1 ✅ | **Salvamento automático** (novo) | O editor pergunta antes de fechar com trabalho não salvo, mas uma queda de energia perde tudo desde o último Ctrl+S | Cópia da cena e do script aberto a cada 2 minutos em `.cryo/autosave`; oferecer a recuperação ao abrir | Um teste mata o editor com mudanças e as recupera na abertura seguinte | M |
+| 1.2 ✅ | **Seleção múltipla** (novo) | Só um objeto por vez (`selected: Option<u64>`) | Ctrl/Shift+clique e retângulo na Cena; mover, girar, duplicar, apagar e agrupar juntos; Inspetor edita o que é comum | Mover 10 objetos é um único passo de desfazer | G |
+| 1.3 ✅ | **Encaixe** (novo) | Mover, girar e escalar são sempre livres | Ctrl ao arrastar encaixa em 0,5 m / 15° / 0,1 (ajustável); "encostar no chão"; alinhar | Peças de parede de 2 m se juntam sem fresta | P |
+| 1.4 ✅ | **Desfazer por diferenças** (melhoria) | Cada passo guarda a cena inteira em JSON, até 200 (Ashen Keep: 240 KB × 200 ≈ 48 MB), e compara a cena toda a cada quadro parado | Guardar só as entidades que mudaram; marcar mudanças em vez de comparar; dar nome aos passos | Mesmo comportamento nos testes atuais, com memória proporcional ao que mudou | M |
+| 1.5 ✅ | **Formato com versão** (melhoria) | Cenas, prefabs e saves não dizem a versão que os escreveu | Campo `version` e uma função de conversão por mudança de formato; aviso ao abrir algo mais novo que o editor | Cenas da 0.25 abrem por um conversor testado | P |
+| 1.6 ✅ | **Edição de prefab isolada** (melhoria) | Prefabs são editados por uma cópia dentro de uma cena | Duplo clique abre o prefab sozinho, com botão de voltar; salvar aplica em todas as cópias | Editar um prefab sem ter uma cena com ele | M |
+| 1.7 ✅ | **Projeto com cena inicial** (melhoria) | A exportação usa a cena que estiver aberta | `project.json`: título, ícone, versão, cena inicial; janela "Configurações do projeto" | Exportar com qualquer cena aberta gera o mesmo jogo | P |
+| 1.8 ✅ | **Exportação por linha de comando** (novo) | Só pelo menu | `cryo Projeto --export pasta [--runtime cryo.exe]`, com código de saída | O CI exporta os três exemplos | P |
+| 1.9 ✅ | **CI mais completo** (melhoria) | Testa só na `main` e em pull requests, e nunca abre a janela | Abrir os exemplos com Xvfb por alguns segundos no Linux; rodar passeios aleatórios com sementes novas toda noite | Uma tela preta ou um erro no log reprova o CI | P |
 
 ## 0.27: linguagem Cryo e editor de scripts
 

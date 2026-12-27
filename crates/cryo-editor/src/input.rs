@@ -11,9 +11,56 @@
 //! list its own in `input.json`; the player can change them in the pause menu (Controls), and
 //! those changes are kept in the user's settings.
 
+use eframe::egui;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+
+/// The keys pressed in this frame, each with the modifiers (Ctrl, Shift...) held at that
+/// instant. At the end of a slow frame Ctrl may be up again: read there, a quick Ctrl+S would
+/// be lost.
+pub struct Strokes(pub Vec<(egui::Key, egui::Modifiers)>);
+
+impl Strokes {
+    pub fn of(ctx: &egui::Context) -> Strokes {
+        ctx.input(|i| {
+            Strokes(
+                i.events
+                    .iter()
+                    .filter_map(|e| match e {
+                        egui::Event::Key { key, pressed: true, modifiers, .. } => Some((*key, *modifiers)),
+                        _ => None,
+                    })
+                    .collect(),
+            )
+        })
+    }
+
+    pub fn pressed(&self, key: egui::Key) -> bool {
+        self.0.iter().any(|k| k.0 == key)
+    }
+
+    /// Pressed with Ctrl (Cmd on macOS).
+    pub fn cmd(&self, key: egui::Key) -> bool {
+        self.0.iter().any(|k| k.0 == key && k.1.command)
+    }
+
+    /// Pressed without Ctrl.
+    pub fn plain(&self, key: egui::Key) -> bool {
+        self.0.iter().any(|k| k.0 == key && !k.1.command)
+    }
+}
+
+/// The modifiers held when the mouse button of this frame was pressed or let go.
+pub fn click_modifiers(ctx: &egui::Context) -> egui::Modifiers {
+    ctx.input(|i| {
+        let click = i.events.iter().rev().find_map(|e| match e {
+            egui::Event::PointerButton { modifiers, .. } => Some(*modifiers),
+            _ => None,
+        });
+        click.unwrap_or(i.modifiers)
+    })
+}
 
 /// One name a game reads (`input.down("space")`), with what the player can press for it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

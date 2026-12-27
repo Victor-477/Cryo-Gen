@@ -1091,6 +1091,37 @@ fn a_prefab_being_edited_is_recovered_too() {
     assert_eq!(b.st().scene.get(top).unwrap().mesh.as_ref().unwrap().shininess, 0.31);
 }
 
+/// On a slow computer Ctrl may be pressed and let go within a single frame.
+#[test]
+fn shortcuts_and_clicks_work_when_ctrl_is_let_go_in_the_same_frame() {
+    let mut b = Bot::new("quickkeys");
+    let ids: Vec<u64> = (0..2).map(|i| b.st().scene.add_empty(&format!("Quick{i}"))).collect();
+    b.st().scene.entities.retain(|e| ids.contains(&e.id));
+    b.frames(2);
+    assert!(b.st().scene_dirty());
+    let ctrl = Modifiers::COMMAND | Modifiers::CTRL;
+    let quick = |key| [true, false].map(|pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: ctrl }).to_vec();
+    b.frame(quick(Key::S));
+    b.frames(2);
+    assert!(!b.st().scene_dirty(), "saved");
+    for name in ["One", "Two", "Three"] {
+        b.st().scene.get_mut(ids[0]).unwrap().name = name.into();
+        b.frames(2);
+    }
+    // three times in one frame
+    b.frame((0..3).flat_map(|_| quick(Key::Z)).collect());
+    b.frames(1);
+    assert_eq!(b.st().scene.get(ids[0]).unwrap().name, "Quick0");
+    // Ctrl+click in one frame, in the Hierarchy
+    b.click("○ Quick0");
+    let at = b.find("○ Quick1").unwrap().center();
+    let button = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: ctrl };
+    b.frame(vec![Event::PointerMoved(at)]);
+    b.frame(vec![button(true), button(false)]);
+    b.frames(1);
+    assert_eq!(b.st().selection().len(), 2);
+}
+
 #[test]
 fn files_dragged_from_content_land_under_the_pointer() {
     let mut b = Bot::new("dragcontent");

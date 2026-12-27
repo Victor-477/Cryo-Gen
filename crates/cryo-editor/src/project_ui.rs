@@ -61,6 +61,7 @@ impl State {
         egui::Window::new(tr!("Project settings", "Configurações do projeto"))
             .open(&mut open)
             .default_width(460.0)
+            .default_pos(ctx.content_rect().center() - egui::vec2(230.0, 180.0))
             .resizable(false)
             .collapsible(false)
             .show(ctx, |ui| {

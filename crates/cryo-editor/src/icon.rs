@@ -98,13 +98,17 @@ pub fn window(icon: &RgbaImage) -> egui::IconData {
 
 /// An `.ico` file: what Windows programs carry.
 pub fn ico(icon: &RgbaImage) -> Vec<u8> {
-    let sizes = [256u32, 64, 48, 32, 24, 16];
+    // (inside a program each picture, and the list of them, starts where the one before ends:
+    // with seven sizes and whole blocks of 8 bytes all of them are aligned)
+    let sizes = [256u32, 128, 64, 48, 32, 24, 16];
     let pictures: Vec<Vec<u8>> = sizes
         .iter()
         .map(|&side| {
             let small = sized(icon, side);
             if side == 256 {
-                return png(&small);
+                let mut out = png(&small);
+                out.resize(out.len().next_multiple_of(8), 0); // (after the end of the picture)
+                return out;
             }
             // the small ones as bitmaps, bottom row first, which every part of Windows reads;
             // the mask after it (all zeros) is not used with 32 bits a pixel
@@ -166,11 +170,23 @@ fn numbers(version: &str) -> [u16; 4] {
 
 /// A Windows program with another icon, and the details its Properties show.
 pub fn brand_exe(exe: Vec<u8>, icon: &RgbaImage, title: &str, version: &str, author: &str) -> Result<Vec<u8>, String> {
+    use editpe::constants::{RT_GROUP_ICON, RT_ICON};
     use editpe::types::VersionU32;
+    use editpe::ResourceEntryName;
     let mut program = editpe::Image::parse(exe).map_err(|e| e.to_string())?;
     let mut res = program.resource_directory().cloned().unwrap_or_default();
-    res.remove_main_icon().map_err(|e| e.to_string())?;
+    // the engine's own icons go
+    for kind in [RT_ICON, RT_GROUP_ICON] {
+        res.root_mut().remove(ResourceEntryName::ID(kind as u32));
+    }
     res.set_main_icon(ico(icon)).map_err(|e| e.to_string())?;
+    // known by a number instead of a name: names are written before the data and would leave all
+    // of it out of alignment
+    if let Some(group) = res.root_mut().get_mut(ResourceEntryName::ID(RT_GROUP_ICON as u32)).and_then(|g| g.as_table_mut()) {
+        if let Some(main) = group.remove(ResourceEntryName::from_string("MAINICON")) {
+            group.insert(ResourceEntryName::ID(1), main);
+        }
+    }
     let n = numbers(version);
     let version = if version.trim().is_empty() { "1.0" } else { version.trim() };
     // (each part of a version is half of a number)
@@ -222,10 +238,10 @@ mod tests {
         let icon = cryo();
         let file = ico(&icon);
         let word = |at: usize| u32::from_le_bytes(file[at..at + 4].try_into().unwrap()) as usize;
-        assert_eq!(&file[..6], &[0, 0, 1, 0, 6, 0]);
-        for i in 0..6 {
+        assert_eq!(&file[..6], &[0, 0, 1, 0, 7, 0]);
+        for i in 0..7 {
             let (size, at) = (word(6 + i * 16 + 8), word(6 + i * 16 + 12));
-            assert!(at + size <= file.len());
+            assert!(at + size <= file.len() && size % 8 == 0);
             if i == 0 {
                 assert_eq!(&file[at + 1..at + 4], b"PNG");
             } else {
@@ -233,7 +249,7 @@ mod tests {
                 assert_eq!((word(at), word(at + 4), word(at + 8)), (40, side, side * 2));
                 assert_eq!(size, 40 + side * side * 4 + side.div_ceil(32) * 4 * side);
             }
-            if i == 5 {
+            if i == 6 {
                 assert_eq!(at + size, file.len());
             }
         }

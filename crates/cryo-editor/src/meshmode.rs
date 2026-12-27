@@ -945,14 +945,11 @@ impl State {
             return false;
         }
         use egui::Key;
-        let cmd = ctx.input(|i| i.modifiers.command);
-        let pressed = |k: Key| ctx.input(|i| i.key_pressed(k));
-        if cmd && pressed(Key::Z) {
+        let keys = crate::input::Strokes::of(ctx);
+        let pressed = |k: Key| keys.plain(k);
+        if keys.cmd(Key::Z) {
             self.mesh_undo();
             return true;
-        }
-        if cmd {
-            return false;
         }
         for (key, op) in [
             (Key::X, "extrude"),

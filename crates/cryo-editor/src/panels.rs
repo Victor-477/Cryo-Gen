@@ -269,7 +269,8 @@ impl State {
         });
 
         if let Some(id) = clicked {
-            let (add, range) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
+            let held = crate::input::click_modifiers(ui.ctx());
+            let (add, range) = (held.command, held.shift);
             let place = |id: u64| listed.iter().position(|x| *x == id);
             match (self.selected.and_then(place), place(id)) {
                 (Some(a), Some(b)) if range => {

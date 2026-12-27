@@ -77,13 +77,14 @@ footer { margin-top: 70px; color: var(--muted); font-size: .86rem; border-top: 1
 <div class="layout">
 <nav>
   <a class="brand" href="#top">❄ Cryo Engine</a>
-  <div class="version">Documentation · 0.25.0-beta</div>
+  <div class="version">Documentation · 0.26.0-beta</div>
   <h4>Start</h4>
   <a class="item" href="#top">Overview</a>
   <a class="item" href="#install">Download and install</a>
   <a class="item" href="#first-steps">First steps</a>
   <h4>Editor</h4>
   <a class="item" href="#editor">The interface</a>
+  <a class="item" href="#several">Several objects at once</a>
   <a class="item" href="#camera">Camera controls</a>
   <a class="item" href="#components">Entities and components</a>
   <a class="item" href="#import">Importing assets</a>
@@ -112,7 +113,8 @@ footer { margin-top: 70px; color: var(--muted); font-size: .86rem; border-top: 1
   <a class="item" href="#example">Example: Frostpeak Isles</a>
   <a class="item" href="#ashen">Example: Ashen Keep</a>
   <a class="item" href="#outpost">Example: Outpost Kestrel</a>
-  <a class="item" href="#export">Exporting a game</a>
+  <a class="item" href="#export">Project settings and export</a>
+  <a class="item" href="#cli">Command line</a>
   <a class="item" href="#source">Building from source</a>
   <a class="item" href="#limits">Known limits</a>
   <button id="theme" type="button">Switch theme</button>
@@ -162,11 +164,11 @@ footer { margin-top: 70px; color: var(--muted); font-size: .86rem; border-top: 1
 <h2 id="editor">The interface</h2>
 <div class="table-wrap"><table>
 <tr><th>Panel</th><th>What it is for</th></tr>
-<tr><td><b>Hierarchy</b></td><td>Every entity in the scene, as a tree. Drag one onto another to parent it. Right-click to duplicate or delete.</td></tr>
-<tr><td><b>Scene</b></td><td>The 3D workspace: select by clicking, move/rotate/scale with gizmos, navigate with the editor camera.</td></tr>
+<tr><td><b>Hierarchy</b></td><td>Every entity in the scene, as a tree. Drag one onto another to parent it. Right-click to duplicate, group or delete.</td></tr>
+<tr><td><b>Scene</b></td><td>The 3D workspace: select by clicking or by dragging a box, move/rotate/scale with gizmos, navigate with the editor camera.</td></tr>
 <tr><td><b>Game</b></td><td>What the game camera sees. In Play mode it receives the keyboard and mouse.</td></tr>
 <tr><td><b>Inspector</b></td><td>Transform and components of the selected entity. With nothing selected, the scene settings.</td></tr>
-<tr><td><b>Content</b></td><td>Project files. Double-click opens scripts and scenes, places models and applies textures.</td></tr>
+<tr><td><b>Content</b></td><td>Project files. Double-click opens scripts, scenes and prefabs, places models and applies textures. Drag a model or a prefab to the Scene to place it under the pointer, and a picture or a script onto an object to use it there.</td></tr>
 <tr><td><b>Console</b></td><td>Output of <code>log(...)</code> and script errors with line numbers.</td></tr>
 <tr><td><b>Script editor</b></td><td>Syntax highlighting and error checking as you type.</td></tr>
 </table></div>
@@ -178,10 +180,23 @@ footer { margin-top: 70px; color: var(--muted); font-size: .86rem; border-top: 1
 <tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd></td><td>Save the scene and the open script</td></tr>
 <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd></td><td>Undo / redo</td></tr>
 <tr><td><kbd>Ctrl</kbd>+<kbd>D</kbd> / <kbd>Del</kbd></td><td>Duplicate / delete the selection</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>A</kbd> / <kbd>Ctrl</kbd>+<kbd>G</kbd></td><td>Select everything / group the selection</td></tr>
+<tr><td><kbd>End</kbd></td><td>Drop the selection to the floor</td></tr>
+<tr><td><kbd>Ctrl</kbd> while dragging a gizmo</td><td>Snap to steps (or stop snapping, when Snap is on)</td></tr>
 <tr><td><kbd>F1</kbd></td><td>Tutorials</td></tr>
 </table></div>
-<p>Closing the editor, or opening another project, scene or script, asks first when something is not saved. Number fields take <code>1.5</code> or <code>1,5</code>.</p>
+<p>Closing the editor, or opening another project, scene or script, asks first when something is not saved. If the editor stops without being closed (a crash, a power cut), it offers the unsaved work back the next time the project is opened: a copy is kept every two minutes, and when Play starts, in <code>.cryo/autosave.json</code>. Number fields take <code>1.5</code> or <code>1,5</code>.</p>
+<p>The <b>Edit</b> menu names what Undo and Redo will do ("Undo: Move Crate"), and <b>Edit &gt; History</b> goes back several steps at once. The last 500 are kept.</p>
 <p>On macOS use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. Stopping the game restores the scene to how it was before Play.</p>
+
+<h2 id="several">Several objects at once</h2>
+<ul>
+  <li><b>Select</b>: <kbd>Ctrl</kbd> or <kbd>Shift</kbd> + click adds an object or takes it out, in the Scene and in the Hierarchy (where <kbd>Shift</kbd> takes everything in between). Dragging from an empty place in the Scene selects what is inside the box.</li>
+  <li><b>Move, rotate, scale</b>: the gizmo is on the last object clicked and carries all of them. Deleting, duplicating and dragging in the Hierarchy work on all of them too. Each is a single step for Undo.</li>
+  <li><b>Inspector</b>: shows the last object clicked. What is changed there changes on every selected object, and nothing else about them does.</li>
+  <li><b>Edit &gt; Group</b> (<kbd>Ctrl</kbd>+<kbd>G</kbd>) puts them inside a new empty object. <b>Align</b> gives all of them the X, Y or Z of the last one clicked; <b>Distribute</b> spaces them evenly between the two at the ends; <b>Drop to the floor</b> (<kbd>End</kbd>) lowers each until it rests on what is under it.</li>
+  <li><b>Snap</b> (toolbar): dragged objects stop at every 0.5 m, 15° and 0.1 of scale, so pieces of a wall join without a gap. The steps can be changed in its menu. <kbd>Ctrl</kbd> while dragging snaps without turning it on.</li>
+</ul>
 
 <h2 id="camera">Camera controls</h2>
 <p>All options are in the <b>🎥 Camera</b> menu in the top-left corner of the Scene tab.</p>
@@ -211,7 +226,7 @@ footer { margin-top: 70px; color: var(--muted); font-size: .86rem; border-top: 1
 <tr><td><b>Physics</b></td><td>Static or dynamic body; box or sphere collider; trigger; gravity, bounciness, friction.</td></tr>
 <tr><td><b>Cryo Script</b></td><td>A <code>.cryo</code> file plus the values of its <code>prop</code> fields.</td></tr>
 </table></div>
-<p>Children follow their parent. Scenes are saved as readable JSON (<code>.cryoscene</code>), which works well with version control.</p>
+<p>Children follow their parent. Scenes are saved as readable JSON (<code>.cryoscene</code>), which works well with version control. Each file says the version of its format: files of older versions of Cryo are brought up to date when opened, and files of a newer one are refused with a message instead of losing what this version does not know.</p>
 
 <h2 id="import">Importing assets</h2>
 <p>Drag files onto the editor window, or use <b>⬇ Import</b> in the Content tab.</p>
@@ -658,7 +673,8 @@ model.foot_ik(<span class="k">false</span>)                 <span class="c">// e
 
 <h2 id="prefabs">Prefabs and levels</h2>
 <ul>
-  <li>Right-click an entity in the Hierarchy and choose <b>Save as prefab</b>: it and everything under it are written to <code>prefabs/</code>, and it becomes a <b>linked copy</b> (blue in the Hierarchy, 🔗 on its top entity). Double-click the prefab in Content to place more copies.</li>
+  <li>Right-click an entity in the Hierarchy and choose <b>Save as prefab</b>: it and everything under it are written to <code>prefabs/</code>, and it becomes a <b>linked copy</b> (blue in the Hierarchy, 🔗 on its top entity). Drag the prefab from Content to the Scene to place more copies.</li>
+  <li><b>Edit it by itself</b>: double-click the prefab in Content, or choose <b>Edit prefab</b> in the Inspector of a copy. It opens alone in the Scene, with a light only for editing; <kbd>Ctrl</kbd>+<kbd>S</kbd> saves it and updates every copy, and <b>◀ Back</b> returns to the scene as it was. Prefabs inside it can be opened from there. Play saves it and goes back to the scene first.</li>
   <li><b>Linked copies follow their prefab.</b> Change one copy and choose <b>Apply to prefab</b> (in the Inspector or the Hierarchy's right-click menu): the prefab file is rewritten and every copy, in every scene, changes. What a copy changed by itself is an <b>override</b>, listed in the Inspector (for example "Light › colour") and kept when the prefab changes; ↺ puts back one value, <b>Revert all</b> the whole copy. Parts deleted from a copy stay deleted; parts added to the prefab appear in every copy. A copy's position and rotation are always its own. <b>Unpack</b> turns a copy into plain entities.</li>
   <li><b>Variants</b>: on the top of a copy, <b>Create variant</b> saves a new prefab based on that one with the copy's changes, like an Archer that is a Goblin with a bow. Changes to the Goblin reach the Archer, except what the Archer changed.</li>
   <li><b>Nested prefabs</b>: a prefab can contain copies of other prefabs (a street with lamps). Changing the lamp prefab changes the lamps in every street.</li>
@@ -872,14 +888,23 @@ color = 1 1 1</code></pre>
 <tr><td><b>Scene settings &gt; Relief</b></td><td>Textures also bump the lighting, so joints, rivets and scratches catch the light without normal maps.</td></tr>
 </table></div>
 
-<h2 id="export">Exporting a game</h2>
+<h2 id="export">Project settings and export</h2>
+<p><b>File &gt; Project settings…</b> has what the game is: its title, version, author, icon and <b>first scene</b>. They are kept in <code>project.json</code>. The game starts with the first scene whatever is open in the editor when it is exported.</p>
 <ol>
-  <li>Open the scene the game should start in and check the <b>Game</b> tab.</li>
+  <li>Choose the title, the first scene and an icon: a square PNG of 256 x 256 or more. Without one the game has Cryo's snowflake.</li>
   <li>Choose <b>File &gt; Export game</b> and pick a folder outside the project. A folder with the game's name is made there; an earlier export of a game is replaced, anything else is never touched.</li>
-  <li>Cryo writes a folder (an <code>.app</code> on macOS) with the executable and a copy of the project. It opens straight into the game; <kbd>Esc</kbd> opens the pause menu.</li>
+  <li>Cryo writes a folder (an <code>.app</code> on macOS) with the executable and a copy of the project. It opens straight into the game; <kbd>Esc</kbd> opens the pause menu. On Windows and macOS the program itself has the game's icon and version; on Linux only its window does.</li>
 </ol>
 <p>Each exported game keeps its own saves, controls and options on the player's computer, under the game's title.</p>
 <p>To ship for another system without leaving yours, choose <b>File &gt; Export for another system</b> and pick the <code>cryo</code> program from the Cryo Engine download for that system (<code>cryo.exe</code> for Windows, <code>cryo</code> inside the Linux or macOS download). The game is laid out for that system.</p>
+
+<h2 id="cli">Command line</h2>
+<p>For scripts and automatic tests, the editor's program also works without its window:</p>
+<pre><code>cryo MyGame --export out                    <span class="c"># exports the game into the folder `out`</span>
+cryo MyGame --export out --runtime cryo.exe <span class="c"># the same for another system, with its `cryo` program</span>
+cryo MyGame --check=20                      <span class="c"># plays the game by itself for 20 seconds</span>
+cryo MyGame --bench=20                      <span class="c"># measures its speed into bench-report.txt</span></code></pre>
+<p><code>--check</code> spends half of the time on the main menu and half in the game. It prints what the Console says and ends with code 1 when there is an error or the screen is black, so a test server notices; the last picture stays in <code>.cryo/check.png</code>. It needs a screen: on a Linux server, <code>xvfb-run -a cryo MyGame --check</code>. <code>--export</code> needs none, and also ends with code 1 when it fails. <code>cryo --help</code> lists every option.</p>
 
 <h2 id="source">Building from source</h2>
 <p>Requires <a href="https://rustup.rs">Rust</a>. On Linux also install <code>libasound2-dev</code> and <code>libudev-dev</code>.</p>
@@ -890,6 +915,8 @@ cargo run --release -- path/to/MyGame    <span class="c"># open or create a proj
 cargo run --release -- MyGame --play     <span class="c"># the editor with the game running</span>
 cargo run --release -- MyGame --game     <span class="c"># run only the game (--help lists every option)</span>
 cargo test                               <span class="c"># all tests</span>
+bash scripts/check-examples.sh           <span class="c"># plays, exports and plays again the three examples (Linux)</span>
+bash scripts/random-walks.sh             <span class="c"># clicks and types at random, looking for crashes</span>
 cargo build --profile dist               <span class="c"># the shipped build (thin LTO, stripped): slower to build</span></code></pre>
 <p><code>--release</code> builds are incremental: after the first build, changing a file of the engine rebuilds in a few seconds. Development builds (<code>cargo build</code>) optimise the dependencies fully and keep only line numbers as debug information.</p>
 <p>The workspace has two crates: <code>cryo-lang</code> (the language, with no dependencies) and <code>cryo-editor</code> (engine and editor). The <a href="https://github.com/Victor-477/Cryo-Gen#repository-layout">README</a> maps the source files.</p>
@@ -905,7 +932,7 @@ cargo build --profile dist               <span class="c"># the shipped build (th
   <li>Up to 4 directional lights, and the 16 point/spot lights closest to the camera, are used in each view.</li>
   <li>Mesh colliders are for static bodies. The classic physics uses a simplified model for rotating bodies (stacks of boxes are not stable): choose Rapier in Scene settings for that; joints, the character controller and CCD need Rapier.</li>
   <li>FBX files with animations only (no mesh, as Mixamo's "without skin" downloads) cannot be added to another model yet; morph targets in FBX are not read. Basis Universal <code>.ktx2</code> textures are not supported (BC formats are).</li>
-  <li>Prefabs are edited through a copy in a scene (there is no separate prefab editing mode); overrides are kept per component value, and changing a prefab part's parent is not an override.</li>
+  <li>In prefabs, overrides are kept per component value, and changing a prefab part's parent is not an override. Undo in a scene does not take back <b>Apply to prefab</b>, which changes the prefab's file.</li>
   <li>The macOS app is not signed.</li>
   <li>Script error messages are in English only.</li>
 </ul>

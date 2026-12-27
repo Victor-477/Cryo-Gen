@@ -2790,10 +2790,10 @@ impl State {
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
         let typing = ctx.egui_wants_keyboard_input();
-        let (cmd, shift) = ctx.input(|i| (i.modifiers.command, i.modifiers.shift));
-        let pressed = |k: Key| ctx.input(|i| i.key_pressed(k));
+        let keys = crate::input::Strokes::of(ctx);
+        let (pressed, cmd) = (|k: Key| keys.pressed(k), |k: Key| keys.cmd(k));
 
-        if cmd && pressed(Key::S) {
+        if cmd(Key::S) {
             if self.editor.dirty() {
                 self.save_script();
             }
@@ -2802,7 +2802,7 @@ impl State {
             }
         }
         // a finished game has no editor to go back to
-        if cmd && pressed(Key::P) && !self.game_only {
+        if cmd(Key::P) && !self.game_only {
             if self.playing() {
                 self.stop_play();
             } else {
@@ -2832,26 +2832,23 @@ impl State {
         }
         // while editing a mesh, Undo and Delete belong to the mesh tools (see meshmode.rs)
         if self.mesh_edit.is_none() {
-            if cmd && pressed(Key::Z) {
-                if shift {
-                    self.redo();
-                } else {
-                    self.undo();
+            for (key, m) in keys.0.iter().filter(|k| k.1.command) {
+                match key {
+                    Key::Z if !m.shift => self.undo(),
+                    Key::Z | Key::Y => self.redo(),
+                    _ => {}
                 }
             }
-            if cmd && pressed(Key::Y) {
-                self.redo();
-            }
-            if cmd && pressed(Key::D) {
+            if cmd(Key::D) {
                 self.duplicate_selected();
             }
             if pressed(Key::Delete) || pressed(Key::Backspace) {
                 self.delete_selected();
             }
-            if cmd && pressed(Key::G) {
+            if cmd(Key::G) {
                 self.group_selected();
             }
-            if cmd && pressed(Key::A) {
+            if cmd(Key::A) {
                 self.select_all(self.scene.entities.iter().map(|e| e.id).collect());
             }
             if pressed(Key::End) {
@@ -2859,14 +2856,14 @@ impl State {
             }
         }
         let flying = ctx.input(|i| i.pointer.secondary_down());
-        if !cmd && !flying {
-            if pressed(Key::Q) || pressed(Key::W) {
+        if !flying {
+            if keys.plain(Key::Q) || keys.plain(Key::W) {
                 self.tool = Tool::Move;
             }
-            if pressed(Key::E) {
+            if keys.plain(Key::E) {
                 self.tool = Tool::Rotate;
             }
-            if pressed(Key::R) {
+            if keys.plain(Key::R) {
                 self.tool = Tool::Scale;
             }
         }

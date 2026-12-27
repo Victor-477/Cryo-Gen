@@ -4,15 +4,31 @@ Cryo Engine is a native 3D game engine with a visual editor, scripted in the Cry
 
 | System | File |
 |---|---|
-| Windows 10/11 (64-bit) | `CryoEngine-v0.25.0-beta-windows-x86_64.zip` |
-| macOS 11+ (Apple Silicon and Intel) | `CryoEngine-v0.25.0-beta-macos-universal.zip` |
-| Linux (x86_64) | `CryoEngine-v0.25.0-beta-linux-x86_64.zip` |
+| Windows 10/11 (64-bit) | `CryoEngine-v0.26.0-beta-windows-x86_64.zip` |
+| macOS 11+ (Apple Silicon and Intel) | `CryoEngine-v0.26.0-beta-macos-universal.zip` |
+| Linux (x86_64) | `CryoEngine-v0.26.0-beta-linux-x86_64.zip` |
 
 Unzip and run. On first launch the editor creates the example game in `~/CryoProjects/FrostpeakIsles` and starts a welcome tour.
 
 **macOS:** the app is not signed. Right-click **Cryo Engine.app** and choose **Open** the first time. If macOS still refuses, run `xattr -dr com.apple.quarantine "Cryo Engine.app"` in a terminal.
 
-## Fixed after 0.25.0-beta
+## New in 0.26.0-beta
+
+- **Several objects at once**: Ctrl or Shift + click, or a box dragged in the Scene. Move, rotate, scale, duplicate, delete, parent and group (Ctrl+G) work on all of them; the Inspector changes on all only what you change. Edit > Align, Distribute and Drop to the floor (End).
+- **Snap** (toolbar): objects move by 0.5 m, 15° and 0.1 of scale; the steps can be changed, and Ctrl while dragging does the opposite.
+- **Unsaved work is kept**: a copy every two minutes, and when Play starts. After a crash or a power cut the editor offers it back: scene, prefabs, script and the mesh being modelled.
+- **Undo** keeps only what each step changed (500 steps instead of 200, in a fraction of the memory), says what it will undo ("Undo: Move Crate"), and goes back several steps at once in Edit > History.
+- **Prefabs open by themselves**: double-click one in Content, or Edit prefab in the Inspector. Saving updates every copy. Now a prefab is placed by dragging it to the Scene, as models can be; pictures and scripts are dragged onto an object.
+- **Project settings** (File menu, kept in `project.json`): title, version, author, icon and the scene the game starts with, whatever scene is open when you export.
+- Exported programs have **the game's icon** and version on Windows and macOS.
+- **Command line**: `cryo MyGame --export folder [--runtime program]` exports without a window; `cryo MyGame --check` plays the game by itself and fails on an error or a black screen.
+- Scenes, prefabs and saved games say the version of their format. Those of 0.25 and before open as always; files of a newer Cryo are refused with a message instead of losing what this one does not know. Scenes merged by hand (repeated ids, missing parents) are put right when opened.
+- Shortcuts are no longer lost when the computer is slow and Ctrl is let go within the same frame.
+- For who works on the engine: the CI plays and exports the three examples in a window, starts an exported game on Windows and macOS, and walks at random through the editor every night (`scripts/check-examples.sh`, `scripts/random-walks.sh`).
+
+191 tests of the engine and 33 of the language.
+
+## Fixed after 0.25.0-beta (part of 0.26)
 
 The whole engine was read and tested. What changes for you:
 
