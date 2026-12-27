@@ -2,3 +2,5 @@ target/
 dist/
 .DS_Store
 .cryo/
+__pycache__/
+/mac-report.txt

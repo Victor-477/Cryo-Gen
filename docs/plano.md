@@ -115,5 +115,3 @@ desktop), celular e consoles.
 - A busca de caminhos por grade (`nav.rs`) só enxerga 120 m; a área calculada não tem esse limite.
 - O `egui_dock` 0.21.1 dá o mesmo identificador às barras de rolagem de duas janelas flutuantes
   (contornado na engine): relatar ao projeto.
-- `Claude outputs/` (106 MB de versões antigas), `mac-report.txt` e `tools/__pycache__` estão no
-  repositório e deixam o clone pesado: decidir se saem.
