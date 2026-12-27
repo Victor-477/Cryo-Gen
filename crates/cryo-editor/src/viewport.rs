@@ -365,9 +365,6 @@ impl State {
                 frame.ssao = 0.0;
                 frame.reflections = 0.0;
                 frame.indirect = 0.0;
-                for l in &mut frame.locals {
-                    l.shadow = false;
-                }
             }
             "medium" => frame.reflections = 0.0,
             _ => {}

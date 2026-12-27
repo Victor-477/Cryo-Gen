@@ -34,6 +34,10 @@ pub struct Run {
 /// The things of a frame, sorted: equal ones together, near ones first.
 pub struct Groups {
     order: Vec<Vec<u32>>,
+    /// Of each thing, a number that tells apart the shadow that it casts: it changes when the thing
+    /// moves, turns, bends or takes another shape. The sum of the marks of several things tells
+    /// apart what they cast together.
+    pub marks: Vec<u64>,
 }
 
 impl Groups {
@@ -60,7 +64,7 @@ impl Groups {
             }
             order[place].push(i);
         }
-        Groups { order }
+        Groups { order, marks: items.iter().map(mark).collect() }
     }
 
     /// Writes the list of the copies that a view shows at the end of `lists`; returns what to draw.
@@ -77,20 +81,19 @@ impl Groups {
     }
 }
 
-/// A number that tells apart the shadow of a thing: it changes when the thing moves, turns, bends
-/// or takes another shape. Adding up the marks of several things tells apart what they cast together.
-pub fn mark(item: &DrawItem) -> u64 {
-    let mut mark = match &item.mesh {
+fn mark(item: &DrawItem) -> u64 {
+    let mesh = match &item.mesh {
         MeshRef::Shape(s) => *s as u64,
         MeshRef::Model(m) => (m.id << 20) ^ m.version.rotate_left(40) ^ (1 << 63),
     };
-    let mut mix = |n: u64| mark = (mark.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95);
-    mix(item.texture.as_ref().map_or(0, |t| t.id));
-    item.model.to_cols_array().iter().for_each(|n| mix(n.to_bits() as u64));
-    for joint in item.joints.iter().flat_map(|skins| skins.iter().flatten()) {
-        joint.to_cols_array().iter().for_each(|n| mix(n.to_bits() as u64));
-    }
-    mark
+    let mark = mix(mesh, [item.texture.as_ref().map_or(0, |t| t.id)]);
+    let joints = item.joints.iter().flat_map(|skins| skins.iter().flatten());
+    [&item.model].into_iter().chain(joints).fold(mark, |mark, m| mix(mark, m.to_cols_array().map(|n| n.to_bits() as u64)))
+}
+
+/// Stirs numbers into another one.
+pub fn mix(mark: u64, numbers: impl IntoIterator<Item = u64>) -> u64 {
+    numbers.into_iter().fold(mark, |mark, n| (mark.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95))
 }
 
 /// How many groups of four numbers describe a copy (see `Copy` in the shaders).
@@ -113,11 +116,7 @@ pub fn describe(f: &RenderFrame) -> Vec<[f32; 4]> {
         };
         out.extend(rows(&item.model));
         let c = item.color;
-        // only the lamps whose light can reach this object are shaded for it
-        // (the soft fill around a lamp goes a little farther than its light)
-        let reaches = |l: &super::LocalLight| item.center.distance_squared(l.pos) < (l.range * 1.4 + item.radius).powi(2);
-        let lamps = f.locals.iter().take(super::MAX_POINT).enumerate().filter(|(_, l)| reaches(l)).fold(0, |m, (i, _)| m | 1 << i);
-        out.push([place, 0.0, lamps as f32, 0.0]);
+        out.push([place, 0.0, 0.0, 0.0]);
         out.push([c[0], c[1], c[2], item.shininess.clamp(0.0, 1.0)]);
         out.extend(rows(&item.model));
     }

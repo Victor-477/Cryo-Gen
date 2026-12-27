@@ -1,19 +1,17 @@
 //! Draws a frame: shadows, sky, meshes, particles, effects and lines.
 
-use super::batch::{describe, mark, Groups, Run};
-use super::gpu::{bytes, compares, stream, GpuMesh, Numbers, Program, Store, Timer};
+use super::batch::{describe, Groups, Run};
+use super::cells::{self, Cells};
+use super::gpu::{bytes, stream, GpuMesh, Numbers, Program, Store, Timer};
+use super::lamps::{self, Lamps};
 use super::post::Post;
 use super::shaders::*;
 use super::sun::{self, Sun};
-use super::{look_to, DrawItem, MeshRef, RenderFrame, MAX_DIR, MAX_POINT};
+use super::{DrawItem, LocalLight, MeshRef, RenderFrame, MAX_DIR, MAX_LAMPS};
 use crate::scene::Shape;
 use eframe::glow::{self, HasContext};
 use glam::{Mat4, Vec3};
 use std::cell::Cell;
-
-/// Shadow maps of local lights: 16 tiles of 512 x 512 (a spotlight uses one, a point light six).
-const SPOT_ATLAS: i32 = 2048;
-const SHADOW_TILES: usize = 16;
 
 /// What was asked of the graphics card.
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
@@ -43,21 +41,44 @@ pub struct Renderer {
     nothing: glow::VertexArray,
     numbers: Numbers,
     lists: Numbers,
+    /// The shadows.
     sun: Sun,
-    /// Shadows of lamps, in tiles.
-    lamps: Option<(glow::Framebuffer, glow::Texture)>,
-    /// The view of each local-light shadow tile last frame: a tile whose view did not change is
-    /// redrawn only every other frame (half the shadow work for lamps that stay still).
-    lamp_views: Vec<Mat4>,
+    lamps: Lamps,
     post: Option<Post>,
     frame_no: u64,
 }
 
-/// The shadow of a lamp seen from one side: where it is and what casts it.
-struct Tile {
-    view_proj: Mat4,
-    /// `None`: the one of the last frame still serves.
-    casters: Option<Vec<Run>>,
+/// The lights of a frame, as the program of the meshes gets to know them.
+struct Light {
+    sun: Option<sun::Plan>,
+    cells: Cells,
+    /// Where the lamps begin among the numbers of the frame.
+    lamps: usize,
+}
+
+/// The lamps of a frame: if there are too many, the ones nearest to the camera.
+fn lit_by(f: &RenderFrame) -> Vec<&LocalLight> {
+    let mut lamps: Vec<&LocalLight> = f.locals.iter().collect();
+    if lamps.len() > MAX_LAMPS {
+        let away = |l: &LocalLight| (l.pos.distance(f.cam_pos) - l.range).max(0.0);
+        lamps.sort_by(|a, b| away(a).total_cmp(&away(b)));
+        lamps.truncate(MAX_LAMPS);
+    }
+    lamps
+}
+
+/// The numbers that the shaders read about each lamp, four groups of four, and then about the tiles
+/// with their shadows, one group for each.
+fn describe_lamps(lamps: &[&LocalLight], shadows: &lamps::Plan, out: &mut Vec<[f32; 4]>) {
+    let tiles = out.len() + lamps.len() * 4;
+    for (l, shadow) in lamps.iter().zip(&shadows.lamps) {
+        out.push(l.pos.extend(l.range).to_array());
+        out.push([l.color[0], l.color[1], l.color[2], l.cos_outer]);
+        out.push(l.dir.extend(shadow.map_or(-1.0, |(first, _)| (tiles + first) as f32)).to_array());
+        let [open, near, far] = shadow.map_or([1.0; 3], |s| s.1);
+        out.push([open, near, far, 0.0]);
+    }
+    out.extend(&shadows.tiles);
 }
 
 /// What the functions that draw meshes need all the time.
@@ -132,7 +153,7 @@ impl Renderer {
                 stats: DrawStats::default(),
                 timer: Timer::default(),
                 store: Store::new(gl)?,
-                mesh: Program::new(gl, &mesh_vs(), MESH_FS, &CORNER)?,
+                mesh: Program::new(gl, &mesh_vs(), &mesh_fs(), &CORNER)?,
                 depth: Program::new(gl, &depth_vs(), DEPTH_FS, &CORNER)?,
                 cut: Program::new(gl, &depth_vs(), CUT_FS, &CORNER)?,
                 line: Program::new(gl, LINE_VS, LINE_FS, &["a_pos", "a_color"])?,
@@ -144,8 +165,7 @@ impl Renderer {
                 numbers: Numbers::decimal(),
                 lists: Numbers::whole(),
                 sun: Sun::default(),
-                lamps: shadow_map(gl, SPOT_ATLAS).ok(),
-                lamp_views: vec![],
+                lamps: Lamps::default(),
                 post,
                 frame_no: 0,
             })
@@ -181,11 +201,15 @@ impl Renderer {
         let mut lists = vec![];
         let shown = groups.seen(&mut lists, |i| f.items[i].in_view);
         let chosen = groups.seen(&mut lists, |i| f.items[i].in_view && f.items[i].selected);
-        let marks: Vec<u64> = f.items.iter().map(mark).collect();
-        let sun = self.sun.plan(gl, f, &marks, &groups, &mut lists);
-        let (tiles, tile_of) = if self.lamps.is_some() { self.lamp_tiles(f, &groups, &mut lists) } else { (vec![], [-1; MAX_POINT]) };
+        let sun = self.sun.plan(gl, f, &groups, &mut lists);
         let glass = self.see_through(f, &mut lists);
-        let numbers = self.numbers.send(gl, &mut describe(f));
+        let mut numbers = describe(f);
+        let lamps = lit_by(f);
+        let shadows = self.lamps.plan(gl, f, &lamps, viewport[3] as f32, &groups, &mut lists);
+        let balls: Vec<(Vec3, f32)> = lamps.iter().map(|l| l.ball(f.indirect > 0.0)).collect();
+        let light = Light { sun, cells: cells::cut(f, &balls, &mut lists), lamps: numbers.len() };
+        describe_lamps(&lamps, &shadows, &mut numbers);
+        let numbers = self.numbers.send(gl, &mut numbers);
         let lists = self.lists.send(gl, &mut lists);
 
         gl.enable(glow::DEPTH_TEST);
@@ -205,12 +229,12 @@ impl Renderer {
         // --- shadows ---
         gl.disable(glow::CULL_FACE);
         gl.enable(glow::POLYGON_OFFSET_FILL);
+        gl.polygon_offset(1.0, 1.0);
         give_lists(&self.depth);
         give_lists(&self.cut);
-        if let Some(plan) = &sun {
+        if let Some(plan) = &light.sun {
             // what is between the light and a map counts too, pressed against its near side
             gl.enable(glow::DEPTH_CLAMP);
-            gl.polygon_offset(1.0, 1.0);
             for (i, (area, casters)) in plan.areas.iter().zip(&plan.draw).enumerate() {
                 let Some(casters) = casters else { continue };
                 self.sun.begin(gl, i);
@@ -218,19 +242,9 @@ impl Renderer {
             }
             gl.disable(glow::DEPTH_CLAMP);
         }
-        gl.polygon_offset(2.0, 4.0);
-        if let (false, Some((fbo, _))) = (tiles.is_empty(), self.lamps) {
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
-            gl.enable(glow::SCISSOR_TEST);
-            let side = SPOT_ATLAS / 4;
-            for (t, tile) in tiles.iter().enumerate() {
-                let Some(casters) = &tile.casters else { continue };
-                let (x, y) = (t as i32 % 4 * side, t as i32 / 4 * side);
-                gl.viewport(x, y, side, side);
-                gl.scissor(x, y, side, side);
-                gl.clear(glow::DEPTH_BUFFER_BIT);
-                draw.shapes(&self.depth, &self.cut, casters, &tile.view_proj);
-            }
+        for job in &shadows.draw {
+            self.lamps.begin(gl, job);
+            draw.shapes(&self.depth, &self.cut, &job.casters, &job.view_proj);
         }
         gl.disable(glow::POLYGON_OFFSET_FILL);
         gl.bind_framebuffer(glow::FRAMEBUFFER, screen);
@@ -245,8 +259,11 @@ impl Renderer {
         let effects = f.bloom > 0.0 || f.ssao > 0.0 || f.reflections > 0.0 || f.indirect > 0.0 || scale < 0.999;
         let [w, h] = [viewport[2], viewport[3]].map(|v| ((v as f32 * scale).round() as i32).max(1));
         let target = self.post.as_mut().filter(|_| effects).and_then(|p| p.targets(gl, w, h, self.frame_no));
+        // where the picture is, in pixels
+        let mut picture = viewport;
         if let (Some(post), Some(target)) = (&self.post, target) {
             post.begin(gl, target);
+            picture = [0, 0, w, h];
         }
         let post_on = target.is_some();
         gl.clear(glow::DEPTH_BUFFER_BIT);
@@ -255,7 +272,7 @@ impl Renderer {
         // --- meshes ---
         let p = &self.mesh;
         give_lists(p);
-        self.send_light(gl, f, sun.as_ref(), &tiles, &tile_of, post_on);
+        self.send_light(gl, f, &light, picture, post_on);
         for run in &shown {
             self.two_sided(gl, &f.items[run.item]);
             for part in draw.parts(run).iter().filter(|part| !part.material.see_through()) {
@@ -312,46 +329,6 @@ impl Renderer {
         gl.disable(glow::DEPTH_TEST);
     }
 
-    /// The shadows of the nearest lights that cast them, which share 4 x 4 tiles: a spotlight takes
-    /// one, a point light six (the faces of a cube). Also returns the first tile of each light.
-    fn lamp_tiles(&mut self, f: &RenderFrame, groups: &Groups, lists: &mut Vec<u32>) -> (Vec<Tile>, [i32; MAX_POINT]) {
-        let mut tiles: Vec<Tile> = vec![];
-        let mut tile_of = [-1i32; MAX_POINT];
-        let mut lamps: Vec<usize> = (0..f.locals.len()).filter(|i| f.locals[*i].shadow).collect();
-        lamps.sort_by(|a, b| f.locals[*a].pos.distance(f.cam_pos).total_cmp(&f.locals[*b].pos.distance(f.cam_pos)));
-        let before = std::mem::take(&mut self.lamp_views);
-        for li in lamps {
-            let l = &f.locals[li];
-            let views: Vec<Mat4> = if l.cos_outer > -1.5 {
-                let angle = l.cos_outer.clamp(-1.0, 1.0).acos() * 2.0 + 0.1;
-                let up = if l.dir.y.abs() > 0.95 { Vec3::X } else { Vec3::Y };
-                vec![crate::viewport::perspective(angle.min(3.0), 1.0, 0.1, l.range.max(0.5)) * look_to(l.pos, l.dir, up)]
-            } else {
-                let proj = crate::viewport::perspective(96f32.to_radians(), 1.0, 0.08, l.range.max(0.5));
-                [(Vec3::X, Vec3::Y), (Vec3::NEG_X, Vec3::Y), (Vec3::Y, Vec3::Z), (Vec3::NEG_Y, Vec3::Z), (Vec3::Z, Vec3::Y), (Vec3::NEG_Z, Vec3::Y)]
-                    .map(|(d, up)| proj * look_to(l.pos, d, up))
-                    .to_vec()
-            };
-            if tiles.len() + views.len() > SHADOW_TILES {
-                continue;
-            }
-            tile_of[li] = tiles.len() as i32;
-            let near = |i: usize| {
-                let item = &f.items[i];
-                item.cast_shadow && item.center.distance_squared(l.pos) < (l.range + item.radius).powi(2)
-            };
-            for view_proj in views {
-                let t = tiles.len();
-                // the same view as last frame: half of these tiles wait a frame
-                let same = before.get(t).is_some_and(|old| old.abs_diff_eq(view_proj, 1e-4));
-                let waits = same && (t as u64 + self.frame_no) % 2 == 1;
-                tiles.push(Tile { view_proj, casters: (!waits).then(|| groups.seen(lists, near)) });
-            }
-        }
-        self.lamp_views = tiles.iter().map(|t| t.view_proj).collect();
-        (tiles, tile_of)
-    }
-
     /// The see-through parts in view, far to near: (which part, which copy).
     fn see_through(&self, f: &RenderFrame, lists: &mut Vec<u32>) -> Vec<(usize, Run)> {
         let mut found: Vec<(f32, usize, usize)> = vec![];
@@ -387,7 +364,7 @@ impl Renderer {
     }
 
     /// Tells the program of the meshes about the camera, the lights and the shadows.
-    unsafe fn send_light(&self, gl: &glow::Context, f: &RenderFrame, sun: Option<&sun::Plan>, tiles: &[Tile], tile_of: &[i32], post_on: bool) {
+    unsafe fn send_light(&self, gl: &glow::Context, f: &RenderFrame, light: &Light, picture: [i32; 4], post_on: bool) {
         let p = &self.mesh;
         p.mat4(gl, "u_view_proj", &(f.proj * f.view));
         p.vec3(gl, "u_cam", f.cam_pos.to_array());
@@ -406,23 +383,15 @@ impl Renderer {
             p.vec3s(gl, "u_ldir[0]", &suns.iter().map(|l| l.0.to_array()).collect::<Vec<_>>());
             p.vec3s(gl, "u_ldir_color[0]", &suns.iter().map(|l| l.1).collect::<Vec<_>>());
         }
-        let lamps = &f.locals[..f.locals.len().min(MAX_POINT)];
-        p.int(gl, "u_npoints", lamps.len() as i32);
-        if !lamps.is_empty() {
-            p.vec3s(gl, "u_ppos[0]", &lamps.iter().map(|l| l.pos.to_array()).collect::<Vec<_>>());
-            p.vec3s(gl, "u_pcolor[0]", &lamps.iter().map(|l| l.color).collect::<Vec<_>>());
-            p.floats(gl, "u_prange[0]", &lamps.iter().map(|l| l.range).collect::<Vec<_>>());
-            p.vec3s(gl, "u_pdir[0]", &lamps.iter().map(|l| l.dir.to_array()).collect::<Vec<_>>());
-            p.floats(gl, "u_pcone[0]", &lamps.iter().map(|l| l.cos_outer).collect::<Vec<_>>());
-        }
-        p.ints(gl, "u_pshadow[0]", tile_of);
-        if !tiles.is_empty() {
-            p.mat4s(gl, "u_spot_vp[0]", &tiles.iter().map(|t| t.view_proj).collect::<Vec<_>>());
-        }
-        p.picture(gl, "u_spot_shadow", 2, self.lamps.map(|m| m.1));
+        p.int(gl, "u_lamps", light.lamps as i32);
+        p.int(gl, "u_cells", light.cells.first as i32);
+        p.vec4(gl, "u_picture", picture.map(|v| v as f32));
+        p.vec4(gl, "u_ahead", light.cells.ahead.to_array());
+        p.vec3(gl, "u_cuts", light.cells.cuts.to_array());
+        p.picture(gl, "u_lamp_map", 2, self.lamps.texture());
         p.pile(gl, "u_sun_map", 1, self.sun.texture());
-        p.int(gl, "u_sun_maps", sun.map_or(0, |s| s.areas.len() as i32));
-        if let Some(s) = sun {
+        p.int(gl, "u_sun_maps", light.sun.as_ref().map_or(0, |s| s.areas.len() as i32));
+        if let Some(s) = &light.sun {
             p.mat3(gl, "u_sun_axes", &s.axes);
             p.vec4s(gl, "u_sun_area[0]", &s.areas.iter().map(|a| a.middle.extend(a.half).to_array()).collect::<Vec<_>>());
             p.float(gl, "u_sun_reach", s.reach);
@@ -539,28 +508,5 @@ impl Renderer {
         gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes(&f.lines), glow::DYNAMIC_DRAW);
         gl.draw_arrays(glow::LINES, 0, (f.lines.len() / 7) as i32);
         gl.depth_mask(true);
-    }
-}
-
-/// A square picture that keeps only depth, and compares it when read.
-unsafe fn shadow_map(gl: &glow::Context, size: i32) -> Result<(glow::Framebuffer, glow::Texture), String> {
-    let before = gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
-    let tex = gl.create_texture()?;
-    gl.bind_texture(glow::TEXTURE_2D, Some(tex));
-    let nothing = glow::PixelUnpackData::Slice(None);
-    gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::DEPTH_COMPONENT24 as i32, size, size, 0, glow::DEPTH_COMPONENT, glow::FLOAT, nothing);
-    compares(gl, glow::TEXTURE_2D);
-    let fbo = gl.create_framebuffer()?;
-    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
-    gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::DEPTH_ATTACHMENT, glow::TEXTURE_2D, Some(tex), 0);
-    gl.draw_buffer(glow::NONE);
-    gl.read_buffer(glow::NONE);
-    let ok = gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE;
-    gl.bind_framebuffer(glow::FRAMEBUFFER, before);
-    gl.bind_texture(glow::TEXTURE_2D, None);
-    if ok {
-        Ok((fbo, tex))
-    } else {
-        Err(tr!("incomplete shadow framebuffer", "framebuffer de sombras incompleto"))
     }
 }

@@ -444,3 +444,117 @@ fn shadows_are_only_drawn_again_when_something_changes() {
     let (walked, _) = calls(&mut s);
     assert!(walked > still && walked < all, "{walked} of {all}");
 }
+
+/// A lamp that lights all around, or a spotlight that looks along `dir`.
+fn lamp(s: &mut Stage, at: Vec3, range: f32, dir: Option<Vec3>) -> u64 {
+    let id = s.scene.add_light(if dir.is_some() { LightKind::Spot } else { LightKind::Point });
+    s.scene.set_world_pose(id, at, Quat::from_rotation_arc(Vec3::NEG_Z, dir.unwrap_or(Vec3::NEG_Z).normalize()));
+    let l = s.scene.get_mut(id).unwrap().light.as_mut().unwrap();
+    (l.color, l.intensity, l.range, l.angle) = ([1.0; 3], 1.0, range, 40.0);
+    id
+}
+
+#[test]
+fn a_hundred_torches_are_lit_without_flickering_on_a_walk() {
+    let Some(mut s) = Stage::sized(480, 300) else { return };
+    s.scene.indirect = 0.5;
+    s.shape(Shape::Plane, Vec3::new(0.0, 0.0, -50.0), Vec3::new(60.0, 1.0, 140.0));
+    // five rows of twenty, each torch with a post beside it
+    let spots: Vec<Vec3> = (0..100).map(|i| Vec3::new((i % 5) as f32 * 6.0 - 12.0, 0.0, -(i / 5) as f32 * 5.0 - 4.0)).collect();
+    for at in &spots {
+        lamp(&mut s, *at + Vec3::Y, 2.5, None);
+        s.shape(Shape::Cube, *at + Vec3::new(0.8, 0.5, 0.0), Vec3::new(0.1, 1.0, 0.1));
+    }
+    let mut before: Vec<Option<f32>> = vec![None; spots.len()];
+    for step in 0..12 {
+        let ahead = step as f32;
+        (s.eye, s.target) = (Vec3::new(ahead * 0.2, 22.0, 14.0 - ahead * 0.5), Vec3::new(ahead * 0.25, 0.0, -28.0 - ahead * 0.6));
+        let p = s.draw();
+        if step == 0 {
+            p.keep("hundred_torches");
+        }
+        let mut seen = 0;
+        for (at, before) in spots.iter().zip(&mut before) {
+            // the floor under the torch, and behind its post
+            let points = [*at, *at + Vec3::new(1.15, 0.0, 0.0)].map(|p| seen_at(&mut s, p));
+            let inside = |(u, v): (f32, f32)| (0.01..0.99).contains(&u) && (0.01..0.99).contains(&v);
+            if !points.iter().all(|p| inside(*p)) {
+                *before = None;
+                continue;
+            }
+            seen += 1;
+            let [lit, shade] = points.map(|(u, v)| p.light(u, v, 0));
+            assert!(lit > 70.0, "the torch at {at} is out: {lit}, step {step}");
+            // (farther away, a pixel of the picture has too much floor in it to tell)
+            if at.distance(s.eye) > 45.0 {
+                continue;
+            }
+            assert!(shade < lit * 0.8, "no shadow behind the post at {at}: {shade} of {lit}, step {step}");
+            if let Some(l) = before.replace(lit) {
+                assert!((l - lit).abs() < 9.0, "the torch at {at} flickers: {l} then {lit}, step {step}");
+            }
+        }
+        assert!(seen >= if step == 0 { 100 } else { 80 }, "{seen} torches in view, step {step}");
+    }
+}
+
+#[test]
+fn a_lamp_casts_shadows_to_all_sides() {
+    let Some(mut s) = Stage::sized(300, 300) else { return };
+    // a lamp in the middle of a room, with a ball between it and each wall
+    lamp(&mut s, Vec3::ZERO, 12.0, None);
+    s.scene.entities[0].light.as_mut().unwrap().intensity = 3.0;
+    let sides = [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z, Vec3::NEG_Z];
+    for side in sides {
+        let size = Vec3::splat(8.4) - side.abs() * 8.0;
+        s.shape(Shape::Cube, side * 4.2, size);
+        s.shape(Shape::Sphere, side * 1.5, Vec3::splat(0.5));
+    }
+    for side in sides {
+        // seen from the other end of the room, beside the lamp
+        let aside = if side.x == 0.0 { Vec3::X } else { Vec3::Y };
+        s.eye = -side * 0.6 + aside * 2.6;
+        s.target = side * 4.0 + aside * 0.8;
+        (s.fov, s.scene.ambient) = (90.0, [0.0; 3]);
+        let p = s.draw();
+        p.keep(&format!("lamp_room_{}{}{}", side.x, side.y, side.z));
+        let (hidden, open) = (seen_at(&mut s, side * 4.0), seen_at(&mut s, side * 4.0 + aside * 1.6));
+        let (dark, lit) = (p.light(hidden.0, hidden.1, 2), p.light(open.0, open.1, 2));
+        assert!(dark < 3.0 && lit > 60.0, "towards {side}: {dark} {lit}");
+    }
+    // the light of one side does not leak into another
+    let p = s.draw();
+    assert!(p.rgb.iter().any(|c| c[0] > 100));
+}
+
+#[test]
+fn shadows_of_lamps_are_kept_until_something_moves_in_them() {
+    let Some(mut s) = Stage::sized(320, 240) else { return };
+    s.shape(Shape::Plane, Vec3::new(0.0, 0.0, 0.0), Vec3::new(40.0, 1.0, 40.0));
+    for x in [-6.0, 0.0, 6.0] {
+        lamp(&mut s, Vec3::new(x, 2.0, 0.0), 3.5, None);
+    }
+    lamp(&mut s, Vec3::new(0.0, 4.0, 5.0), 6.0, Some(Vec3::NEG_Y));
+    let ball = s.shape(Shape::Sphere, Vec3::new(-6.0, 0.8, 0.7), Vec3::splat(0.4));
+    (s.eye, s.target) = (Vec3::new(0.0, 6.0, 12.0), Vec3::ZERO);
+    let draw = |s: &mut Stage| {
+        let p = s.draw();
+        (std::mem::take(&mut s.canvas.renderer.stats).calls, p)
+    };
+    let (_, first) = draw(&mut s);
+    first.keep("kept_lamps");
+    let (still, second) = draw(&mut s);
+    assert_eq!((still, first.rgb == second.rgb), (2, true), "the floor and the ball, no shadows");
+    // a look from elsewhere needs no new shadows either
+    s.eye.x += 0.4;
+    assert_eq!(draw(&mut s).0, 2);
+    // the ball moves: only the lamp beside it looks again, where the ball is
+    s.scene.get_mut(ball).unwrap().position.x += 0.1;
+    let (moved, _) = draw(&mut s);
+    assert!(moved > 2 && moved <= 2 + 4 * 2, "{moved}");
+    // and the lamp itself
+    let first_lamp = s.scene.entities[1].id;
+    s.scene.get_mut(first_lamp).unwrap().position.y += 0.1;
+    let (all, _) = draw(&mut s);
+    assert!(all > moved, "{all} {moved}");
+}

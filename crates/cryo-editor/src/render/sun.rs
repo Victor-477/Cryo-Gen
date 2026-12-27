@@ -126,9 +126,8 @@ pub struct Plan {
 }
 
 impl Sun {
-    /// Decides what the maps cover in this frame, and which must be drawn. `marks`: what tells
-    /// apart the shadow that each thing of the frame casts (see `batch::mark`).
-    pub unsafe fn plan(&mut self, gl: &glow::Context, f: &RenderFrame, marks: &[u64], groups: &Groups, lists: &mut Vec<u32>) -> Option<Plan> {
+    /// Decides what the maps cover in this frame, and which must be drawn.
+    pub unsafe fn plan(&mut self, gl: &glow::Context, f: &RenderFrame, groups: &Groups, lists: &mut Vec<u32>) -> Option<Plan> {
         let (reach, (dir, _)) = (f.shadow?, *f.dir_lights.first()?);
         if dir.length_squared() < 0.5 {
             return None;
@@ -148,7 +147,7 @@ impl Sun {
                 let item: &DrawItem = &f.items[i];
                 item.cast_shadow && item.radius > pixel && area.shaded_by(seen[i], item.radius)
             };
-            let casters = (0..f.items.len()).filter(|i| casts(*i)).fold(0u64, |sum, i| sum.wrapping_add(marks[i]));
+            let casters = (0..f.items.len()).filter(|i| casts(*i)).fold(0u64, |sum, i| sum.wrapping_add(groups.marks[i]));
             let now = Shown { dir, area, casters };
             // while a game runs, far away what moves may wait a frame or two
             let waits = f.live && i > 1 && (self.turn + i) % i != 0 && before.is_some_and(|s| s.area == area);

@@ -1,21 +1,25 @@
 //! The programs that the graphics card runs for each corner and each pixel.
 
+/// Reading the lists of the frame (see `Numbers`).
+const LISTS: &str = r#"
+uniform sampler2D u_numbers;
+uniform usampler2D u_lists;
+vec4 number(int i) { return texelFetch(u_numbers, ivec2(i & 1023, i >> 10), 0); }
+int listed(int i) { return int(texelFetch(u_lists, ivec2(i & 1023, i >> 10), 0).r); }
+"#;
+
 /// What the programs that draw meshes share: finding the numbers of each copy in the lists of the
-/// frame (see `Numbers` and `batch::describe`), and moving corners with them.
+/// frame (see `batch::describe`), and moving corners with them.
 const COPIES: &str = r#"
 in vec3 a_pos;
 in vec3 a_normal;
 in vec2 a_uv;
 in vec4 a_joints;
 in vec4 a_weights;
-uniform sampler2D u_numbers;
-uniform usampler2D u_lists;
 // where the list of the copies of this call begins
 uniform int u_first;
 // where the joints of this part begin among those of the copy; -1 = no skeleton moves it
 uniform int u_skin;
-vec4 number(int i) { return texelFetch(u_numbers, ivec2(i & 1023, i >> 10), 0); }
-int listed(int i) { return int(texelFetch(u_lists, ivec2(i & 1023, i >> 10), 0).r); }
 // the rows of a matrix that say something: the last one is always 0 0 0 1
 struct Move { vec4 x; vec4 y; vec4 z; };
 Move move_at(int i) { return Move(number(i), number(i + 1), number(i + 2)); }
@@ -34,7 +38,7 @@ Move held(int joints) {
 
 pub fn mesh_vs() -> String {
     format!(
-        "{COPIES}{}",
+        "{LISTS}{COPIES}{}",
         r#"
 uniform mat4 u_view_proj;
 uniform float u_outline;
@@ -42,7 +46,6 @@ out vec3 v_world;
 out vec3 v_normal;
 out vec2 v_uv;
 flat out vec4 v_look;
-flat out int v_lamps;
 void main() {
     int copy = listed(u_first + gl_InstanceID) * 8;
     Move m = move_at(copy);
@@ -63,7 +66,6 @@ void main() {
     v_normal = len2 > 0.0 ? n * inversesqrt(len2) : vec3(0.0);
     v_uv = a_uv;
     v_look = number(copy + 4);
-    v_lamps = int(more.z);
     gl_Position = u_view_proj * vec4(v_world, 1.0);
     if (u_outline > 0.0) {
         v_world += v_normal * u_outline * max(gl_Position.w, 0.1);
@@ -76,7 +78,7 @@ void main() {
 
 pub fn depth_vs() -> String {
     format!(
-        "{COPIES}{}",
+        "{LISTS}{COPIES}{}",
         r#"
 uniform mat4 u_view_proj;
 out vec2 v_uv;
@@ -112,13 +114,16 @@ void main() {
 }
 "#;
 
-pub const MESH_FS: &str = r#"
+pub fn mesh_fs() -> String {
+    format!("{LISTS}{MESH_FS}")
+}
+
+const MESH_FS: &str = r#"
 in vec3 v_world;
 in vec3 v_normal;
 in vec2 v_uv;
-// what changes from one copy to the next: its colour and shininess, and the lamps that reach it
+// what changes from one copy to the next: its colour and shininess
 flat in vec4 v_look;
-flat in int v_lamps;
 out vec4 frag;
 uniform vec3 u_color;
 uniform vec3 u_cam;
@@ -130,12 +135,13 @@ uniform vec3 u_sky_top;
 uniform int u_ndir;
 uniform vec3 u_ldir[4];
 uniform vec3 u_ldir_color[4];
-uniform int u_npoints;
-uniform vec3 u_ppos[16];
-uniform vec3 u_pcolor[16];
-uniform float u_prange[16];
-uniform vec3 u_pdir[16];
-uniform float u_pcone[16];
+// the lamps: where they begin among the numbers, and the cells that the view is cut into, each with
+// the list of the ones that may reach what is in it (see cells.rs)
+uniform int u_lamps;
+uniform int u_cells;
+uniform vec4 u_picture; // its corner and its size, in pixels
+uniform vec4 u_ahead;
+uniform vec3 u_cuts;
 uniform int u_mode; // 0 = lit, 1 = unlit, 2 = flat colour (outline)
 uniform sampler2D u_tex;
 uniform int u_has_tex;
@@ -145,9 +151,8 @@ uniform int u_sun_maps;
 uniform mat3 u_sun_axes;
 uniform vec4 u_sun_area[4]; // the middle, and half the side
 uniform float u_sun_reach;
-uniform sampler2DShadow u_spot_shadow;
-uniform mat4 u_spot_vp[16];
-uniform int u_pshadow[16];
+// the shadows of the lamps (see lamps.rs)
+uniform sampler2DShadow u_lamp_map;
 uniform int u_post;
 uniform sampler2D u_normal_tex;
 uniform int u_has_normal;
@@ -170,27 +175,57 @@ uniform int u_has_glow;
 uniform float u_opacity;
 uniform float u_indirect;
 
-float spot_shadow(int i, vec3 n) {
-    int tile = u_pshadow[i];
-    if (tile < 0) return 1.0;
-    if (u_pcone[i] < -1.5) {
-        // a point light: the face of its shadow cube that looks towards this point
-        vec3 d = v_world - u_ppos[i];
+// the lamps that may reach this point: where they are listed and how many they are
+ivec2 lamps_here() {
+    float d = dot(u_ahead, vec4(v_world, 1.0));
+    float away = u_cuts.x < 0.5 ? (d - u_cuts.y) * u_cuts.z : (d > u_cuts.y ? log2(d / u_cuts.y) * u_cuts.z + 1.0 : 0.0);
+    if (away < 0.0 || away >= 24.0) return ivec2(0);
+    ivec2 at = clamp(ivec2((gl_FragCoord.xy - u_picture.xy) / u_picture.zw * vec2(16.0, 9.0)), ivec2(0), ivec2(15, 8));
+    int cell = listed(u_cells + (int(away) * 9 + at.y) * 16 + at.x);
+    return ivec2(cell & 0xFFFFFF, (cell >> 24) & 0xFF);
+}
+
+// how much of the light of a lamp gets here. `lamp`: where it is among the numbers, `aim`: its
+// direction and its first tile, `d`: from it to here, `n`: where the surface looks, without its relief
+float lamp_shadow(int lamp, bool point, vec4 aim, vec3 d, vec3 n) {
+    int tile = int(aim.w);
+    vec3 ahead = aim.xyz, up = abs(aim.y) > 0.95 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
+    if (point) {
+        // the face, of a cube around the lamp, through which it sees this point
         vec3 a = abs(d);
-        tile += a.x >= a.y && a.x >= a.z ? (d.x > 0.0 ? 0 : 1) : (a.y >= a.z ? (d.y > 0.0 ? 2 : 3) : (d.z > 0.0 ? 4 : 5));
+        if (a.x >= a.y && a.x >= a.z) {
+            ahead = vec3(sign(d.x), 0.0, 0.0);
+            tile += d.x > 0.0 ? 0 : 1;
+        } else if (a.y >= a.z) {
+            ahead = vec3(0.0, sign(d.y), 0.0);
+            up = vec3(0.0, 0.0, 1.0);
+            tile += d.y > 0.0 ? 2 : 3;
+        } else {
+            ahead = vec3(0.0, 0.0, sign(d.z));
+            tile += d.z > 0.0 ? 4 : 5;
+        }
     }
-    vec4 lp = u_spot_vp[tile] * vec4(v_world + n * 0.05, 1.0);
-    if (lp.w <= 0.0) return 1.0;
-    vec3 p = lp.xyz / lp.w * 0.5 + 0.5;
-    if (p.z >= 1.0) return 1.0;
-    float texel = 1.0 / float(textureSize(u_spot_shadow, 0).x);
-    vec2 inner = clamp(p.xy, vec2(texel * 6.0), vec2(1.0 - texel * 6.0));
-    if (u_pcone[i] > -1.5 && (p.x <= 0.0 || p.x >= 1.0 || p.y <= 0.0 || p.y >= 1.0)) return 1.0;
-    vec2 base = (inner + vec2(float(tile - (tile / 4) * 4), float(tile / 4))) * 0.25;
+    vec3 right = normalize(cross(ahead, up));
+    up = cross(right, ahead);
+    vec4 place = number(tile), sight = number(lamp + 3);
+    // the pixels of the map are flat squares, larger the farther they fall: like for the sun, the
+    // more slanted the surface is, the farther from it the map is read
+    float pixel = 2.0 * dot(d, ahead) * sight.x / place.w;
+    float slant = length(cross(n, d)) / max(length(d), 1e-4);
+    d += n * pixel * (1.0 + 2.6 * slant);
+    float away = dot(d, ahead);
+    if (away <= sight.y) return 1.0;
+    vec2 p = vec2(dot(d, right), dot(d, up)) / (away * sight.x);
+    if (!point && max(abs(p.x), abs(p.y)) >= 1.0) return 1.0;
+    // (never past the edges of the tile: another lamp is there)
+    p = place.xy + clamp(p * 0.5 + 0.5, vec2(2.0 / place.w), vec2(1.0 - 2.0 / place.w)) * place.z;
+    float near = sight.y, far = sight.z;
+    float depth = far / (far - near) * (1.0 - near / max(away - pixel, near));
+    float texel = place.z / place.w;
     float sum = 0.0;
     for (int x = -1; x <= 1; x++)
         for (int y = -1; y <= 1; y++)
-            sum += texture(u_spot_shadow, vec3(base + vec2(float(x), float(y)) * texel, p.z - 0.0008));
+            sum += texture(u_lamp_map, vec3(p + vec2(float(x), float(y)) * texel, depth));
     return sum / 9.0;
 }
 
@@ -352,24 +387,29 @@ void main() {
         float s = i == 0 && dot(n, l) > 0.0 ? sun_shadow(face) : 1.0;
         col += shade(n, v, l, u_ldir_color[i], base) * s;
     }
-    for (int i = 0; i < 16; i++) {
-        if (i >= u_npoints) break;
-        if ((v_lamps & (1 << i)) == 0) continue;
-        vec3 d = u_ppos[i] - v_world;
+    ivec2 here = lamps_here();
+    for (int i = 0; i < here.y; i++) {
+        int lamp = u_lamps + listed(here.x + i) * 4;
+        vec4 place = number(lamp), look = number(lamp + 1);
+        float range = place.w;
+        vec3 d = place.xyz - v_world;
         float dist = length(d);
+        if (dist >= range * 1.4) continue;
         vec3 l = d / max(dist, 0.0001);
-        float att = clamp(1.0 - dist / u_prange[i], 0.0, 1.0);
+        float att = clamp(1.0 - dist / range, 0.0, 1.0);
         att *= att;
-        if (u_pcone[i] > -1.5) {
-            float c = dot(-l, u_pdir[i]);
-            att *= smoothstep(u_pcone[i], mix(u_pcone[i], 1.0, 0.25), c);
+        vec4 aim = number(lamp + 2);
+        bool point = look.w < -1.5;
+        // the cone of a spotlight, softer towards its edge
+        if (!point) att *= smoothstep(look.w, mix(look.w, 1.0, 0.25), dot(-l, aim.xyz));
+        if (att > 0.0 && dot(n, l) > 0.0) {
+            if (aim.w >= 0.0) att *= lamp_shadow(lamp, point, aim, -d, face);
+            col += shade(n, v, l, look.rgb * att, base);
         }
-        if (att > 0.0) att *= spot_shadow(i, face);
-        col += shade(n, v, l, u_pcolor[i] * att, base);
         if (u_indirect > 0.0) {
             // light bounced off the surroundings: a soft fill around each lamp, from all sides
-            float soft = clamp(1.0 - dist / (u_prange[i] * 1.4), 0.0, 1.0);
-            col += base * (1.0 - g_metal) * u_pcolor[i] * soft * soft * u_indirect * 0.18 * open;
+            float soft = clamp(1.0 - dist / (range * 1.4), 0.0, 1.0);
+            col += base * (1.0 - g_metal) * look.rgb * soft * soft * u_indirect * 0.18 * open;
         }
     }
     // the surroundings mirrored in the surface: sharp on smooth materials, a soft

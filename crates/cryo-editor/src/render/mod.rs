@@ -4,7 +4,9 @@
 //! Here is the description of a frame, put together from the scene; the modules draw it.
 
 mod batch;
+mod cells;
 mod gpu;
+mod lamps;
 mod post;
 mod renderer;
 mod shaders;
@@ -15,11 +17,12 @@ pub use renderer::{DrawStats, Renderer};
 
 use crate::assets::{Assets, ModelData, TextureData};
 use crate::scene::{LightKind, Scene, Shape};
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec3, Vec4};
 use std::sync::Arc;
 
 pub const MAX_DIR: usize = 4;
-pub const MAX_POINT: usize = 16;
+/// The most lamps (point lights and spotlights) that light a view.
+pub const MAX_LAMPS: usize = 256;
 /// Joints per skin that the graphics card takes; larger skeletons are posed by the processor.
 pub const MAX_JOINTS: usize = 1024;
 
@@ -78,6 +81,8 @@ impl DrawItem {
 
 /// Point light or spotlight.
 pub struct LocalLight {
+    /// The entity that carries it; 0 for the lights of particles, which cast no shadows.
+    pub id: u64,
     pub pos: Vec3,
     pub color: [f32; 3],
     pub range: f32,
@@ -85,8 +90,64 @@ pub struct LocalLight {
     pub dir: Vec3,
     /// Cosine of the cone's outer angle; -2 = point light (no cone).
     pub cos_outer: f32,
-    /// A spotlight that casts shadows.
     pub shadow: bool,
+}
+
+impl LocalLight {
+    pub fn point(&self) -> bool {
+        self.cos_outer < -1.5
+    }
+
+    /// Whether it casts shadows.
+    fn casts(&self) -> bool {
+        self.shadow && self.id != 0 && (self.point() || self.dir.length_squared() > 0.5)
+    }
+
+    /// How many pictures of its surroundings its shadows take.
+    fn tiles(&self) -> usize {
+        if self.point() {
+            6
+        } else {
+            1
+        }
+    }
+
+    /// A number that changes when the lamp moves, turns or reaches farther.
+    fn mark(&self) -> u64 {
+        let numbers = [self.pos.x, self.pos.y, self.pos.z, self.dir.x, self.dir.y, self.dir.z, self.range, self.cos_outer];
+        batch::mix(0, numbers.map(|n| n.to_bits() as u64))
+    }
+
+    /// A sphere around all that it lights. `bounced`: with the light that comes back from there,
+    /// which goes a little farther and to all sides.
+    fn ball(&self, bounced: bool) -> (Vec3, f32) {
+        if bounced {
+            (self.pos, self.range * 1.4)
+        } else if self.point() {
+            (self.pos, self.range)
+        } else if self.cos_outer > 0.707 {
+            let half = self.range * 0.5 / self.cos_outer;
+            (self.pos + self.dir * half, half)
+        } else {
+            let cos = self.cos_outer.max(0.0);
+            (self.pos + self.dir * self.range * cos, self.range * (1.0 - cos * cos).sqrt())
+        }
+    }
+}
+
+/// The six planes around what a camera sees.
+struct Sides([Vec4; 6]);
+
+impl Sides {
+    fn new(view_proj: &Mat4) -> Sides {
+        let [x, y, z, w] = [0, 1, 2, 3].map(|i| view_proj.row(i));
+        Sides([w + x, w - x, w + y, w - y, w + z, w - z])
+    }
+
+    /// Whether some of a sphere may be inside.
+    fn hold(&self, center: Vec3, radius: f32) -> bool {
+        self.0.iter().all(|p| p.truncate().dot(center) + p.w >= -radius * p.truncate().length())
+    }
 }
 
 /// Everything needed to draw one frame (assembled on the UI thread).
@@ -130,22 +191,15 @@ impl RenderFrame {
         self.proj.w_axis.w != 0.0
     }
 
-    /// Adds the lights of particle emitters (torches, campfires), keeping the ones that
-    /// matter most when there are too many.
+    /// Adds the lights of particle emitters (torches, campfires).
     pub fn add_fx_lights(&mut self, lights: &[crate::fx::FxLight]) {
-        if lights.is_empty() {
-            return;
-        }
+        let sides = Sides::new(&(self.proj * self.view));
         for l in lights {
-            self.locals.push(LocalLight { pos: l.pos, color: l.color, range: l.range.max(0.1), dir: Vec3::NEG_Y, cos_outer: -2.0, shadow: false });
-        }
-        if self.locals.len() > MAX_POINT {
-            let cam = self.cam_pos;
-            self.locals.sort_by(|a, b| {
-                let score = |l: &LocalLight| (l.pos.distance(cam) - l.range).max(0.0);
-                score(a).total_cmp(&score(b))
-            });
-            self.locals.truncate(MAX_POINT);
+            let l = LocalLight { id: 0, pos: l.pos, color: l.color, range: l.range.max(0.1), dir: Vec3::NEG_Y, cos_outer: -2.0, shadow: false };
+            let (center, radius) = l.ball(self.indirect > 0.0);
+            if sides.hold(center, radius) {
+                self.locals.push(l);
+            }
         }
     }
 
@@ -228,6 +282,7 @@ impl RenderFrame {
                     }
                     LightKind::Point | LightKind::Spot => {
                         locals.push(LocalLight {
+                            id: e.id,
                             pos: world.w_axis.truncate(),
                             color: c,
                             range: l.range.max(0.01),
@@ -244,14 +299,12 @@ impl RenderFrame {
                 }
             }
         }
-        // more lights than the shader takes: keep the ones that matter most to this view
-        if locals.len() > MAX_POINT {
-            locals.sort_by(|a, b| {
-                let score = |l: &LocalLight| (l.pos.distance(cam_pos) - l.range).max(0.0);
-                score(a).total_cmp(&score(b))
-            });
-            locals.truncate(MAX_POINT);
-        }
+        // only the lamps that light something in view
+        let sides = Sides::new(&(proj * view));
+        locals.retain(|l| {
+            let (center, radius) = l.ball(scene.indirect > 0.0);
+            sides.hold(center, radius)
+        });
         let flat = proj.w_axis.w != 0.0;
         // whose shadow may fall on what is seen: what is around the camera, or between that and the sun
         let sun = shadow.zip(dir_lights.first().map(|l| l.0));
@@ -265,15 +318,8 @@ impl RenderFrame {
             })
         };
         // skip what is outside the camera's view, and shadow casters too far to matter
-        let vp = proj * view;
-        let rows = [vp.row(0), vp.row(1), vp.row(2), vp.row(3)];
-        let planes = [rows[3] + rows[0], rows[3] - rows[0], rows[3] + rows[1], rows[3] - rows[1], rows[3] + rows[2], rows[3] - rows[2]];
         for item in &mut items {
-            item.in_view = item.selected
-                || planes.iter().all(|p| {
-                    let n = p.truncate();
-                    n.dot(item.center) + p.w >= -item.radius * n.length()
-                });
+            item.in_view = item.selected || sides.hold(item.center, item.radius);
             let near = |l: &LocalLight| l.shadow && item.center.distance_squared(l.pos) < (l.range + item.radius).powi(2);
             item.in_shadow = item.cast_shadow && (shades(item) || locals.iter().any(near));
         }

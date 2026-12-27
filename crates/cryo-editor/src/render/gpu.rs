@@ -75,13 +75,10 @@ impl Program {
     pub unsafe fn vec3(&self, gl: &glow::Context, name: &'static str, v: [f32; 3]) {
         gl.uniform_3_f32_slice(self.place(gl, name).as_ref(), &v);
     }
-    /// Several numbers in a row, for an array of the shader (`name` ends in `[0]`).
-    pub unsafe fn floats(&self, gl: &glow::Context, name: &'static str, v: &[f32]) {
-        gl.uniform_1_f32_slice(self.place(gl, name).as_ref(), v);
+    pub unsafe fn vec4(&self, gl: &glow::Context, name: &'static str, v: [f32; 4]) {
+        gl.uniform_4_f32_slice(self.place(gl, name).as_ref(), &v);
     }
-    pub unsafe fn ints(&self, gl: &glow::Context, name: &'static str, v: &[i32]) {
-        gl.uniform_1_i32_slice(self.place(gl, name).as_ref(), v);
-    }
+    /// Several in a row, for an array of the shader (`name` ends in `[0]`).
     pub unsafe fn vec3s(&self, gl: &glow::Context, name: &'static str, v: &[[f32; 3]]) {
         gl.uniform_3_f32_slice(self.place(gl, name).as_ref(), v.as_flattened());
     }
@@ -93,10 +90,6 @@ impl Program {
     }
     pub unsafe fn mat4(&self, gl: &glow::Context, name: &'static str, m: &Mat4) {
         gl.uniform_matrix_4_f32_slice(self.place(gl, name).as_ref(), false, &m.to_cols_array());
-    }
-    pub unsafe fn mat4s(&self, gl: &glow::Context, name: &'static str, m: &[Mat4]) {
-        let flat: Vec<f32> = m.iter().flat_map(|m| m.to_cols_array()).collect();
-        gl.uniform_matrix_4_f32_slice(self.place(gl, name).as_ref(), false, &flat);
     }
 
     /// Puts a picture in a place where the program looks for it.
