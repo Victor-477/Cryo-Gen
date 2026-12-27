@@ -45,12 +45,12 @@ The whole engine was read and tested. What changes for you:
 
 **Editor**
 - Joints in copies and prefabs hold the copy's own parts; parts gained by a nested prefab are neither lost nor doubled.
-- Number fields accept `1,5`; the Inspector fits a 1280-pixel window; lists in the menu and RPG editors keep commas and spaces while typing.
+- Number fields accept `1,5`; the Inspector and the Timeline fit a 1280-pixel window; lists in the menu and RPG editors keep commas and spaces while typing.
 - `.mtl` names with spaces, `bump`/`norm` maps and other encodings; 16-bit textures and the transparency rules of glTF; upper-case extensions.
 - Opening a folder that has files but no scene adds a blank scene, not the example game. Colours and materials changed in Edit Mesh can be undone.
 - Black specks, small objects missing in orthographic views, and the game's music staying silent after the main menu.
 
-168 tests of the engine (120 before) and 33 of the language (20 before). The whole interface now runs in tests without a window, with random clicks and keys.
+169 tests of the engine (120 before) and 33 of the language (20 before). The whole interface now runs in tests without a window, with random clicks and keys.
 
 ## New in 0.25.0-beta
 

@@ -82,6 +82,11 @@ fn collect_cut(shape: &egui::Shape, clip: Rect, out: &mut Vec<(String, Rect)>) {
             if r.right() > clip.right() + 1.0 && r.top() < clip.bottom() && r.bottom() > clip.top() {
                 out.push((t.galley.text().to_string(), r));
             }
+            // a word broken in the middle: the text got no room at all
+            let letter = |g: Option<&egui::epaint::text::Glyph>| g.map(|g| g.chr.is_alphanumeric()).unwrap_or(false);
+            if t.galley.rows.windows(2).any(|w| !w[0].ends_with_newline && letter(w[0].glyphs.last()) && letter(w[1].glyphs.first())) {
+                out.push((format!("broken: {}", t.galley.text()), r));
+            }
         }
         _ => {}
     }
@@ -686,4 +691,64 @@ fn materials_of_a_mesh_can_be_undone() {
     assert_eq!(count(&mut b), one);
     b.st().mesh_undo();
     assert_eq!(count(&mut b), at_first);
+}
+
+#[test]
+fn the_toolbars_fit_a_small_window() {
+    use crate::app::Tab;
+    let dir = folder("narrowbars");
+    crate::ashen::create(&dir).unwrap();
+    let mut b = Bot::on(dir, None);
+    b.size = egui::vec2(1280.0, 800.0);
+    let hero = b.st().scene.entities.iter().find(|e| e.name == "Hero").unwrap().id;
+    let mut clip = crate::anim::Clip::new("Walk to the gate");
+    clip.duration = 3.0;
+    clip.track_mut(hero, crate::anim::Property::Position);
+    b.st().scene.animations.push(clip);
+    let last = b.st().scene.animations.len() - 1;
+    let mut wrong = std::collections::BTreeSet::new();
+    let mut look = |b: &mut Bot, what: &str| {
+        b.frames(3);
+        wrong.extend(b.cut.iter().filter(|(t, _)| t != "☀" && t != "broken: ☀").map(|(t, r)| format!("{what}: {t:?} {:.0}..{:.0} y {:.0}..{:.0}", r.left(), r.right(), r.top(), r.bottom())));
+    };
+    for lang in crate::i18n::Lang::ALL {
+        crate::i18n::set_lang(lang);
+        b.st().selected = Some(hero);
+        b.st().focus_tab = Some(Tab::Timeline);
+        b.st().timeline.clip = last;
+        for curves in [false, true] {
+            b.st().timeline.curves = curves;
+            look(&mut b, "timeline");
+        }
+        b.st().focus_tab = Some(Tab::Content);
+        b.st().show_menus_editor = true;
+        look(&mut b, "menus");
+        b.st().show_menus_editor = false;
+        b.st().show_hud_editor = true;
+        look(&mut b, "hud");
+        b.st().show_hud_editor = false;
+        b.st().show_rpg_editor = true;
+        look(&mut b, "rpg");
+        b.st().show_rpg_editor = false;
+        b.st().show_profiler = true;
+        look(&mut b, "profiler");
+        b.st().show_profiler = false;
+        let cube = b.st().scene.add_mesh(Shape::Cube);
+        b.st().start_mesh_edit(cube);
+        b.st().show_mesh_panel = true;
+        look(&mut b, "mesh");
+        b.st().finish_mesh_edit(false);
+        b.st().show_mesh_panel = false;
+    }
+    crate::i18n::set_lang(crate::i18n::Lang::En);
+    assert!(wrong.is_empty(), "{}", wrong.into_iter().collect::<Vec<_>>().join("\n"));
+    // the menu of events, at the end of the bar, still adds one
+    b.st().selected = Some(hero);
+    b.st().focus_tab = Some(Tab::Timeline);
+    b.st().timeline.clip = last;
+    b.frames(3);
+    b.click("+ Event");
+    b.frames(2);
+    b.click("Subtitle");
+    assert_eq!(b.st().scene.animations[last].markers.len(), 1);
 }

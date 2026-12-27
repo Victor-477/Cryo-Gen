@@ -90,6 +90,11 @@ fn action_color(a: &Action) -> Color32 {
     }
 }
 
+/// The time written at a mark of the ruler, with the decimals its step needs.
+fn tick_label(t: f32, step: f32) -> String {
+    if step == 0.25 { format!("{t:.2}") } else { format!("{t:.1}") }
+}
+
 fn diamond(painter: &egui::Painter, c: Pos2, r: f32, fill: Color32, selected: bool) {
     let pts = vec![c + egui::vec2(0.0, -r), c + egui::vec2(r, 0.0), c + egui::vec2(0.0, r), c + egui::vec2(-r, 0.0)];
     let stroke = if selected { Stroke::new(2.0, Color32::WHITE) } else { Stroke::new(1.0, Color32::from_black_alpha(160)) };
@@ -252,7 +257,10 @@ impl State {
             });
         }
         ui.horizontal_wrapped(|ui| {
-            ui.add_enabled_ui(!playing_game, |ui| {
+            // buttons that do not fit go to the next row whole
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            let free = !playing_game;
+            ui.add_enabled_ui(free, |ui| {
                 if ui.button("⏮").on_hover_text(tr!("Back to the start", "Voltar ao início")).clicked() {
                     seek = Some(0.0);
                     self.timeline.previewing = false;
@@ -267,88 +275,87 @@ impl State {
             });
             ui.label(RichText::new(format!("{:.2} / {:.2} s", self.timeline.time, duration)).monospace());
             ui.separator();
-            ui.add_enabled_ui(!playing_game, |ui| {
-                ui.toggle_value(&mut self.timeline.curves, tr!("〰 Curves", "〰 Curvas")).on_hover_text(tr!(
+            {
+                let button = egui::Button::selectable(self.timeline.curves, tr!("〰 Curves", "〰 Curvas"));
+                let tip = tr!(
                     "Shows the values of a track as curves: drag keys up and down, and the handles of a Curve key",
                     "Mostra os valores de uma trilha como curvas: arraste as chaves para cima e para baixo, e as alças de uma chave Curva"
-                ));
+                );
+                if ui.add_enabled(free, button).on_hover_text(tip).clicked() {
+                    self.timeline.curves = !self.timeline.curves;
+                }
                 let picked = self.timeline.picked();
-                if ui.add_enabled(!picked.is_empty(), egui::Button::new(tr!("Copy", "Copiar"))).on_hover_text(tr!("Copies the selected keys (Ctrl+C). Shift+click picks more keys.", "Copia as chaves selecionadas (Ctrl+C). Shift+clique seleciona mais chaves.")).clicked() {
+                if ui.add_enabled(free && !picked.is_empty(), egui::Button::new(tr!("Copy", "Copiar"))).on_hover_text(tr!("Copies the selected keys (Ctrl+C). Shift+click picks more keys.", "Copia as chaves selecionadas (Ctrl+C). Shift+clique seleciona mais chaves.")).clicked() {
                     copy_keys = true;
                 }
-                if ui.add_enabled(!self.timeline.clipboard.is_empty(), egui::Button::new(tr!("Paste", "Colar"))).on_hover_text(tr!("Pastes at the playhead (Ctrl+V), on the selected object if there is one", "Cola no cursor de tempo (Ctrl+V), no objeto selecionado se houver um")).clicked() {
+                if ui.add_enabled(free && !self.timeline.clipboard.is_empty(), egui::Button::new(tr!("Paste", "Colar"))).on_hover_text(tr!("Pastes at the playhead (Ctrl+V), on the selected object if there is one", "Cola no cursor de tempo (Ctrl+V), no objeto selecionado se houver um")).clicked() {
                     paste_keys = true;
                 }
-            });
+            }
             ui.separator();
             match selected {
                 Some(id) => {
                     ui.label(tr!("Key for {}:", "Chave para {}:", self.entity_label(id)));
                     if ui
-                        .add_enabled(!playing_game, egui::Button::new(tr!("+ All", "+ Tudo")))
+                        .add_enabled(free, egui::Button::new(tr!("+ All", "+ Tudo")))
                         .on_hover_text(tr!("Records position, rotation and scale at once", "Grava posição, rotação e escala de uma vez"))
                         .clicked()
                     {
                         key_all = true;
                     }
-                    ui.add_enabled_ui(!playing_game, |ui| {
-                        for p in Property::ALL {
-                            if read_property(&self.scene, id, p).is_some()
-                                && ui
-                                    .button(format!("+ {}", property_name(p)))
-                                    .on_hover_text(tr!(
-                                        "Records the current value at the playhead",
-                                        "Grava o valor atual na posição do cursor de tempo"
-                                    ))
-                                    .clicked()
-                            {
-                                add_key = Some(p);
-                            }
+                    for p in Property::ALL {
+                        if read_property(&self.scene, id, p).is_some()
+                            && ui
+                                .add_enabled(free, egui::Button::new(format!("+ {}", property_name(p))))
+                                .on_hover_text(tr!(
+                                    "Records the current value at the playhead",
+                                    "Grava o valor atual na posição do cursor de tempo"
+                                ))
+                                .clicked()
+                        {
+                            add_key = Some(p);
                         }
-                    });
+                    }
                 }
                 None => {
                     ui.label(RichText::new(tr!("Select an object to add keys", "Selecione um objeto para adicionar chaves")).weak());
                 }
             }
             ui.separator();
-            ui.add_enabled_ui(!playing_game, |ui| {
-                ui.menu_button(tr!("+ Event", "+ Evento"), |ui| {
-                    let scripted = self.scene.entities.iter().find(|e| e.script.is_some()).map(|e| e.id).unwrap_or(0);
-                    let camera = self.scene.entities.iter().find(|e| e.camera.is_some()).map(|e| e.id).unwrap_or(0);
-                    let target = selected.filter(|id| self.scene.get(*id).map(|e| e.script.is_some()).unwrap_or(false)).unwrap_or(scripted);
-                    let cam = selected.filter(|id| self.scene.get(*id).map(|e| e.camera.is_some()).unwrap_or(false)).unwrap_or(camera);
-                    for action in [
-                        Action::Send { entity: target, event: "my_event".into(), arg: String::new() },
-                        Action::Sound { file: String::new(), volume: 1.0 },
-                        Action::Camera { entity: cam },
-                        Action::Hud { text: String::new() },
-                        Action::Broadcast { event: "my_event".into(), arg: String::new() },
-                        Action::Qte {
-                            id: "qte".into(),
-                            kind: crate::qte::QteKind::Press,
-                            keys: "e".into(),
-                            count: 10,
-                            hold: 1.0,
-                            seconds: 2.0,
-                        },
-                        Action::Play { clip: String::new() },
-                        Action::TimeScale { scale: 0.3 },
-                        Action::Video { file: crate::project::list_files(&self.project_dir.join("videos"), crate::video::EXT).into_iter().next().map(|f| format!("videos/{f}")).unwrap_or_default() },
-                        Action::Subtitle { text: String::new(), seconds: 3.0 },
-                        Action::Fade { to: 1.0, seconds: 0.5 },
-                    ] {
-                        if ui.button(action_name(&action)).clicked() {
-                            add_marker = Some(action);
-                            ui.close();
-                        }
+            let event = ui.add_enabled(free, egui::Button::new(tr!("+ Event", "+ Evento"))).on_hover_text(tr!(
+                "Something that happens at the exact instant of the playhead",
+                "Algo que acontece no instante exato do cursor de tempo"
+            ));
+            egui::Popup::menu(&event).show(|ui| {
+                let scripted = self.scene.entities.iter().find(|e| e.script.is_some()).map(|e| e.id).unwrap_or(0);
+                let camera = self.scene.entities.iter().find(|e| e.camera.is_some()).map(|e| e.id).unwrap_or(0);
+                let target = selected.filter(|id| self.scene.get(*id).map(|e| e.script.is_some()).unwrap_or(false)).unwrap_or(scripted);
+                let cam = selected.filter(|id| self.scene.get(*id).map(|e| e.camera.is_some()).unwrap_or(false)).unwrap_or(camera);
+                for action in [
+                    Action::Send { entity: target, event: "my_event".into(), arg: String::new() },
+                    Action::Sound { file: String::new(), volume: 1.0 },
+                    Action::Camera { entity: cam },
+                    Action::Hud { text: String::new() },
+                    Action::Broadcast { event: "my_event".into(), arg: String::new() },
+                    Action::Qte {
+                        id: "qte".into(),
+                        kind: crate::qte::QteKind::Press,
+                        keys: "e".into(),
+                        count: 10,
+                        hold: 1.0,
+                        seconds: 2.0,
+                    },
+                    Action::Play { clip: String::new() },
+                    Action::TimeScale { scale: 0.3 },
+                    Action::Video { file: crate::project::list_files(&self.project_dir.join("videos"), crate::video::EXT).into_iter().next().map(|f| format!("videos/{f}")).unwrap_or_default() },
+                    Action::Subtitle { text: String::new(), seconds: 3.0 },
+                    Action::Fade { to: 1.0, seconds: 0.5 },
+                ] {
+                    if ui.button(action_name(&action)).clicked() {
+                        add_marker = Some(action);
+                        ui.close();
                     }
-                })
-                .response
-                .on_hover_text(tr!(
-                    "Something that happens at the exact instant of the playhead",
-                    "Algo que acontece no instante exato do cursor de tempo"
-                ));
+                }
             });
         });
         if let (Some(p), Some(id)) = (add_key, selected) {
@@ -430,7 +437,8 @@ impl State {
             while t <= duration + 1e-4 {
                 let x = x_of(lane0, t);
                 painter.line_segment([Pos2::new(x, lane0.bottom() - 6.0), Pos2::new(x, lane0.bottom())], Stroke::new(1.0, Color32::GRAY));
-                painter.text(Pos2::new(x + 3.0, lane0.top() + 2.0), Align2::LEFT_TOP, format!("{t:.1}"), FontId::monospace(10.0), Color32::GRAY);
+                let (at, align) = if x + 26.0 > lane0.right() { (x - 3.0, Align2::RIGHT_TOP) } else { (x + 3.0, Align2::LEFT_TOP) };
+                painter.text(Pos2::new(at, lane0.top() + 2.0), align, tick_label(t, step), FontId::monospace(10.0), Color32::GRAY);
                 t += step;
             }
             if let Some(p) = ruler_resp.interact_pointer_pos() {
@@ -860,7 +868,8 @@ impl State {
         while t <= duration + 1e-4 {
             let x = x_of(t);
             p.line_segment([Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())], Stroke::new(1.0, Color32::from_gray(36)));
-            p.text(Pos2::new(x + 2.0, plot.bottom() + 1.0), Align2::LEFT_TOP, format!("{t:.1}"), FontId::monospace(9.5), Color32::GRAY);
+            let (at, align) = if x + 26.0 > plot.right() { (x - 2.0, Align2::RIGHT_TOP) } else { (x + 2.0, Align2::LEFT_TOP) };
+            p.text(Pos2::new(at, plot.bottom() + 1.0), align, tick_label(t, step), FontId::monospace(9.5), Color32::GRAY);
             t += step;
         }
         // curves
