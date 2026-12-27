@@ -908,18 +908,32 @@ impl Scene {
     }
 
     pub fn duplicate(&mut self, id: u64) -> Option<u64> {
-        let src = self.get(id)?.clone();
+        self.duplicate_all(&[id]).pop()
+    }
+
+    /// Copies several objects (none of them inside another), with what is under each. Gives the
+    /// copies, in the same order.
+    pub fn duplicate_all(&mut self, list: &[u64]) -> Vec<u64> {
         let mut ids = std::collections::HashMap::new();
-        let new_id = self.dup_rec(&src, src.parent, &mut ids);
+        let mut copies = vec![];
+        for id in list {
+            let Some(src) = self.get(*id).cloned() else { continue };
+            let copy = self.dup_rec(&src, src.parent, &mut ids);
+            copies.push((copy, src.name));
+        }
         // joints between the copied parts join the copies
         for copy in ids.values() {
             if let Some(e) = self.get_mut(*copy) {
                 e.remap_refs(|old| Some(ids.get(&old).copied().unwrap_or(old)));
             }
         }
-        let name = self.unique_name(&src.name);
-        self.get_mut(new_id)?.name = name;
-        Some(new_id)
+        for (copy, name) in &copies {
+            let name = self.unique_name(name);
+            if let Some(e) = self.get_mut(*copy) {
+                e.name = name;
+            }
+        }
+        copies.into_iter().map(|c| c.0).collect()
     }
 
     fn dup_rec(&mut self, src: &Entity, parent: Option<u64>, ids: &mut std::collections::HashMap<u64, u64>) -> u64 {
@@ -1019,6 +1033,34 @@ impl Scene {
             }
         }
         true
+    }
+
+    /// The scene without its entities: light, sky, physics, animations... (`next_id` is left out:
+    /// undoing something never gives an id again).
+    pub fn settings(&self) -> Scene {
+        Scene {
+            entities: vec![],
+            next_id: 0,
+            ambient: self.ambient,
+            sky_top: self.sky_top,
+            sky_horizon: self.sky_horizon,
+            gravity: self.gravity,
+            fog: self.fog,
+            relief: self.relief,
+            bloom: self.bloom,
+            ssao: self.ssao,
+            reflections: self.reflections,
+            indirect: self.indirect,
+            animations: self.animations.clone(),
+            navigation: self.navigation.clone(),
+            physics_engine: self.physics_engine,
+            id_index: Default::default(),
+        }
+    }
+
+    pub fn set_settings(&mut self, from: &Scene) {
+        let (entities, next_id) = (std::mem::take(&mut self.entities), self.next_id);
+        *self = Scene { entities, next_id, ..from.settings() };
     }
 
     pub fn main_camera(&self) -> Option<u64> {

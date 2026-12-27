@@ -752,3 +752,144 @@ fn the_toolbars_fit_a_small_window() {
     b.click("Subtitle");
     assert_eq!(b.st().scene.animations[last].markers.len(), 1);
 }
+
+/// Three cubes in a row, two metres apart.
+fn row_of_cubes(b: &mut Bot) -> Vec<u64> {
+    (0..3)
+        .map(|i| {
+            let id = b.st().scene.add_mesh(Shape::Cube);
+            b.st().scene.get_mut(id).unwrap().position = glam::Vec3::new(i as f32 * 2.0, 5.0, 0.0);
+            id
+        })
+        .collect()
+}
+
+#[test]
+fn several_objects_are_moved_copied_and_deleted_together() {
+    let mut b = Bot::new("several");
+    let ids = row_of_cubes(&mut b);
+    b.st().scene.entities.retain(|e| ids.contains(&e.id));
+    b.frames(2);
+    let at = |b: &mut Bot, id: u64| b.st().scene.world_matrix(id).w_axis.truncate();
+    // the list: click, Shift+click takes the ones between
+    b.click("■ Cube");
+    b.mods = Modifiers::SHIFT;
+    b.click("■ Cube 3");
+    b.mods = Modifiers::NONE;
+    assert_eq!(b.st().selection().len(), 3);
+    assert!(b.sees("3 objects selected"));
+    let steps = b.st().history.undo_names().count();
+    // the gizmo moves all of them, on steps of the main one's place
+    b.st().settings.snap.metres = 2.0;
+    let starts = b.st().drag_starts();
+    b.st().drag_objects(&starts, 0, 1.4, 0.0, true);
+    b.frames(2);
+    for (i, id) in ids.iter().enumerate() {
+        assert_eq!(at(&mut b, *id), glam::Vec3::new(i as f32 * 2.0 + 2.0, 5.0, 0.0));
+    }
+    assert_eq!(b.st().history.undo_names().count(), steps + 1);
+    assert_eq!(b.st().history.undo_names().next(), Some("Move 3 objects"));
+    b.cmd(Key::Z);
+    assert_eq!(at(&mut b, ids[2]).x, 4.0);
+    // turned together, around the main one
+    b.st().tool = crate::viewport::Tool::Rotate;
+    let main = b.st().selected.unwrap();
+    assert_eq!(main, ids[0]);
+    let starts = b.st().drag_starts();
+    b.st().drag_objects(&starts, 1, 0.0, 91.0, true);
+    assert!(at(&mut b, ids[2]).distance(glam::Vec3::new(0.0, 5.0, -4.0)) < 1e-3, "{}", at(&mut b, ids[2]));
+    b.frames(2);
+    b.cmd(Key::Z);
+    // copies become the selection
+    b.cmd(Key::D);
+    let copies = b.st().selection();
+    assert!(copies.len() == 3 && copies.iter().all(|c| !ids.contains(c)));
+    b.key(Key::Delete);
+    assert!(copies.iter().all(|c| b.st().scene.get(*c).is_none()) && b.st().selected.is_none());
+    b.cmd(Key::Z);
+    assert!(copies.iter().all(|c| b.st().scene.get(*c).is_some()), "one step brings all back");
+}
+
+#[test]
+fn the_inspector_changes_all_that_is_selected() {
+    let mut b = Bot::new("multiedit");
+    let ids = row_of_cubes(&mut b);
+    let lamp = b.st().scene.add_light(crate::scene::LightKind::Point);
+    b.st().scene.get_mut(ids[1]).unwrap().mesh.as_mut().unwrap().shininess = 0.9;
+    b.st().select_all(vec![lamp, ids[2], ids[1], ids[0]]);
+    let before = b.st().scene.get(ids[0]).unwrap().clone();
+    {
+        let e = b.st().scene.get_mut(ids[0]).unwrap();
+        e.position.y = 1.0;
+        e.name = "Only this one".into();
+        e.mesh.as_mut().unwrap().color = [1.0, 0.0, 0.0];
+        e.physics = Some(crate::scene::Physics::new(crate::scene::BodyKind::Static, crate::scene::ColliderShape::Box));
+    }
+    b.st().spread_changes(&before);
+    for (i, id) in ids.iter().enumerate() {
+        let e = b.st().scene.get(*id).unwrap();
+        assert_eq!(e.position, glam::Vec3::new(i as f32 * 2.0, 1.0, 0.0), "only what changed");
+        assert_eq!(e.mesh.as_ref().unwrap().color, [1.0, 0.0, 0.0]);
+        assert!(e.physics.is_some());
+    }
+    assert_eq!(b.st().scene.get(ids[1]).unwrap().mesh.as_ref().unwrap().shininess, 0.9);
+    assert_eq!(b.st().scene.get(ids[1]).unwrap().name, "Cube 2");
+    let l = b.st().scene.get(lamp).unwrap();
+    assert!(l.mesh.is_none() && l.light.is_some() && l.physics.is_some() && l.position.y == 1.0);
+}
+
+#[test]
+fn objects_are_grouped_aligned_and_dropped_to_the_floor() {
+    let mut b = Bot::new("arrange");
+    let ids = row_of_cubes(&mut b);
+    b.st().scene.entities.retain(|e| ids.contains(&e.id));
+    let floor = b.st().scene.add_mesh(Shape::Cube);
+    {
+        let e = b.st().scene.get_mut(floor).unwrap();
+        (e.position, e.scale) = (glam::Vec3::new(0.0, -0.5, 0.0), glam::Vec3::new(20.0, 1.0, 20.0));
+    }
+    let at = |b: &mut Bot, id: u64| b.st().scene.world_matrix(id).w_axis.truncate();
+    b.st().scene.get_mut(ids[1]).unwrap().position.x = 0.7;
+    b.st().scene.get_mut(ids[1]).unwrap().scale.y = 3.0;
+    b.st().select_all(ids.clone());
+    b.st().distribute_selected(0);
+    assert!((at(&mut b, ids[1]).x - 2.0).abs() < 1e-4);
+    b.frames(2);
+    b.key(Key::End);
+    assert!((at(&mut b, ids[0]).y - 0.5).abs() < 1e-3 && (at(&mut b, ids[1]).y - 1.5).abs() < 1e-3, "{} {}", at(&mut b, ids[0]), at(&mut b, ids[1]));
+    b.st().align_selected(1);
+    assert!((at(&mut b, ids[1]).y - 0.5).abs() < 1e-3);
+    b.cmd(Key::G);
+    let group = b.st().selected.unwrap();
+    assert!(ids.iter().all(|id| b.st().scene.get(*id).unwrap().parent == Some(group)));
+    assert!((at(&mut b, ids[2]).x - 4.0).abs() < 1e-4, "nothing moved");
+    assert!((at(&mut b, group).x - 2.0).abs() < 1e-4);
+    // a group is dropped as one
+    b.st().scene.get_mut(group).unwrap().position.y += 7.0;
+    b.key(Key::End);
+    assert!((at(&mut b, ids[1]).y - 1.5).abs() < 1e-3, "{}", at(&mut b, ids[1]));
+}
+
+#[test]
+fn a_rectangle_in_the_scene_selects_what_is_inside() {
+    let mut b = Bot::new("marquee");
+    let ids = row_of_cubes(&mut b);
+    b.st().scene.entities.retain(|e| ids.contains(&e.id));
+    let floor = b.st().scene.add_mesh(Shape::Cube);
+    b.st().scene.get_mut(floor).unwrap().scale = glam::Vec3::new(200.0, 0.1, 200.0);
+    b.st().cam.frame(glam::Vec3::new(2.0, 5.0, 0.0), 6.0);
+    b.st().focus_tab = Some(crate::app::Tab::Scene);
+    b.frames(60);
+    let r = b.st().tab_rects[&crate::app::Tab::Scene];
+    let (from, to) = (r.lerp_inside(egui::vec2(0.1, 0.12)), r.lerp_inside(egui::vec2(0.9, 0.88)));
+    let ev = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    b.frame(vec![Event::PointerMoved(from)]);
+    b.frame(vec![ev(from, true)]);
+    b.frame(vec![Event::PointerMoved(from.lerp(to, 0.5))]);
+    b.frame(vec![Event::PointerMoved(to)]);
+    b.frame(vec![ev(to, false)]);
+    b.frame(vec![]);
+    let mut got = b.st().selection();
+    got.sort();
+    assert_eq!(got, ids, "the three cubes, not the ground");
+}

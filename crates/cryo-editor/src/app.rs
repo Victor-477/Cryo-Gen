@@ -80,7 +80,13 @@ pub struct State {
     pub project_dir: PathBuf,
     pub scene_path: String,
     pub scene: Scene,
+    /// The main selected object; `selection()` gives all of them (see `select.rs`).
     pub selected: Option<u64>,
+    pub others: crate::select::Others,
+    /// Where the rectangle that selects objects began, in the Scene.
+    pub marquee: Option<egui::Pos2>,
+    /// The steps of the gizmo as they are in the settings file.
+    snap_saved: crate::settings::SnapSteps,
     pub renderer: Option<Arc<Mutex<Renderer>>>,
     pub render_error: Option<String>,
     pub cam: EditorCamera,
@@ -103,11 +109,7 @@ pub struct State {
     /// The game is holding the mouse pointer (first-person cameras).
     pub mouse_grabbed: bool,
     pub logs: Vec<LogLine>,
-    undo: Vec<String>,
-    redo: Vec<String>,
-    last_scene: Scene,
-    last_json: String,
-    saved_json: String,
+    pub history: crate::history::History,
     pub editor: ScriptEditor,
     pub browser_dir: String,
     pub prop_cache: HashMap<String, PropCache>,
@@ -224,6 +226,9 @@ impl State {
             scene_path: format!("scenes/Principal.{}", project::SCENE_EXT),
             scene: Scene::default_scene(),
             selected: None,
+            others: Default::default(),
+            marquee: None,
+            snap_saved: settings.snap,
             renderer: None,
             render_error: None,
             cam: EditorCamera::default(),
@@ -288,11 +293,7 @@ impl State {
             tex_mem: (0, 0, 0),
             preview_fx: true,
             logs: vec![],
-            undo: vec![],
-            redo: vec![],
-            last_scene: Scene::empty(),
-            last_json: String::new(),
-            saved_json: String::new(),
+            history: Default::default(),
             editor: ScriptEditor::default(),
             browser_dir: String::new(),
             prop_cache: HashMap::new(),
@@ -325,15 +326,11 @@ impl State {
     }
 
     pub fn scene_dirty(&self) -> bool {
-        !self.playing() && self.last_json != self.saved_json
+        !self.playing() && self.history.dirty()
     }
 
     fn reset_history(&mut self) {
-        self.last_scene = self.scene.clone();
-        self.last_json = self.scene.to_json();
-        self.saved_json = self.last_json.clone();
-        self.undo.clear();
-        self.redo.clear();
+        self.history.reset(&self.scene, true);
     }
 
     /// Opens a scene of the project. False if it could not be read (the open one stays).
@@ -373,9 +370,8 @@ impl State {
         }
         match project::write_atomic(&path, &json) {
             Ok(()) => {
-                self.saved_json = json.clone();
-                self.last_json = json;
-                self.last_scene = self.scene.clone();
+                self.history.record(&self.scene);
+                self.history.mark_saved();
                 self.info(tr!("Scene saved: {}", "Cena salva: {}", self.scene_path));
             }
             Err(e) => self.error(tr!("Error saving the scene: {e}", "Erro ao salvar a cena: {e}")),
@@ -386,7 +382,7 @@ impl State {
     pub fn unsaved(&self, what: &Pending) -> Vec<String> {
         let mut out = vec![];
         // while the game runs, the scene waiting behind it counts
-        if !matches!(what, Pending::Script(_)) && self.last_json != self.saved_json {
+        if !matches!(what, Pending::Script(_)) && self.history.dirty() {
             out.push(self.scene_path.clone());
         }
         if !matches!(what, Pending::Scene(_) | Pending::NewScene) && self.editor.dirty() {
@@ -410,6 +406,7 @@ impl State {
         } else if !self.playing() {
             // the mesh being edited is saved as when leaving Edit Mesh mode in any other way
             self.finish_mesh_edit(true);
+            self.history.record(&self.scene);
         }
         if self.unsaved(&what).is_empty() {
             self.go_on(what);
@@ -440,7 +437,7 @@ impl State {
                 if !matches!(what, Pending::Scene(_) | Pending::NewScene) && self.editor.dirty() {
                     self.save_script();
                 }
-                if !matches!(what, Pending::Script(_)) && self.last_json != self.saved_json {
+                if !matches!(what, Pending::Script(_)) && self.history.dirty() {
                     self.stop_play();
                     self.save_scene();
                 }
@@ -506,8 +503,7 @@ impl State {
         self.scene.physics_engine = crate::scene::PhysicsEngine::Rapier;
         self.scene_path = rel;
         self.selected = None;
-        self.reset_history();
-        self.saved_json.clear(); // not on disk yet
+        self.history.reset(&self.scene, false); // not on disk yet
         self.info(tr!("New scene created (save it with Ctrl+S).", "Nova cena criada (salve com Ctrl+S)."));
     }
 
@@ -2310,30 +2306,14 @@ impl State {
     }
 
     pub fn undo(&mut self) {
-        if self.playing() {
-            return;
-        }
-        if let Some(prev) = self.undo.pop() {
-            if let Ok(scene) = Scene::from_json(&prev) {
-                self.redo.push(std::mem::replace(&mut self.last_json, prev));
-                self.last_scene = scene.clone();
-                self.scene = scene;
-                self.fix_selection();
-            }
+        if !self.playing() && self.history.undo(&mut self.scene).is_some() {
+            self.fix_selection();
         }
     }
 
     pub fn redo(&mut self) {
-        if self.playing() {
-            return;
-        }
-        if let Some(next) = self.redo.pop() {
-            if let Ok(scene) = Scene::from_json(&next) {
-                self.undo.push(std::mem::replace(&mut self.last_json, next));
-                self.last_scene = scene.clone();
-                self.scene = scene;
-                self.fix_selection();
-            }
+        if !self.playing() && self.history.redo(&mut self.scene).is_some() {
+            self.fix_selection();
         }
     }
 
@@ -2358,31 +2338,7 @@ impl State {
         if busy {
             return;
         }
-        // Fast structural check avoids serializing the entire scene to JSON on every idle frame.
-        if self.scene == self.last_scene {
-            return;
-        }
-        let json = self.scene.to_json();
-        self.last_scene = self.scene.clone();
-        if json != self.last_json {
-            self.undo.push(std::mem::replace(&mut self.last_json, json));
-            if self.undo.len() > 200 {
-                self.undo.remove(0);
-            }
-            self.redo.clear();
-        }
-    }
-
-    pub fn delete_selected(&mut self) {
-        if let Some(id) = self.selected.take() {
-            self.scene.remove(id);
-        }
-    }
-
-    pub fn duplicate_selected(&mut self) {
-        if let Some(id) = self.selected {
-            self.selected = self.scene.duplicate(id);
-        }
+        self.history.record(&self.scene);
     }
 
     /// Places a newly created object in front of the editor camera.
@@ -2858,6 +2814,15 @@ impl State {
             }
             if pressed(Key::Delete) || pressed(Key::Backspace) {
                 self.delete_selected();
+            }
+            if cmd && pressed(Key::G) {
+                self.group_selected();
+            }
+            if cmd && pressed(Key::A) {
+                self.select_all(self.scene.entities.iter().map(|e| e.id).collect());
+            }
+            if pressed(Key::End) {
+                self.drop_to_floor();
             }
         }
         let flying = ctx.input(|i| i.pointer.secondary_down());
@@ -3364,22 +3329,73 @@ impl App {
                 }
             });
             ui.menu_button(tr!("Edit", "Editar"), |ui| {
-                if ui.button(tr!("Undo               Ctrl+Z", "Desfazer           Ctrl+Z")).clicked() {
+                let editing = !st.playing();
+                let (back, again) = (st.history.undo_names().next().map(String::from), st.history.redo_names().next().map(String::from));
+                let undo = egui::Button::new(match &back {
+                    Some(name) => tr!("Undo: {name}", "Desfazer: {name}"),
+                    None => tr!("Undo", "Desfazer"),
+                });
+                if ui.add_enabled(editing && back.is_some(), undo.shortcut_text("Ctrl+Z")).clicked() {
                     st.undo();
                     ui.close();
                 }
-                if ui.button(tr!("Redo         Ctrl+Shift+Z", "Refazer      Ctrl+Shift+Z")).clicked() {
+                let redo = egui::Button::new(match &again {
+                    Some(name) => tr!("Redo: {name}", "Refazer: {name}"),
+                    None => tr!("Redo", "Refazer"),
+                });
+                if ui.add_enabled(editing && again.is_some(), redo.shortcut_text("Ctrl+Shift+Z")).clicked() {
                     st.redo();
                     ui.close();
                 }
+                ui.add_enabled_ui(editing && back.is_some(), |ui| {
+                    ui.menu_button(tr!("History", "Histórico"), |ui| {
+                        ui.label(RichText::new(tr!("Undo up to, and including:", "Desfazer até, inclusive:")).small().weak());
+                        let names: Vec<String> = st.history.undo_names().take(20).map(String::from).collect();
+                        for (i, name) in names.iter().enumerate() {
+                            if ui.button(name).clicked() {
+                                for _ in 0..=i {
+                                    st.undo();
+                                }
+                                ui.close();
+                            }
+                        }
+                    });
+                });
                 ui.separator();
-                if ui.button(tr!("Duplicate          Ctrl+D", "Duplicar           Ctrl+D")).clicked() {
-                    st.duplicate_selected();
-                    ui.close();
+                let count = if editing { st.selection().len() } else { 0 };
+                for (label, keys, min, act) in [
+                    (tr!("Duplicate", "Duplicar"), "Ctrl+D", 1, "dup"),
+                    (tr!("Delete", "Excluir"), "Del", 1, "del"),
+                    (tr!("Group", "Agrupar"), "Ctrl+G", 1, "group"),
+                    (tr!("Drop to the floor", "Encostar no chão"), "End", 1, "floor"),
+                    (tr!("Select all", "Selecionar tudo"), "Ctrl+A", 0, "all"),
+                ] {
+                    if ui.add_enabled(editing && count >= min, egui::Button::new(label).shortcut_text(keys)).clicked() {
+                        match act {
+                            "dup" => st.duplicate_selected(),
+                            "del" => st.delete_selected(),
+                            "group" => st.group_selected(),
+                            "floor" => st.drop_to_floor(),
+                            _ => st.select_all(st.scene.entities.iter().map(|e| e.id).collect()),
+                        }
+                        ui.close();
+                    }
                 }
-                if ui.button(tr!("Delete                Del", "Excluir               Del")).clicked() {
-                    st.delete_selected();
-                    ui.close();
+                for (label, min, spread) in [(tr!("Align with the main one", "Alinhar com o principal"), 2, false), (tr!("Distribute evenly", "Distribuir por igual"), 3, true)] {
+                    ui.add_enabled_ui(count >= min, |ui| {
+                        ui.menu_button(label, |ui| {
+                            for (axis, name) in ["X", "Y", "Z"].into_iter().enumerate() {
+                                if ui.button(name).clicked() {
+                                    if spread {
+                                        st.distribute_selected(axis);
+                                    } else {
+                                        st.align_selected(axis);
+                                    }
+                                    ui.close();
+                                }
+                            }
+                        });
+                    });
                 }
             });
             ui.menu_button(tr!("Object", "Objeto"), |ui| st.create_menu(ui));
@@ -3449,6 +3465,26 @@ impl App {
                 if ui.selectable_label(st.tool == tool, label).on_hover_text(tip).clicked() {
                     st.tool = tool;
                 }
+            }
+            let snap = ui.menu_button(RichText::new(tr!("Snap", "Encaixe")).color(if st.settings.snap.on { ACCENT } else { ui.visuals().text_color() }), |ui| {
+                let s = &mut st.settings.snap;
+                ui.checkbox(&mut s.on, tr!("Move by steps", "Mover em passos"));
+                for (name, v, unit, range) in [
+                    (tr!("Move", "Mover"), &mut s.metres, " m", 0.01..=100.0),
+                    (tr!("Rotate", "Girar"), &mut s.degrees, "°", 1.0..=180.0),
+                    (tr!("Scale", "Escala"), &mut s.scale, "×", 0.01..=10.0),
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.add(crate::panels::num(v).range(range).speed(0.05).suffix(unit));
+                        ui.label(name);
+                    });
+                }
+                ui.label(RichText::new(tr!("Hold Ctrl while dragging to do the opposite.", "Segure Ctrl ao arrastar para fazer o contrário.")).small().weak());
+            });
+            snap.response.on_hover_text(tr!("Moves, rotates and scales by steps, so pieces fit together", "Move, gira e escala em passos, para as peças se encaixarem"));
+            if st.settings.snap != st.snap_saved && !ui.input(|i| i.pointer.any_down()) {
+                st.snap_saved = st.settings.snap;
+                st.settings.save();
             }
             ui.separator();
             ui.menu_button(tr!("+ Create", "+ Criar"), |ui| st.create_menu(ui));

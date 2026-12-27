@@ -18,6 +18,11 @@ pub enum Tool {
 
 pub struct GizmoDrag {
     pub axis: usize,
+    /// How far the pointer went along the axis: in metres, and as degrees of a turn.
+    pub metres: f32,
+    pub degrees: f32,
+    /// Where the objects were when it began.
+    pub starts: Vec<crate::select::DragStart>,
 }
 
 /// A camera pose: point of interest + angles + distance.
@@ -255,7 +260,7 @@ fn ray_box(o: Vec3, d: Vec3, half: Vec3) -> Option<f32> {
     (tmax >= tmin).then_some(tmin)
 }
 
-const AXES: [Vec3; 3] = [Vec3::X, Vec3::Y, Vec3::Z];
+pub const AXES: [Vec3; 3] = [Vec3::X, Vec3::Y, Vec3::Z];
 const AXIS_COLORS: [Color32; 3] = [
     Color32::from_rgb(235, 70, 70),
     Color32::from_rgb(110, 210, 70),
@@ -294,6 +299,42 @@ impl State {
             }
         }
         best.map(|(_, id)| id)
+    }
+
+    /// The visible objects inside a rectangle of the screen: their middle and at least half of
+    /// their corners, so the ground under them is not taken too.
+    fn objects_in(&self, vp: Mat4, rect: Rect, area: Rect) -> Vec<u64> {
+        let inside = |p: Vec3| project(vp, rect, p).map(|p| area.contains(p)).unwrap_or(false);
+        let mut out = vec![];
+        for e in &self.scene.entities {
+            if !self.scene.is_visible(e.id) {
+                continue;
+            }
+            let world = self.scene.world_matrix(e.id);
+            let hit = match &e.mesh {
+                Some(m) => {
+                    inside(world.transform_point3(m.local_bounds().0))
+                        && self.box_corners(e.id, m).into_iter().filter(|p| inside(*p)).count() >= 4
+                }
+                None => inside(world.w_axis.truncate()),
+            };
+            if hit {
+                out.push(e.id);
+            }
+        }
+        out
+    }
+
+    /// Selects a list of objects, or adds them to what is selected.
+    pub fn select_with(&mut self, ids: Vec<u64>, add: bool) {
+        let mut all = if add { self.selection() } else { vec![] };
+        all.reverse(); // the main one last
+        for id in ids {
+            if !all.contains(&id) {
+                all.push(id);
+            }
+        }
+        self.select_all(all);
     }
 
     /// Lowers the scene's effects to the graphics quality chosen by the user.
@@ -732,7 +773,11 @@ impl State {
         }
 
         if resp.drag_started_by(PointerButton::Primary) && !alt {
-            self.drag = hovered_axis.map(|axis| GizmoDrag { axis });
+            self.drag = hovered_axis.map(|axis| GizmoDrag { axis, metres: 0.0, degrees: 0.0, starts: if editing { vec![] } else { self.drag_starts() } });
+            // from an empty place: a rectangle that selects what is inside
+            if self.drag.is_none() && !editing && !over_widget {
+                self.marquee = resp.interact_pointer_pos().map(|p| p - delta);
+            }
         }
         if editing && resp.drag_started_by(PointerButton::Primary) && self.drag.is_some() {
             self.mesh_drag_start();
@@ -750,41 +795,32 @@ impl State {
                 }
             }
         } else if resp.dragged_by(PointerButton::Primary) {
-            if let (Some(drag), Some((_, size, segs)), Some(id)) = (&self.drag, &handles, self.selected) {
+            if let (Some(mut drag), Some((_, size, segs))) = (self.drag.take(), &handles) {
                 if let Some((a, b)) = segs[drag.axis] {
                     let dir = b - a;
                     let len = dir.length();
                     if len > 1.0 {
                         let amount = delta.dot(dir / len) / len * size;
-                        let axis = AXES[drag.axis];
-                        let parent_inv = self.scene.parent_inverse(id);
-                        if let Some(e) = self.scene.get_mut(id) {
-                            match self.tool {
-                                // (nothing can be moved inside a parent squashed flat)
-                                Tool::Move => e.position += parent_inv.map(|inv| inv.transform_vector3(axis * amount)).unwrap_or(Vec3::ZERO),
-                                Tool::Scale => {
-                                    let s = &mut e.scale[drag.axis];
-                                    *s = (*s + amount).max(0.01);
-                                }
-                                Tool::Rotate => e.rotation[drag.axis] += amount / size.max(1e-6) * 90.0,
-                            }
-                        }
+                        drag.metres += amount;
+                        drag.degrees += amount / size.max(1e-6) * 90.0;
+                        // (measured from where it began: steps never drift)
+                        let snap = self.settings.snap.on != ctx.input(|i| i.modifiers.command);
+                        self.drag_objects(&drag.starts, drag.axis, drag.metres, drag.degrees, snap);
                     }
                 }
+                self.drag = Some(drag);
             }
         }
         if editing && resp.drag_stopped() {
             self.drag = None;
         }
         if resp.drag_stopped() {
-            if let (Some(_), Some(id)) = (self.drag.take(), self.selected) {
-                // rounds to avoid numeric noise in the saved scene
-                if let Some(e) = self.scene.get_mut(id) {
-                    let r = |v: Vec3| (v * 1000.0).round() / 1000.0;
-                    e.position = r(e.position);
-                    e.rotation = r(e.rotation);
-                    e.scale = r(e.scale);
-                }
+            if let Some(drag) = self.drag.take() {
+                self.drag_done(&drag.starts);
+            }
+            if let (Some(from), Some(to)) = (self.marquee.take(), resp.interact_pointer_pos()) {
+                let inside = self.objects_in(vp, rect, Rect::from_two_pos(from, to));
+                self.select_with(inside, ctx.input(|i| i.modifiers.shift || i.modifiers.command));
             }
         }
 
@@ -803,7 +839,14 @@ impl State {
         } else if resp.clicked() && hovered_axis.is_none() && widget_hover.is_none() {
             if let Some(p) = resp.interact_pointer_pos() {
                 let (o, d) = screen_ray(vp, rect, p);
-                self.selected = self.pick(o, d, if self.cam.ortho { f32::NEG_INFINITY } else { 0.0 });
+                let hit = self.pick(o, d, if self.cam.ortho { f32::NEG_INFINITY } else { 0.0 });
+                if ctx.input(|i| i.modifiers.shift || i.modifiers.command) {
+                    if let Some(id) = hit {
+                        self.select_toggle(id);
+                    }
+                } else {
+                    self.select_all(hit.into_iter().collect());
+                }
             }
         }
         if !editing && resp.double_clicked() && self.selected.is_some() && widget_hover.is_none() {
@@ -812,7 +855,8 @@ impl State {
 
         // ---------- 3D drawing ----------
         let t = std::time::Instant::now();
-        let mut frame = RenderFrame::from_scene(&self.scene, &mut self.assets, view, proj, self.selected);
+        let chosen = self.selection();
+        let mut frame = RenderFrame::from_scene(&self.scene, &mut self.assets, view, proj, &chosen);
         self.render_cpu_ms += t.elapsed().as_secs_f32() * 1000.0;
         self.apply_quality(&mut frame, rect.height() * ui.ctx().pixels_per_point());
         if let Some(play) = &self.play {
@@ -836,7 +880,7 @@ impl State {
             frame.add_grid(40);
         }
         for e in &self.scene.entities {
-            let sel = self.selected == Some(e.id);
+            let sel = self.is_selected(e.id);
             let world = self.scene.world_matrix(e.id);
             if let Some(c) = &e.camera {
                 let col = if sel { [1.0, 0.75, 0.2, 1.0] } else { [0.9, 0.9, 0.9, 0.55] };
@@ -899,7 +943,7 @@ impl State {
                 continue;
             };
             if let Some(p) = project(vp, rect, self.scene.world_matrix(e.id).w_axis.truncate()) {
-                let sel = self.selected == Some(e.id);
+                let sel = self.is_selected(e.id);
                 painter.circle_filled(p, 12.0, Color32::from_black_alpha(130));
                 painter.circle_stroke(
                     p,
@@ -949,6 +993,12 @@ impl State {
             if let Some((o2, _)) = segs.iter().flatten().next() {
                 painter.circle_filled(*o2, 4.0, Color32::WHITE);
             }
+        }
+
+        if let (Some(from), Some(to)) = (self.marquee, pointer) {
+            let area = Rect::from_two_pos(from, to);
+            painter.rect_filled(area, 0.0, Color32::from_rgba_unmultiplied(90, 160, 255, 30));
+            painter.rect_stroke(area, 0.0, Stroke::new(1.0, Color32::from_rgb(90, 160, 255)), egui::StrokeKind::Inside);
         }
 
         // orientation gizmo
@@ -1084,7 +1134,7 @@ impl State {
             cam.far.max(cam.near + 1.0),
         );
         let t = std::time::Instant::now();
-        let mut frame = RenderFrame::from_scene(&self.scene, &mut self.assets, view, proj, None);
+        let mut frame = RenderFrame::from_scene(&self.scene, &mut self.assets, view, proj, &[]);
         self.render_cpu_ms += t.elapsed().as_secs_f32() * 1000.0;
         self.draw_stats = (
             frame.items.len(),

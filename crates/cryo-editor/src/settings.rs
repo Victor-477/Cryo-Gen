@@ -24,6 +24,9 @@ pub struct Settings {
     /// quality). 1 draws every pixel of the screen.
     #[serde(default)]
     pub resolution: Option<f32>,
+    /// Steps of the gizmo in the editor.
+    #[serde(default)]
+    pub snap: SnapSteps,
     /// Most frames per second a running game draws: 30, 60, 120, or 0 for no limit.
     /// Not set: 60.
     #[serde(default)]
@@ -41,6 +44,22 @@ pub struct Settings {
     /// The game's own options (menus.json), per project: id -> value.
     #[serde(default)]
     pub game_options: std::collections::HashMap<String, std::collections::HashMap<String, f64>>,
+}
+
+/// Moving, rotating and scaling by steps (Ctrl does the opposite of `on` while held).
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(default)]
+pub struct SnapSteps {
+    pub on: bool,
+    pub metres: f32,
+    pub degrees: f32,
+    pub scale: f32,
+}
+
+impl Default for SnapSteps {
+    fn default() -> Self {
+        SnapSteps { on: false, metres: 0.5, degrees: 15.0, scale: 0.1 }
+    }
 }
 
 fn home() -> Option<PathBuf> {

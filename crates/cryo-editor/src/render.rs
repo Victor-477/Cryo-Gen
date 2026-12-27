@@ -102,7 +102,7 @@ impl RenderFrame {
         }
     }
 
-    pub fn from_scene(scene: &Scene, assets: &mut Assets, view: Mat4, proj: Mat4, selected: Option<u64>) -> Self {
+    pub fn from_scene(scene: &Scene, assets: &mut Assets, view: Mat4, proj: Mat4, selected: &[u64]) -> Self {
         let inv_view = view.inverse();
         let cam_pos = inv_view.w_axis.truncate();
         let mut items = vec![];
@@ -165,7 +165,7 @@ impl RenderFrame {
                     texture: m.texture.as_ref().and_then(|t| assets.texture(t)),
                     shininess: m.shininess,
                     unlit: m.unlit,
-                    selected: selected == Some(e.id),
+                    selected: selected.contains(&e.id),
                     cast_shadow: m.cast_shadow,
                 });
             }

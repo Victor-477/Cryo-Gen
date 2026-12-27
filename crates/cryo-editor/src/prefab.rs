@@ -209,6 +209,15 @@ fn fields(e: &Entity) -> serde_json::Map<String, serde_json::Value> {
     }
 }
 
+/// The names of the fields that differ between two versions of an entity.
+pub fn changed_fields(a: &Entity, b: &Entity) -> Vec<String> {
+    let (a, b) = (fields(a), fields(b));
+    let mut keys: Vec<String> = a.keys().chain(b.keys()).filter(|k| !values_match(a.get(*k), b.get(*k))).cloned().collect();
+    keys.sort();
+    keys.dedup();
+    keys
+}
+
 fn own(key: &str, is_root: bool) -> bool {
     OWN.contains(&key) || (is_root && ROOT_OWN.contains(&key))
 }

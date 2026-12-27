@@ -168,6 +168,9 @@ impl State {
 
         let mut reparent: Option<(u64, Option<u64>)> = None;
         let mut action: Option<(u64, &'static str)> = None;
+        let mut clicked: Option<u64> = None;
+        // the objects in the order they are listed, for Shift+click
+        let mut listed: Vec<u64> = vec![];
 
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             let mut stack: Vec<(u64, usize)> = child_map
@@ -186,7 +189,8 @@ impl State {
                     }
                 }
                 let Some(e) = self.scene.get(id) else { continue };
-                let selected = self.selected == Some(id);
+                listed.push(id);
+                let selected = self.is_selected(id);
                 let mut text = RichText::new(format!("{} {}", entity_icon(e), e.name));
                 if !self.scene.is_visible(id) {
                     text = text.weak().italics();
@@ -212,7 +216,7 @@ impl State {
                     .inner;
                 let resp = resp.interact(Sense::click_and_drag());
                 if resp.clicked() {
-                    self.selected = Some(id);
+                    clicked = Some(id);
                 }
                 resp.dnd_set_drag_payload(id);
                 if let Some(dragged) = resp.dnd_release_payload::<u64>() {
@@ -238,6 +242,7 @@ impl State {
                     }
                     for (label, act) in [
                         (tr!("Duplicate", "Duplicar"), "dup"),
+                        (tr!("Group", "Agrupar"), "group"),
                         (tr!("Save as prefab", "Salvar como prefab"), "prefab"),
                         (tr!("Create empty child", "Criar filho vazio"), "child"),
                         (tr!("Unparent", "Soltar do pai"), "unparent"),
@@ -260,11 +265,45 @@ impl State {
             }
         });
 
+        if let Some(id) = clicked {
+            let (add, range) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
+            let place = |id: u64| listed.iter().position(|x| *x == id);
+            match (self.selected.and_then(place), place(id)) {
+                (Some(a), Some(b)) if range => {
+                    // everything between the main one, which stays so, and this
+                    let mut ids: Vec<u64> = listed[a.min(b)..=a.max(b)].to_vec();
+                    ids.retain(|x| Some(*x) != self.selected);
+                    ids.extend(self.selected);
+                    self.select_all(ids);
+                }
+                _ if add => self.select_toggle(id),
+                _ => self.select_all(vec![id]),
+            }
+        }
         if let Some((child, parent)) = reparent {
-            self.set_parent(child, parent);
+            // dragging one of the selected objects takes them all
+            let all = if self.is_selected(child) { self.selection_tops() } else { vec![child] };
+            for id in all {
+                self.set_parent(id, parent);
+            }
         }
         if let Some((id, act)) = action {
+            // what can be done to several is done to all that are selected
+            let several = self.is_selected(id) && self.selection().len() > 1;
             match act {
+                "dup" if several => self.duplicate_selected(),
+                "del" if several => self.delete_selected(),
+                "unparent" if several => {
+                    for id in self.selection_tops() {
+                        self.set_parent(id, None);
+                    }
+                }
+                "group" => {
+                    if !several {
+                        self.select_all(vec![id]);
+                    }
+                    self.group_selected();
+                }
                 "dup" => self.selected = self.scene.duplicate(id),
                 "prefab" => {
                     self.selected = Some(id);
@@ -291,7 +330,7 @@ impl State {
     }
 
     /// Changes the parent while keeping the object's world position.
-    fn set_parent(&mut self, child: u64, parent: Option<u64>) {
+    pub fn set_parent(&mut self, child: u64, parent: Option<u64>) {
         if Some(child) == parent || self.scene.get(child).map(|e| e.parent) == Some(parent) {
             return;
         }
@@ -339,6 +378,20 @@ impl State {
     }
 
     pub fn inspector(&mut self, ui: &mut egui::Ui) {
+        let count = self.selection().len();
+        if count < 2 {
+            return self.inspector_of_main(ui);
+        }
+        let before = self.selected.and_then(|id| self.scene.get(id)).cloned();
+        ui.label(RichText::new(tr!("{count} objects selected", "{count} objetos selecionados")).strong())
+            .on_hover_text(tr!("Shows the main one, the last clicked. What you change here changes in all of them.", "Mostra o principal, o último clicado. O que você mudar aqui muda em todos."));
+        self.inspector_of_main(ui);
+        if let Some(b) = before {
+            self.spread_changes(&b);
+        }
+    }
+
+    fn inspector_of_main(&mut self, ui: &mut egui::Ui) {
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             let Some(id) = self.selected.filter(|id| self.scene.get(*id).is_some()) else {
                 self.scene_settings(ui);
