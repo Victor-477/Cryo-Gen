@@ -75,15 +75,15 @@ pub fn to_json(entities: Vec<Entity>) -> String {
 
 /// The entities of a prefab as stored (links to nested prefabs still in place).
 pub fn parse(json: &str) -> Result<Vec<Entity>, String> {
-    let f: File = crate::format::read(json, "cryo_prefab", crate::format::PREFAB).map_err(|e| format!("invalid prefab: {e}"))?;
+    let f: File = crate::format::read(json, "cryo_prefab", crate::format::PREFAB).map_err(|e| tr!("invalid prefab: {e}", "prefab inválido: {e}"))?;
     if f.entities.is_empty() {
-        return Err("the prefab is empty".into());
+        return Err(tr!("the prefab is empty", "o prefab está vazio"));
     }
     Ok(f.entities)
 }
 
 pub fn read_raw(project: &Path, rel: &str) -> Result<Vec<Entity>, String> {
-    let json = std::fs::read_to_string(project.join(rel)).map_err(|e| format!("could not read prefab `{rel}` ({e})"))?;
+    let json = std::fs::read_to_string(project.join(rel)).map_err(|e| tr!("could not read prefab `{rel}` ({e})", "não foi possível ler o prefab `{rel}` ({e})"))?;
     parse(&json)
 }
 
@@ -96,10 +96,10 @@ pub fn load(project: &Path, rel: &str) -> Result<Vec<Entity>, String> {
 
 fn load_inner(project: &Path, rel: &str, stack: &mut Vec<String>) -> Result<Vec<Entity>, String> {
     if stack.iter().any(|s| s == rel) {
-        return Err(format!("prefab `{rel}` contains itself"));
+        return Err(tr!("prefab `{rel}` contains itself", "o prefab `{rel}` contém a si mesmo"));
     }
     if stack.len() > 8 {
-        return Err("prefabs nested more than 8 levels deep".into());
+        return Err(tr!("prefabs nested more than 8 levels deep", "prefabs dentro de prefabs em mais de 8 níveis"));
     }
     let mut ents = load_linked(project, rel, stack)?;
     for e in &mut ents {
@@ -120,7 +120,7 @@ fn load_linked(project: &Path, rel: &str, stack: &mut Vec<String>) -> Result<Vec
 /// A prefab file to be edited by itself: its parts, the top one first.
 pub fn load_to_edit(project: &Path, rel: &str) -> Result<Vec<Entity>, String> {
     let mut ents = load_linked(project, rel, &mut vec![])?;
-    let top = ents.iter().position(|e| e.parent.is_none()).ok_or("the prefab has no top object")?;
+    let top = ents.iter().position(|e| e.parent.is_none()).ok_or_else(|| tr!("the prefab has no top object", "o prefab não tem objeto principal"))?;
     ents.swap(0, top);
     Ok(ents)
 }
@@ -145,6 +145,10 @@ fn resolve(project: &Path, ents: &mut Vec<Entity>, stack: &mut Vec<String>) -> R
     let roots: Vec<(u64, String)> = instance_roots(ents);
     let mut used: HashSet<u64> = ents.iter().map(|e| e.id).collect();
     for (root, file) in roots {
+        // a missing inner prefab leaves the copy as it was saved
+        if std::fs::File::open(project.join(&file)).is_err() {
+            continue;
+        }
         match load_inner(project, &file, stack) {
             // a part the inner prefab gained since this file was saved gets an id made from
             // where it is, the same each time the file is read: copies in levels know it by it
@@ -155,8 +159,6 @@ fn resolve(project: &Path, ents: &mut Vec<Entity>, stack: &mut Vec<String>) -> R
                 }
                 id
             }),
-            // a missing inner prefab leaves the copy as it was saved
-            Err(e) if e.starts_with("could not read") => {}
             Err(e) => return Err(e),
         }
     }
@@ -498,7 +500,7 @@ pub fn link_as_instance(ents: &mut [Entity], top: u64, file: &str) {
 /// keep their keys, parts added under the instance become new parts, and inner instances
 /// (nested prefabs, or the base of a variant) stay linked with their overrides.
 pub fn apply_json(project: &Path, ents: &[Entity], root: u64) -> Result<(String, String), String> {
-    let file = ents.iter().find(|e| e.id == root).and_then(|e| e.prefab.as_ref()).map(|l| l.file.clone()).ok_or("not an instance of a prefab")?;
+    let file = ents.iter().find(|e| e.id == root).and_then(|e| e.prefab.as_ref()).map(|l| l.file.clone()).ok_or_else(|| tr!("not an instance of a prefab", "não é uma cópia de um prefab"))?;
     // (with the parts inner prefabs gained since, which the instance has too)
     let old = load_linked(project, &file, &mut vec![])?;
     let old_by_id: HashMap<u64, &Entity> = old.iter().map(|e| (e.id, e)).collect();
@@ -675,6 +677,17 @@ mod tests {
         assert_eq!(lamps.len(), 2);
         assert!(lamps.iter().all(|b| b.light.as_ref().unwrap().intensity == 7.0), "nested lamps follow the lamp prefab");
         assert!(lamps.iter().any(|b| b.light.as_ref().unwrap().color == [0.0, 0.0, 1.0]));
+        // without the file of an inner one, its parts stay as they were saved (in any language)
+        let (lamp_file, away) = (dir.join("prefabs/Lamp.cryoprefab"), dir.join("prefabs/away"));
+        std::fs::rename(&lamp_file, &away).unwrap();
+        for lang in crate::i18n::Lang::ALL {
+            crate::i18n::set_lang(lang);
+            let street = load(&dir, "prefabs/Street.cryoprefab").unwrap();
+            assert_eq!(street.iter().filter(|e| e.name == "Bulb").count(), 2);
+            assert!(load(&dir, "prefabs/Lamp.cryoprefab").is_err());
+        }
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+        std::fs::rename(&away, &lamp_file).unwrap();
         // a prefab cannot contain itself
         let mut loop_scene = Scene::empty();
         let x = loop_scene.place_prefab(&dir, "prefabs/Street.cryoprefab", None).unwrap()[0];

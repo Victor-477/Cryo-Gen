@@ -1,49 +1,19 @@
 // The Ashen Warden. Sleeps on the throne steps until the knight enters the hall, then
 // alternates a wide sweep and an overhead slam. Below half health it gets faster.
 // At zero it kneels: a quick time event decides whether the knight finishes the fight.
+use "scripts/Foe.cryo"
+
 script Boss {
     prop max_health: num = 460
     prop damage: num = 26
     prop speed: num = 3.0
 
     var health = 460
-    var model: entity = nil
-    var hero: entity = nil
-    var home = vec3(0)
-    var yaw = 180
-    var struck = false
     var enraged = false
     var next_slam = false
 
     on start() {
-        model = self.child("Model")
-        hero = scene.find("Hero")
-        home = self.position
         health = max_health
-    }
-
-    fn to_hero() -> vec3 {
-        var d = hero.position - self.position
-        d.y = 0
-        return d
-    }
-
-    fn forward() -> vec3 {
-        let a = rad(yaw)
-        return vec3(-sin(a), 0, -cos(a))
-    }
-
-    fn face(d: vec3) {
-        if length(d) > 0.01 {
-            yaw = deg(atan2(-d.x, -d.z))
-        }
-    }
-
-    fn drive(v: vec3) {
-        var cur = self.velocity
-        cur.x = v.x
-        cur.z = v.z
-        self.velocity = cur
     }
 
     fn pace() -> num {
@@ -55,9 +25,7 @@ script Boss {
 
     on update(dt) {
         if model != nil {
-            var r = model.rotation
-            r.y += wrap(yaw - r.y, -180, 180) * min(1, dt * 7)
-            model.rotation = r
+            turn(model, dt * 7)
         }
         // the head follows the knight while the Warden is awake (inverse kinematics)
         if model != nil {

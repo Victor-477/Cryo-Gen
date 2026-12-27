@@ -332,6 +332,25 @@ mod tests {
         assert!(seen > 30, "{seen}");
     }
 
+    /// What two scripts of a game need is in a file that both `use`.
+    #[test]
+    fn the_examples_write_each_function_once() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("template");
+        for dir in ["scripts", "ashen_scripts", "outpost_scripts"] {
+            let mut seen = std::collections::HashMap::new();
+            for f in std::fs::read_dir(root.join(dir)).unwrap().flatten() {
+                let name = f.file_name().to_string_lossy().to_string();
+                let text = std::fs::read_to_string(f.path()).unwrap().replace('\r', "");
+                for (at, _) in text.match_indices("\n    fn ") {
+                    let function = text[at..].split_inclusive("\n    }\n").next().unwrap().to_string();
+                    if let Some(other) = seen.insert(function.clone(), name.clone()) {
+                        panic!("{dir}: {other} and {name} both have{function}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_table_is_well_written() {
         let types = ["num", "bool", "text", "vec3", "list", "map", "entity", "any", "nil", "hit", "item"];

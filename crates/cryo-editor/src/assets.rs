@@ -325,7 +325,7 @@ impl Assets {
 pub fn load_texture(path: &Path) -> Result<TextureData, String> {
     let ext = ext_of(&path.to_string_lossy());
     if ext == "dds" || ext == "ktx2" {
-        let bytes = std::fs::read(path).map_err(|e| format!("could not read ({e})"))?;
+        let bytes = std::fs::read(path).map_err(|e| tr!("could not read ({e})", "não foi possível ler ({e})"))?;
         let gpu = if ext == "dds" { crate::texcomp::load_dds(&bytes)? } else { crate::texcomp::load_ktx2(&bytes)? };
         let (w, h, data) = &gpu.levels[0];
         let rgba = crate::texcomp::decode(gpu.format, data, *w, *h)?;
@@ -333,7 +333,7 @@ pub fn load_texture(path: &Path) -> Result<TextureData, String> {
         t.gpu = Some(Arc::new(gpu));
         return Ok(t);
     }
-    let img = image::open(path).map_err(|e| format!("invalid image ({e})"))?;
+    let img = image::open(path).map_err(|e| tr!("invalid image ({e})", "imagem inválida ({e})"))?;
     let img = if img.width().max(img.height()) > 4096 {
         img.resize(4096, 4096, image::imageops::FilterType::Triangle)
     } else {
@@ -387,7 +387,7 @@ pub fn load_model(path: &Path) -> Result<ModelData, String> {
             terrain = Some(Arc::new(field));
             (subs, None)
         }
-        other => return Err(format!("format `.{other}` is not supported (use .obj, .gltf, .glb, .fbx or .terrain)")),
+        other => return Err(tr!("format `.{other}` is not supported (use .obj, .gltf, .glb, .fbx or .terrain)", "o formato `.{other}` não é aceito (use .obj, .gltf, .glb, .fbx ou .terrain)")),
     };
     let mut model = finish(subs)?;
     if terrain.is_some() {
@@ -607,14 +607,14 @@ fn finish(subs: Vec<SubMesh>) -> Result<ModelData, String> {
         for v in s.vertices.chunks_exact(8) {
             let p = Vec3::new(v[0], v[1], v[2]);
             if !p.is_finite() {
-                return Err("the model contains invalid coordinates".into());
+                return Err(tr!("the model contains invalid coordinates", "o modelo tem coordenadas inválidas"));
             }
             min = min.min(p);
             max = max.max(p);
         }
     }
     if triangles == 0 {
-        return Err("the model contains no triangles".into());
+        return Err(tr!("the model contains no triangles", "o modelo não tem triângulos"));
     }
     Ok(ModelData {
         id: next_id(),
@@ -750,7 +750,7 @@ fn load_mtl(path: &Path) -> HashMap<String, Material> {
 }
 
 fn load_obj(path: &Path) -> Result<Vec<SubMesh>, String> {
-    let src = read_text(path).map_err(|e| format!("could not read ({e})"))?;
+    let src = read_text(path).map_err(|e| tr!("could not read ({e})", "não foi possível ler ({e})"))?;
     let dir = path.parent().unwrap_or(Path::new("."));
     let mut pos: Vec<Vec3> = vec![];
     let mut nor: Vec<Vec3> = vec![];
@@ -795,7 +795,7 @@ fn load_obj(path: &Path) -> Result<Vec<SubMesh>, String> {
             "v" => {
                 let v = nums(it);
                 if v.len() < 3 {
-                    return Err(format!("line {}: incomplete vertex", ln + 1));
+                    return Err(tr!("line {}: incomplete vertex", "linha {}: vértice incompleto", ln + 1));
                 }
                 pos.push(Vec3::new(v[0], v[1], v[2]));
             }
@@ -836,7 +836,7 @@ fn load_obj(path: &Path) -> Result<Vec<SubMesh>, String> {
                     let n = parts.next().and_then(|t| t.parse::<i64>().ok()).and_then(|i| resolve(i, nor.len()));
                     match p {
                         Some(p) => corners.push((p, t, n)),
-                        None => return Err(format!("line {}: invalid vertex index", ln + 1)),
+                        None => return Err(tr!("line {}: invalid vertex index", "linha {}: número de vértice inválido", ln + 1)),
                     }
                 }
                 if corners.len() < 3 {
@@ -997,7 +997,7 @@ fn to_rgba8(img: &gltf::image::Data) -> Option<Vec<u8>> {
 }
 
 fn load_gltf(path: &Path) -> Result<(Vec<SubMesh>, Option<Skeleton>), String> {
-    let (doc, buffers, images) = gltf::import(path).map_err(|e| format!("invalid glTF ({e})"))?;
+    let (doc, buffers, images) = gltf::import(path).map_err(|e| tr!("invalid glTF ({e})", "glTF inválido ({e})"))?;
     let skeleton = load_skeleton(&doc, &buffers);
     let rest_mats: Vec<Vec<Mat4>> =
         skeleton.as_ref().map(|s| s.skin_matrices(&s.globals(&s.rest))).unwrap_or_default();
@@ -1057,7 +1057,7 @@ fn load_gltf(path: &Path) -> Result<(Vec<SubMesh>, Option<Skeleton>), String> {
                 None => (0..positions.len() as u32).collect(),
             };
             if indices.iter().any(|i| *i as usize >= positions.len()) {
-                return Err("indices out of range in the model".into());
+                return Err(tr!("indices out of range in the model", "o modelo usa vértices que não existem"));
             }
 
             let pbr = prim.material().pbr_metallic_roughness();

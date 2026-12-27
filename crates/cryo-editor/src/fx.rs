@@ -259,7 +259,7 @@ pub fn load_effect(project_dir: &std::path::Path, what: &str) -> Result<Emitter,
     if let Some(e) = effect(what) {
         return Ok(e);
     }
-    let text = std::fs::read_to_string(project_dir.join(what)).map_err(|_| format!("there is no effect `{what}` (use {} or a .cryofx file)", EFFECTS.join(", ")))?;
+    let text = std::fs::read_to_string(project_dir.join(what)).map_err(|_| tr!("there is no effect `{what}` (use {} or a .cryofx file)", "não existe o efeito `{what}` (use {} ou um arquivo .cryofx)", EFFECTS.join(", ")))?;
     serde_json::from_str(&text).map_err(|e| format!("{what}: {e}"))
 }
 
@@ -353,7 +353,7 @@ impl Particles {
                 "shock" => Particle { sprite: 1, stretch: 0.06, ..Particle::new(pos, d * (5.0 + r * 6.0), 0.15 + r * 0.25, (0.05, 0.02), ([0.75, 0.9, 1.0], [0.3, 0.5, 1.0]), 1.0, 0.0, 3.0, true) },
                 "splash" => Particle { stretch: 0.03, floor: Some(pos.y - 0.05), bounce: 0.0, ..Particle::new(pos, Vec3::new(d.x * 2.0, 2.5 + r * 2.5, d.z * 2.0), 0.5 + r * 0.4, (0.07, 0.04), ([0.75, 0.85, 1.0], [0.6, 0.7, 0.9]), 0.8, -9.0, 0.5, false) },
                 "snow" => Particle::new(pos + jitter * 8.0, Vec3::new(d.x * 0.3, -0.4, d.z * 0.3), 2.0 + r * 2.0, (0.05, 0.04), ([1.0, 1.0, 1.0], [0.9, 0.95, 1.0]), 0.9, -0.6, 1.2, false),
-                other => return Err(format!("unknown effect `{other}` (use {})", PRESETS.join(", "))),
+                other => return Err(tr!("unknown effect `{other}` (use {})", "efeito desconhecido `{other}` (use {})", PRESETS.join(", "))),
             };
             if let Some(t) = tint {
                 p.color = (t, [t[0] * 0.6, t[1] * 0.6, t[2] * 0.6]);

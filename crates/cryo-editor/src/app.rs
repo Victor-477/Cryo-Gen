@@ -3807,7 +3807,7 @@ impl App {
         println!("{report}");
         let path = self.st.project_dir.join("bench-report.txt");
         if std::fs::write(&path, &report).is_ok() {
-            println!("written to {}", path.display());
+            println!("{}", tr!("written to {}", "gravado em {}", path.display()));
         }
         self.bench = None;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);

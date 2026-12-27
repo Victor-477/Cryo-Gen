@@ -24,9 +24,9 @@ pub const SCENE: &str = "scenes/OutpostKestrel.cryoscene";
 
 /// Writes the whole game into `dir` (which must not already hold a project) and returns the scene path.
 pub fn create(dir: &Path) -> Result<String, String> {
-    let err = |e: std::io::Error| format!("could not create the example at {}: {e}", dir.display());
+    let err = |e: std::io::Error| tr!("could not create the example at {}: {e}", "não consegui criar o exemplo em {}: {e}", dir.display());
     if !crate::project::list_files(dir, crate::project::SCENE_EXT).is_empty() {
-        return Err(format!("{} already holds a project; choose an empty folder for Outpost Kestrel", dir.display()));
+        return Err(tr!("{} already holds a project; choose an empty folder for Outpost Kestrel", "{} já tem um projeto; escolha uma pasta vazia para o Outpost Kestrel", dir.display()));
     }
     for sub in ["scripts", "scenes", "models", "sounds", "textures"] {
         std::fs::create_dir_all(dir.join(sub)).map_err(err)?;

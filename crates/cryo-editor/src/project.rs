@@ -36,7 +36,7 @@ f 1 4 3\nf 1 5 4\nf 1 6 5\nf 1 3 6\nf 2 3 4\nf 2 4 5\nf 2 5 6\nf 2 6 3\n";
 /// files but no scene (a folder chosen by mistake, a repository just begun), only a blank scene.
 /// Returns the (relative) path of the scene to open.
 pub fn ensure_project(dir: &Path) -> Result<String, String> {
-    let err = |e: std::io::Error| format!("could not prepare the project at {}: {e}", dir.display());
+    let err = |e: std::io::Error| tr!("could not prepare the project at {}: {e}", "não foi possível preparar o projeto em {}: {e}", dir.display());
     let used = std::fs::read_dir(dir)
         .map(|d| d.flatten().any(|e| !e.file_name().to_string_lossy().starts_with('.') && (e.path().is_file() || !list_all_empty(&e.path()))))
         .unwrap_or(false);
@@ -93,7 +93,7 @@ pub fn ensure_project(dir: &Path) -> Result<String, String> {
         let v = if on { 240 } else { 205 };
         image::Rgba([v, v, v, 255])
     });
-    checker.save(dir.join("textures/checker.png")).map_err(|e| format!("example texture: {e}"))?;
+    checker.save(dir.join("textures/checker.png")).map_err(|e| tr!("example texture: {e}", "textura do exemplo: {e}"))?;
     std::fs::write(dir.join("models/crystal.obj"), CRYSTAL_OBJ).map_err(err)?;
 
     let rel = "scenes/Platformer.cryoscene".to_string();
@@ -703,10 +703,10 @@ fn model_dependencies(src: &Path) -> Vec<String> {
 /// Copies an external file (and its dependencies) into the project.
 /// Returns the relative path of the imported file.
 pub fn import_file(project: &Path, src: &Path) -> Result<String, String> {
-    let name = src.file_name().and_then(|n| n.to_str()).ok_or("invalid file name")?.to_string();
+    let name = src.file_name().and_then(|n| n.to_str()).ok_or_else(|| tr!("invalid file name", "nome de arquivo inválido"))?.to_string();
     let ext = crate::assets::ext_of(&name);
     let folder = import_folder(&ext).ok_or_else(|| {
-        format!("`{name}`: unsupported type (models .obj/.gltf/.glb/.fbx, images .png/.jpg/.dds/.ktx2, sounds .wav/.ogg/.mp3)")
+        tr!("`{name}`: unsupported type (models .obj/.gltf/.glb/.fbx, images .png/.jpg/.dds/.ktx2, sounds .wav/.ogg/.mp3)", "`{name}`: tipo não aceito (modelos .obj/.gltf/.glb/.fbx, imagens .png/.jpg/.dds/.ktx2, sons .wav/.ogg/.mp3)")
     })?;
     let dest_dir = project.join(folder);
     std::fs::create_dir_all(&dest_dir).map_err(|e| e.to_string())?;
@@ -714,7 +714,7 @@ pub fn import_file(project: &Path, src: &Path) -> Result<String, String> {
     // already inside the project? then there is nothing to copy
     let same = std::fs::canonicalize(src).ok() == std::fs::canonicalize(&dest).ok() && dest.exists();
     if !same {
-        std::fs::copy(src, &dest).map_err(|e| format!("could not copy `{name}`: {e}"))?;
+        std::fs::copy(src, &dest).map_err(|e| tr!("could not copy `{name}`: {e}", "não foi possível copiar `{name}`: {e}"))?;
         let src_dir = src.parent().unwrap_or(Path::new("."));
         for dep in model_dependencies(src) {
             let rel = Path::new(&dep);
@@ -773,7 +773,7 @@ pub fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()>
     let old = std::fs::metadata(&path).ok();
     let created = old.is_none();
     if old.as_ref().map(|m| m.permissions().readonly()).unwrap_or(false) {
-        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "the file is read-only"));
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, tr!("the file is read-only", "o arquivo é somente leitura")));
     }
     let done = std::fs::write(&tmp, bytes.as_ref()).and_then(|_| {
         if let Some(m) = old {
@@ -916,7 +916,7 @@ impl ProjectFile {
 /// Exports the game as its `project.json` says: title, version, icon and first scene.
 pub fn export_project(project: &Path, dest: &Path, runtime: Option<&Path>) -> Result<PathBuf, String> {
     let info = ProjectFile::load(project);
-    let scene = info.first_scene(project).ok_or_else(|| format!("`{}` is not a project: it has no scenes", project.display()))?;
+    let scene = info.first_scene(project).ok_or_else(|| tr!("`{}` is not a project: it has no scenes", "`{}` não é um projeto: não tem cenas", project.display()))?;
     export_game_with(project, &scene, &info.title_in(project), dest, runtime)
 }
 
@@ -960,13 +960,12 @@ impl TargetOs {
         let mut head = [0u8; 4];
         std::fs::File::open(path)
             .and_then(|mut f| f.read_exact(&mut head))
-            .map_err(|e| format!("could not read `{}`: {e}", path.display()))?;
+            .map_err(|e| tr!("could not read `{}`: {e}", "não foi possível ler `{}`: {e}", path.display()))?;
         match head {
             [b'M', b'Z', _, _] => Ok(TargetOs::Windows),
             [0x7F, b'E', b'L', b'F'] => Ok(TargetOs::Linux),
             [0xCF, 0xFA, 0xED, 0xFE] | [0xFE, 0xED, 0xFA, 0xCF] | [0xCA, 0xFE, 0xBA, 0xBE] => Ok(TargetOs::MacOs),
-            _ => Err(format!(
-                "`{}` is not a Cryo Engine executable (choose the `cryo` program from the download for that system)",
+            _ => Err(tr!("`{}` is not a Cryo Engine executable (choose the `cryo` program from the download for that system)", "`{}` não é um executável da Cryo Engine (escolha o programa `cryo` do download daquele sistema)",
                 path.display()
             )),
         }
@@ -982,7 +981,7 @@ pub fn export_game_with(
     dest: &Path,
     runtime: Option<&Path>,
 ) -> Result<PathBuf, String> {
-    let io = |e: std::io::Error| format!("export failed: {e}");
+    let io = |e: std::io::Error| tr!("export failed: {e}", "a exportação falhou: {e}");
     let (exe, os) = match runtime {
         Some(path) => (path.to_path_buf(), TargetOs::of_file(path)?),
         None => (std::env::current_exe().map_err(io)?, TargetOs::current()),
@@ -995,7 +994,7 @@ pub fn export_game_with(
     let real_project = project.canonicalize().map_err(io)?;
     let real_dest = real_path(dest);
     if real_dest.starts_with(&real_project) {
-        return Err("choose a folder outside the project to export to".into());
+        return Err(tr!("choose a folder outside the project to export to", "escolha uma pasta fora do projeto para exportar"));
     }
 
     let (root, exe_dir, game_dir) = if os == TargetOs::MacOs {
@@ -1009,8 +1008,7 @@ pub fn export_game_with(
     };
     let real_root = real_path(&root);
     if real_project.starts_with(&real_root) || real_root.starts_with(&real_project) {
-        return Err(format!(
-            "the game would be written over the project itself (`{}`): choose another folder",
+        return Err(tr!("the game would be written over the project itself (`{}`): choose another folder", "o jogo seria gravado por cima do próprio projeto (`{}`): escolha outra pasta",
             root.display()
         ));
     }
@@ -1018,8 +1016,7 @@ pub fn export_game_with(
         // only an earlier export of a game is replaced
         let empty = std::fs::read_dir(&root).map(|mut d| d.next().is_none()).unwrap_or(false);
         if !empty && !game_dir.join(GAME_CONFIG).is_file() {
-            return Err(format!(
-                "`{}` already exists and is not an exported game: choose another folder, or move it away first",
+            return Err(tr!("`{}` already exists and is not an exported game: choose another folder, or move it away first", "`{}` já existe e não é um jogo exportado: escolha outra pasta ou tire-a dali antes",
                 root.display()
             ));
         }

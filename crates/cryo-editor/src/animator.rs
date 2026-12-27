@@ -364,10 +364,10 @@ pub fn step(m: &mut MeshRenderer, dt: f32) {
 
 /// Sets a parameter of the entity's state machine (`trigger` = set until a transition uses it).
 pub fn set_param(m: &mut MeshRenderer, name: &str, value: f32) -> Result<(), String> {
-    let Some(a) = &m.animator else { return Err("this model has no Animator".into()) };
+    let Some(a) = &m.animator else { return Err(tr!("this model has no Animator", "este modelo não tem Animator")) };
     if a.param(name).is_none() {
         let names: Vec<&str> = a.params.iter().map(|p| p.name.as_str()).collect();
-        return Err(format!("the Animator has no parameter `{name}` (it has: {})", names.join(", ")));
+        return Err(tr!("the Animator has no parameter `{name}` (it has: {})", "o Animator não tem o parâmetro `{name}` (ele tem: {})", names.join(", ")));
     }
     m.anim.machine.params.insert(name.to_string(), value);
     Ok(())

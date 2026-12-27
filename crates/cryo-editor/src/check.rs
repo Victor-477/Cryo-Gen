@@ -33,15 +33,15 @@ impl Check {
 
 /// What is wrong with a picture of the screen, if something is.
 pub fn problem_with(pixels: &[egui::Color32]) -> Option<String> {
-    let Some(first) = pixels.first() else { return Some("no picture of the screen".into()) };
+    let Some(first) = pixels.first() else { return Some(tr!("no picture of the screen", "sem imagem da tela")) };
     let count = |f: &dyn Fn(&egui::Color32) -> bool| pixels.iter().filter(|p| f(p)).count() as f32 / pixels.len() as f32;
     let lit = count(&|p| p.r().max(p.g()).max(p.b()) > 16);
     if lit < 0.01 {
-        return Some("the screen is black".into());
+        return Some(tr!("the screen is black", "a tela está preta"));
     }
     let away = |a: u8, b: u8| (a as i32 - b as i32).abs() > 6;
     if count(&|p| away(p.r(), first.r()) || away(p.g(), first.g()) || away(p.b(), first.b())) < 0.01 {
-        return Some("the screen has a single colour".into());
+        return Some(tr!("the screen has a single colour", "a tela tem uma cor só"));
     }
     None
 }
@@ -76,7 +76,7 @@ impl App {
             if t > c.seconds && (c.tries == 0 || t - c.asked > 10.0) {
                 (c.tries, c.asked) = (c.tries + 1, t);
                 if c.tries > TRIES {
-                    return self.finish_check(ctx, Some("no picture of the screen".into()));
+                    return self.finish_check(ctx, Some(tr!("no picture of the screen", "sem imagem da tela")));
                 }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
             }

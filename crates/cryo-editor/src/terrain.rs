@@ -153,7 +153,7 @@ pub fn load_field(path: &Path) -> Result<Heightfield, String> {
 }
 
 fn read(path: &Path, with_mesh: bool) -> Result<(Heightfield, Vec<SubMesh>), String> {
-    let src = std::fs::read_to_string(path).map_err(|e| format!("could not read ({e})"))?;
+    let src = std::fs::read_to_string(path).map_err(|e| tr!("could not read ({e})", "não foi possível ler ({e})"))?;
     let dir = path.parent().unwrap_or(Path::new("."));
     let mut heightmap = String::new();
     let (mut size, mut height, mut base) = (Vec2::splat(100.0), 10.0f32, 0.0f32);
@@ -186,16 +186,16 @@ fn read(path: &Path, with_mesh: bool) -> Result<(Heightfield, Vec<SubMesh>), Str
         }
     }
     if heightmap.is_empty() {
-        return Err("the terrain names no heightmap".into());
+        return Err(tr!("the terrain names no heightmap", "o terreno não diz qual é o mapa de alturas"));
     }
-    let img = image::open(dir.join(&heightmap)).map_err(|e| format!("could not read the heightmap ({e})"))?;
+    let img = image::open(dir.join(&heightmap)).map_err(|e| tr!("could not read the heightmap ({e})", "não foi possível ler o mapa de alturas ({e})"))?;
     let gray = img.to_luma16();
     // at most 513 samples a side keeps the mesh drawable (about half a million triangles)
     let step = ((gray.width().max(gray.height()) as usize + 511) / 512).max(1);
     let cols = (gray.width() as usize - 1) / step + 1;
     let rows = (gray.height() as usize - 1) / step + 1;
     if cols < 2 || rows < 2 {
-        return Err("the heightmap is too small".into());
+        return Err(tr!("the heightmap is too small", "o mapa de alturas é pequeno demais"));
     }
     let mut heights = Vec::with_capacity(cols * rows);
     for r in 0..rows {

@@ -316,7 +316,7 @@ unsafe fn fbo(gl: &glow::Context, color: Option<glow::Texture>, depth: Option<gl
         gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::DEPTH_ATTACHMENT, glow::TEXTURE_2D, Some(d), 0);
     }
     if gl.check_framebuffer_status(glow::FRAMEBUFFER) != glow::FRAMEBUFFER_COMPLETE {
-        return Err("incomplete post-processing framebuffer".into());
+        return Err(tr!("incomplete post-processing framebuffer", "framebuffer de pós-processamento incompleto"));
     }
     Ok(f)
 }

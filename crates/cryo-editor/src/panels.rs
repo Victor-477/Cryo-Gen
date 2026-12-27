@@ -1108,7 +1108,7 @@ impl State {
                         tr!("{}\nDouble-click: add to the scene", "{}\nDuplo clique: adicionar à cena", entry.rel)
                     } else if ext == "dds" || ext == "ktx2" {
                         let fmt = self.assets.texture(&entry.rel).map(|t| match &t.gpu {
-                            Some(g) => format!("{} {}×{}, {} mip levels, {} KB", g.format.name(), t.width, t.height, g.levels.len(), g.bytes() / 1024),
+                            Some(g) => tr!("{} {}×{}, {} mip levels, {} KB", "{} {}×{}, {} níveis de mip, {} KB", g.format.name(), t.width, t.height, g.levels.len(), g.bytes() / 1024),
                             None => format!("{}×{}", t.width, t.height),
                         });
                         tr!("{}\n{}\nDouble-click: apply as a texture to the selected object", "{}\n{}\nDuplo clique: aplicar como textura no objeto selecionado", entry.rel, fmt.unwrap_or_default())

@@ -880,7 +880,7 @@ unsafe fn compile(gl: &glow::Context, vs: &str, fs: &str, attribs: &[&str]) -> R
         gl.shader_source(sh, &format!("{header}{src}"));
         gl.compile_shader(sh);
         if !gl.get_shader_compile_status(sh) {
-            return Err(format!("shader error: {}", gl.get_shader_info_log(sh)));
+            return Err(tr!("shader error: {}", "erro de shader: {}", gl.get_shader_info_log(sh)));
         }
         gl.attach_shader(program, sh);
         shaders.push(sh);
@@ -890,7 +890,7 @@ unsafe fn compile(gl: &glow::Context, vs: &str, fs: &str, attribs: &[&str]) -> R
     }
     gl.link_program(program);
     if !gl.get_program_link_status(program) {
-        return Err(format!("shader link error: {}", gl.get_program_info_log(program)));
+        return Err(tr!("shader link error: {}", "erro ao ligar os shaders: {}", gl.get_program_info_log(program)));
     }
     for sh in shaders {
         gl.detach_shader(program, sh);
@@ -1016,7 +1016,7 @@ impl Renderer {
                         })
                     }
                     Err(e) => {
-                        eprintln!("post-processing unavailable: {e}");
+                        eprintln!("{}", tr!("post-processing unavailable: {e}", "pós-processamento indisponível: {e}"));
                         None
                     }
                 }
@@ -1104,7 +1104,7 @@ impl Renderer {
         if ok {
             Ok((fbo, tex))
         } else {
-            Err("incomplete shadow framebuffer".into())
+            Err(tr!("incomplete shadow framebuffer", "framebuffer de sombras incompleto"))
         }
     }
 

@@ -1714,6 +1714,36 @@ fn texts_of_source(src: &str) -> String {
     out
 }
 
+/// The Rust files of the editor, without their tests.
+fn sources() -> Vec<(String, String)> {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let files = [src.clone(), src.join("runtime")].iter().flat_map(|d| std::fs::read_dir(d).unwrap()).map(|e| e.unwrap().path()).collect::<Vec<_>>();
+    let rust = files.into_iter().filter(|f| f.extension().is_some_and(|e| e == "rs") && !f.ends_with("app_tests.rs"));
+    rust.map(|f| {
+        let text = std::fs::read_to_string(&f).unwrap();
+        let end = text.find("#[cfg(test)]\nmod tests").unwrap_or(text.len());
+        (f.file_name().unwrap().to_string_lossy().into_owned(), text[..end].to_string())
+    })
+    .collect()
+}
+
+#[test]
+fn what_goes_wrong_is_told_in_both_languages() {
+    // two words outside `tr!` are a message in one language
+    let sentence = |t: &str| t.split('"').next().unwrap().as_bytes().windows(3).any(|w| w[0].is_ascii_lowercase() && w[1] == b' ' && w[2].is_ascii_lowercase());
+    let mut wrong = vec![];
+    for (file, text) in sources() {
+        for start in ["Err(\"", "Err(format!(\"", "map_err(|e| format!(\"", "map_err(|_| format!(\"", "ok_or(\"", "ok_or_else(|| format!(\"", "Error| format!(\""] {
+            for (at, _) in text.match_indices(start) {
+                if sentence(&text[at + start.len()..]) {
+                    wrong.push(format!("{file}, line {}: {}", crate::typing::line_of(&text, at), text[at..].lines().next().unwrap()));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn every_symbol_of_the_editor_can_be_drawn() {
     assert_eq!(texts_of_source("a(\"é\\\"ç\") // \"ã\"\n'\"' \"ô\""), "\"é\\\"ç\"\"ô\"");

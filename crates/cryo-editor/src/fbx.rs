@@ -41,8 +41,8 @@ pub fn load(path: &Path) -> Result<(Vec<SubMesh>, Option<Skeleton>), String> {
         clean_skin_weights: true,
         ..Default::default()
     };
-    let name = path.to_str().ok_or("invalid file name")?;
-    let scene = ufbx::load_file(name, opts).map_err(|e| format!("invalid FBX ({})", e.description.as_ref() as &str))?;
+    let name = path.to_str().ok_or_else(|| tr!("invalid file name", "nome de arquivo inválido"))?;
+    let scene = ufbx::load_file(name, opts).map_err(|e| tr!("invalid FBX ({})", "FBX inválido ({})", e.description.as_ref() as &str))?;
     let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Animation").to_string();
 
@@ -154,7 +154,7 @@ pub fn load(path: &Path) -> Result<(Vec<SubMesh>, Option<Skeleton>), String> {
         }
     }
     if subs.is_empty() {
-        return Err("the FBX file has no meshes (animation-only files are not supported yet)".into());
+        return Err(tr!("the FBX file has no meshes (animation-only files are not supported yet)", "o arquivo FBX não tem malhas (arquivos só com animação ainda não são aceitos)"));
     }
     Ok((subs, skeleton))
 }

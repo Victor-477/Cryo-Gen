@@ -676,7 +676,7 @@ impl EditMesh {
                 Some("v") => {
                     let v: Vec<f32> = it.filter_map(|t| t.parse().ok()).collect();
                     if v.len() < 3 {
-                        return Err(format!("line {}: incomplete vertex", ln + 1));
+                        return Err(tr!("line {}: incomplete vertex", "linha {}: vértice incompleto", ln + 1));
                     }
                     m.positions.push(Vec3::new(v[0], v[1], v[2]));
                 }
@@ -703,7 +703,7 @@ impl EditMesh {
                         let len = m.positions.len() as i64;
                         let index = if i > 0 { i - 1 } else { len + i };
                         if index < 0 || index >= len {
-                            return Err(format!("line {}: invalid vertex index", ln + 1));
+                            return Err(tr!("line {}: invalid vertex index", "linha {}: número de vértice inválido", ln + 1));
                         }
                         face.push(index as u32);
                     }
@@ -718,7 +718,7 @@ impl EditMesh {
             }
         }
         if m.faces.is_empty() {
-            return Err("the model contains no faces".into());
+            return Err(tr!("the model contains no faces", "o modelo não tem faces"));
         }
         // a file with "s off" after normals keeps flat shading
         if src.lines().any(|l| l.trim() == "s off") {
@@ -740,7 +740,7 @@ impl EditMesh {
                 }
             }
         }
-        let src = std::fs::read_to_string(path).map_err(|e| format!("could not read ({e})"))?;
+        let src = std::fs::read_to_string(path).map_err(|e| tr!("could not read ({e})", "não foi possível ler ({e})"))?;
         let mut m = EditMesh::from_obj(&src)?;
         // the colours and textures of its materials
         if let Some(lib) = src.lines().find_map(|l| l.trim().strip_prefix("mtllib ").map(|s| s.trim().to_string())) {
@@ -760,14 +760,14 @@ impl EditMesh {
         }
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("model").to_string();
         let mtl = (!self.materials.is_empty()).then(|| format!("{stem}.mtl"));
-        crate::project::write_atomic(path, self.to_obj_with(mtl.as_deref())).map_err(|e| format!("could not save the model: {e}"))?;
+        crate::project::write_atomic(path, self.to_obj_with(mtl.as_deref())).map_err(|e| tr!("could not save the model: {e}", "não foi possível salvar o modelo: {e}"))?;
         if let Some(lib) = &mtl {
             // texture paths are project-relative; the model sits in a sub-folder of the project
             let depth = path.parent().map(|p| p.components().rev().take_while(|c| c.as_os_str() != "models").count() + 1).unwrap_or(1).min(4);
-            crate::project::write_atomic(&path.with_file_name(lib), self.to_mtl(depth)).map_err(|e| format!("could not save the materials: {e}"))?;
+            crate::project::write_atomic(&path.with_file_name(lib), self.to_mtl(depth)).map_err(|e| tr!("could not save the materials: {e}", "não foi possível salvar os materiais: {e}"))?;
         }
         let side = serde_json::to_string(self).map_err(|e| e.to_string())?;
-        crate::project::write_atomic(&path.with_extension("cryomesh"), side).map_err(|e| format!("could not save the mesh: {e}"))
+        crate::project::write_atomic(&path.with_extension("cryomesh"), side).map_err(|e| tr!("could not save the mesh: {e}", "não foi possível salvar a malha: {e}"))
     }
 }
 

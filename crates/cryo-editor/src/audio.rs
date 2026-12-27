@@ -130,7 +130,7 @@ impl Audio {
                     s.log_on_drop(false);
                     self.sink = Some(Output::Device(s));
                 }
-                Err(e) => return Err(format!("audio output unavailable ({e}); the game continues without sound")),
+                Err(e) => return Err(tr!("audio output unavailable ({e}); the game continues without sound", "sem saída de áudio ({e}); o jogo continua sem som")),
             }
         }
         Ok(())
@@ -141,7 +141,7 @@ impl Audio {
             return Ok(b.clone());
         }
         let data = std::fs::read(self.project_dir.join(rel))
-            .map_err(|e| format!("could not read sound `{rel}` ({e})"))?;
+            .map_err(|e| tr!("could not read sound `{rel}` ({e})", "não foi possível ler o som `{rel}` ({e})"))?;
         let data: Arc<[u8]> = Arc::from(data);
         self.files.insert(rel.to_string(), data.clone());
         Ok(data)
@@ -168,7 +168,7 @@ impl Audio {
         self.played += 1;
         let warn = self.open().err();
         let Some(sink) = &self.sink else { return Ok(warn) };
-        let source = Decoder::new(Cursor::new(data)).map_err(|e| format!("invalid sound `{rel}` ({e})"))?;
+        let source = Decoder::new(Cursor::new(data)).map_err(|e| tr!("invalid sound `{rel}` ({e})", "som inválido `{rel}` ({e})"))?;
         let (player, queue_rx) = Player::new();
         player.set_volume((volume * self.volume * self.mix[0] * self.mix[2]).clamp(0.0, 4.0));
         if pan.abs() > 1e-3 {
@@ -220,7 +220,7 @@ impl Audio {
         let warn = self.open().err();
         let Some(sink) = &self.sink else { return Ok((None, warn)) };
         let source =
-            Decoder::new_looped(Cursor::new(data)).map_err(|e| format!("invalid music `{rel}` ({e})"))?;
+            Decoder::new_looped(Cursor::new(data)).map_err(|e| tr!("invalid music `{rel}` ({e})", "música inválida `{rel}` ({e})"))?;
         let (player, queue_rx) = Player::new();
         player.set_volume((volume * self.volume * self.mix[0] * self.mix[1]).clamp(0.0, 4.0));
         player.append(source);
@@ -234,7 +234,7 @@ impl Audio {
         self.film = None;
         let _ = self.open();
         let Some(sink) = &self.sink else { return Ok(()) };
-        let source = Decoder::new(Cursor::new(wav)).map_err(|e| format!("invalid sound track in the video ({e})"))?;
+        let source = Decoder::new(Cursor::new(wav)).map_err(|e| tr!("invalid sound track in the video ({e})", "trilha de som inválida no vídeo ({e})"))?;
         let (player, queue_rx) = Player::new();
         player.set_volume((self.volume * self.mix[0]).clamp(0.0, 4.0));
         player.append(source);

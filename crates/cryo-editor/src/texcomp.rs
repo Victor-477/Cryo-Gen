@@ -311,7 +311,7 @@ fn split_levels(format: Bc, data: &[u8], w: u32, h: u32, count: u32) -> Vec<(u32
 
 /// A `.dds` file: BC1/DXT1, BC3/DXT5, BC4, BC5 or BC7, with its mip levels.
 pub fn load_dds(bytes: &[u8]) -> Result<GpuTexture, String> {
-    let dds = ddsfile::Dds::read(std::io::Cursor::new(bytes)).map_err(|e| format!("invalid DDS ({e})"))?;
+    let dds = ddsfile::Dds::read(std::io::Cursor::new(bytes)).map_err(|e| tr!("invalid DDS ({e})", "DDS inválido ({e})"))?;
     use ddsfile::{D3DFormat, DxgiFormat};
     let format = if let Some(f) = dds.get_dxgi_format() {
         match f {
@@ -320,7 +320,7 @@ pub fn load_dds(bytes: &[u8]) -> Result<GpuTexture, String> {
             DxgiFormat::BC4_Typeless | DxgiFormat::BC4_UNorm => Bc::Bc4,
             DxgiFormat::BC5_Typeless | DxgiFormat::BC5_UNorm => Bc::Bc5,
             DxgiFormat::BC7_Typeless | DxgiFormat::BC7_UNorm | DxgiFormat::BC7_UNorm_sRGB => Bc::Bc7,
-            other => return Err(format!("DDS format {other:?} is not supported (use BC1, BC3, BC4, BC5 or BC7)")),
+            other => return Err(tr!("DDS format {other:?} is not supported (use BC1, BC3, BC4, BC5 or BC7)", "o formato DDS {other:?} não é aceito (use BC1, BC3, BC4, BC5 ou BC7)")),
         }
     } else {
         match dds.get_d3d_format() {
@@ -331,15 +331,15 @@ pub fn load_dds(bytes: &[u8]) -> Result<GpuTexture, String> {
                 match &cc.to_le_bytes() {
                     b"ATI1" | b"BC4U" => Bc::Bc4,
                     b"ATI2" | b"BC5U" => Bc::Bc5,
-                    _ => return Err("this DDS is not block-compressed (use BC1, BC3, BC4, BC5 or BC7)".into()),
+                    _ => return Err(tr!("this DDS is not block-compressed (use BC1, BC3, BC4, BC5 or BC7)", "este DDS não é comprimido em blocos (use BC1, BC3, BC4, BC5 ou BC7)")),
                 }
             }
         }
     };
-    let data = dds.get_data(0).map_err(|e| format!("invalid DDS ({e})"))?;
+    let data = dds.get_data(0).map_err(|e| tr!("invalid DDS ({e})", "DDS inválido ({e})"))?;
     let levels = split_levels(format, data, dds.get_width(), dds.get_height(), dds.get_num_mipmap_levels());
     if levels.is_empty() {
-        return Err("the DDS file is cut short".into());
+        return Err(tr!("the DDS file is cut short", "o arquivo DDS está incompleto"));
     }
     Ok(GpuTexture { format, levels })
 }
@@ -347,10 +347,10 @@ pub fn load_dds(bytes: &[u8]) -> Result<GpuTexture, String> {
 /// A `.ktx2` file in a BC format, plain or Zstandard-compressed. (Basis Universal files need
 /// transcoding, which is not supported: save them as BC7 or BC3 in the texture tool.)
 pub fn load_ktx2(bytes: &[u8]) -> Result<GpuTexture, String> {
-    let r = ktx2::Reader::new(bytes).map_err(|e| format!("invalid KTX2 ({e:?})"))?;
+    let r = ktx2::Reader::new(bytes).map_err(|e| tr!("invalid KTX2 ({e:?})", "KTX2 inválido ({e:?})"))?;
     let h = r.header();
     let Some(vk) = h.format else {
-        return Err("Basis Universal KTX2 files are not supported yet: export the texture as BC7, BC3 or BC1".into());
+        return Err(tr!("Basis Universal KTX2 files are not supported yet: export the texture as BC7, BC3 or BC1", "arquivos KTX2 com Basis Universal ainda não são aceitos: exporte a textura como BC7, BC3 ou BC1"));
     };
     use ktx2::Format as F;
     let format = match vk {
@@ -359,35 +359,35 @@ pub fn load_ktx2(bytes: &[u8]) -> Result<GpuTexture, String> {
         F::BC4_UNORM_BLOCK => Bc::Bc4,
         F::BC5_UNORM_BLOCK => Bc::Bc5,
         F::BC7_UNORM_BLOCK | F::BC7_SRGB_BLOCK => Bc::Bc7,
-        other => return Err(format!("KTX2 format {} is not supported (use BC1, BC3, BC4, BC5 or BC7)", other.value())),
+        other => return Err(tr!("KTX2 format {} is not supported (use BC1, BC3, BC4, BC5 or BC7)", "o formato KTX2 {} não é aceito (use BC1, BC3, BC4, BC5 ou BC7)", other.value())),
     };
     let zstd = match h.supercompression_scheme {
         None => false,
         Some(s) if s == ktx2::SupercompressionScheme::Zstandard => true,
-        Some(_) => return Err("only plain or Zstandard KTX2 files are supported".into()),
+        Some(_) => return Err(tr!("only plain or Zstandard KTX2 files are supported", "só são aceitos arquivos KTX2 sem compressão extra ou com Zstandard")),
     };
     let (mut w, mut hgt) = (h.pixel_width.max(1), h.pixel_height.max(1));
     let mut levels = vec![];
     for level in r.levels() {
         let data = if zstd {
             use std::io::Read;
-            let mut dec = ruzstd::decoding::StreamingDecoder::new(level.data).map_err(|e| format!("invalid KTX2 data ({e})"))?;
+            let mut dec = ruzstd::decoding::StreamingDecoder::new(level.data).map_err(|e| tr!("invalid KTX2 data ({e})", "dados inválidos no KTX2 ({e})"))?;
             let mut out = vec![];
-            dec.read_to_end(&mut out).map_err(|e| format!("invalid KTX2 data ({e})"))?;
+            dec.read_to_end(&mut out).map_err(|e| tr!("invalid KTX2 data ({e})", "dados inválidos no KTX2 ({e})"))?;
             out
         } else {
             level.data.to_vec()
         };
         let size = format.level_size(w, hgt);
         if data.len() < size {
-            return Err("the KTX2 file is cut short".into());
+            return Err(tr!("the KTX2 file is cut short", "o arquivo KTX2 está incompleto"));
         }
         levels.push((w, hgt, data[..size].to_vec()));
         w = (w / 2).max(1);
         hgt = (hgt / 2).max(1);
     }
     if levels.is_empty() {
-        return Err("the KTX2 file has no pictures".into());
+        return Err(tr!("the KTX2 file has no pictures", "o arquivo KTX2 não tem imagens"));
     }
     Ok(GpuTexture { format, levels })
 }
@@ -419,7 +419,7 @@ pub fn write_dds(t: &GpuTexture) -> Result<Vec<u8>, String> {
     let all: Vec<u8> = t.levels.iter().flat_map(|l| l.2.iter().copied()).collect();
     let data = dds.get_mut_data(0).map_err(|e| e.to_string())?;
     if data.len() != all.len() {
-        return Err(format!("DDS size mismatch ({} vs {})", data.len(), all.len()));
+        return Err(tr!("the DDS has another size ({} instead of {})", "o DDS ficou com outro tamanho ({} em vez de {})", data.len(), all.len()));
     }
     data.copy_from_slice(&all);
     let mut out = vec![];

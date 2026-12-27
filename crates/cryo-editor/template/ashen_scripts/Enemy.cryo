@@ -1,6 +1,8 @@
 // A foe that walks up to the knight and strikes, or shoots from afar when `ranged`.
 // Idle -> chase -> windup -> rest, with stagger and death on the way. The same script
 // drives the skeleton soldiers, the archers and the brute: only the numbers change.
+use "scripts/Foe.cryo"
+
 script Enemy {
     prop max_health: num = 60
     prop damage: num = 12
@@ -15,20 +17,12 @@ script Enemy {
     prop loot: text = ""          // an item it always drops
 
     var health = 60
-    var model: entity = nil
-    var hero: entity = nil
-    var home = vec3(0)
-    var yaw = 180
-    var struck = false
     var arrows = []
     var route = []
     var repath = 0
     var stunned_for = 0
 
     on start() {
-        model = self.child("Model")
-        hero = scene.find("Hero")
-        home = self.position
         // Options > Difficulty (File > Game menus > Options)
         let level = option("difficulty", "Normal")
         if level == "Easy" {
@@ -42,35 +36,9 @@ script Enemy {
         emit("enemy_spawned", area)
     }
 
-    fn to_hero() -> vec3 {
-        var d = hero.position - self.position
-        d.y = 0
-        return d
-    }
-
-    fn forward() -> vec3 {
-        let a = rad(yaw)
-        return vec3(-sin(a), 0, -cos(a))
-    }
-
-    fn face(d: vec3) {
-        if length(d) > 0.01 {
-            yaw = deg(atan2(-d.x, -d.z))
-        }
-    }
-
-    fn drive(v: vec3) {
-        var cur = self.velocity
-        cur.x = v.x
-        cur.z = v.z
-        self.velocity = cur
-    }
-
     on update(dt) {
         if model != nil {
-            var r = model.rotation
-            r.y += wrap(yaw - r.y, -180, 180) * min(1, dt * 10)
-            model.rotation = r
+            turn(model, dt * 10)
         }
         // arrows in flight
         var keep = []
@@ -96,10 +64,9 @@ script Enemy {
             return
         }
         health -= amount
-        var away = self.position - from
-        away.y = 0
-        if length(away) > 0.01 {
-            self.velocity = normalize(away) * 5 + vec3(0, 2, 0)
+        let back = towards(from) * -1
+        if length(back) > 0.01 {
+            self.velocity = normalize(back) * 5 + vec3(0, 2, 0)
         }
         if health <= 0 {
             goto dead
@@ -164,8 +131,7 @@ script Enemy {
                     }
                 }
                 if len(route) > 0 {
-                    var step = route[0] - self.position
-                    step.y = 0
+                    let step = towards(route[0])
                     if length(step) < 0.6 {
                         route.remove(0)
                     } else {
@@ -290,10 +256,13 @@ script Enemy {
             drive(vec3(0))
         }
         on vanish() {
-            for a in arrows {
-                a.shaft.destroy()
-            }
             self.destroy()
+        }
+    }
+
+    on destroy() {
+        for a in arrows {
+            a.shaft.destroy()
         }
     }
 }

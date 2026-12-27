@@ -3,6 +3,8 @@
 // 1-4 use the skills learned in the talent tree (T opens it, I the inventory).
 // Each thing the knight can be doing is a `state`. Levels, gear and talents (Game > RPG) add to
 // the numbers through level.stat(...).
+use "scripts/Fighter.cryo"
+
 script Hero {
     prop speed: num = 6.5
     prop max_health: num = 100
@@ -12,8 +14,6 @@ script Hero {
     var stamina = 100
     var buff = 0             // seconds of War Cry left
     var model: entity = nil
-    var yaw = 0              // where the knight wants to face
-    var shown_yaw = 0        // where the model is facing (follows smoothly)
     var combo = 1
     var queued = false
     var struck = false
@@ -59,28 +59,11 @@ script Hero {
         return d
     }
 
-    fn forward() -> vec3 {
-        let a = rad(yaw)
-        return vec3(-sin(a), 0, -cos(a))
-    }
-
-    fn face(d: vec3) {
-        yaw = deg(atan2(-d.x, -d.z))
-    }
-
-    fn drive(v: vec3) {
-        var cur = self.velocity
-        cur.x = v.x
-        cur.z = v.z
-        self.velocity = cur
-    }
-
     // Turns to the closest enemy in reach, so blows land where the player means them.
     fn aim() {
         var best = 4.5
         for e in scene.tagged("enemy") {
-            var d = e.position - self.position
-            d.y = 0
+            let d = towards(e.position)
             if length(d) < best and length(d) > 0.05 {
                 best = length(d)
                 face(d)
@@ -92,8 +75,7 @@ script Hero {
     fn strike(reach: num, arc: num, amount: num) {
         var landed = 0
         for e in scene.tagged("enemy") {
-            var d = e.position - self.position
-            d.y = 0
+            let d = towards(e.position)
             let dist = length(d)
             if dist < reach and (dist < 0.6 or dot(normalize(d), forward()) > arc) {
                 e.send("hit", amount, self.position)
@@ -113,9 +95,8 @@ script Hero {
         safe = max(0, safe - dt)
         buff = max(0, buff - dt)
         hud.set("potions", inventory.count("potion"))
-        shown_yaw += wrap(yaw - shown_yaw, -180, 180) * min(1, dt * 16)
         if model != nil {
-            model.rotation = vec3(0, shown_yaw, 0)
+            turn(model, dt * 16)
         }
         bar("Health", max(health, 0) / top(), vec3(0.8, 0.16, 0.14))
         bar("Stamina", stamina / 100, vec3(0.3, 0.72, 0.36))
@@ -198,8 +179,7 @@ script Hero {
             return
         }
         var taken = amount
-        var d = from - self.position
-        d.y = 0
+        let d = towards(from)
         // armour softens every blow; Iron Will makes the shield stop more, for less stamina
         taken = taken * 10 / (10 + level.stat("armor"))
         let guard = level.stat("guard")
@@ -416,8 +396,7 @@ script Hero {
             if not struck and state_time() >= 0.14 {
                 struck = true
                 for e in scene.tagged("enemy") {
-                    var d = e.position - self.position
-                    d.y = 0
+                    let d = towards(e.position)
                     if length(d) < 3 and (length(d) < 0.6 or dot(normalize(d), forward()) > 0.3) {
                         e.send("hit", dmg() * 0.7, self.position)
                         e.send("stun", 1.8)
