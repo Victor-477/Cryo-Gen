@@ -4,13 +4,42 @@ Cryo Engine is a native 3D game engine with a visual editor, scripted in the Cry
 
 | System | File |
 |---|---|
-| Windows 10/11 (64-bit) | `CryoEngine-v0.28.0-beta-windows-x86_64.zip` |
-| macOS 11+ (Apple Silicon and Intel) | `CryoEngine-v0.28.0-beta-macos-universal.zip` |
-| Linux (x86_64) | `CryoEngine-v0.28.0-beta-linux-x86_64.zip` |
+| Windows 10/11 (64-bit) | `CryoEngine-v0.29.0-beta-windows-x86_64.zip` |
+| macOS 11+ (Apple Silicon and Intel) | `CryoEngine-v0.29.0-beta-macos-universal.zip` |
+| Linux (x86_64) | `CryoEngine-v0.29.0-beta-linux-x86_64.zip` |
 
 Unzip and run. On first launch the editor creates the example game in `~/CryoProjects/FrostpeakIsles` and starts a welcome tour.
 
 **macOS:** the app is not signed. Right-click **Cryo Engine.app** and choose **Open** the first time. If macOS still refuses, run `xattr -dr com.apple.quarantine "Cryo Engine.app"` in a terminal.
+
+## New in 0.29.0-beta
+
+**Characters and physics**
+- **Moving platforms carry who is on them**, sideways, up, down and turning, in both physics, and who jumps from one lands on the same spot. `self.ground` tells what one stands on. Platforms whose scripts carried the player themselves go on working.
+- **Rag dolls**: `self.ragdoll(true, speed)` lets any model with bones fall from the pose it is in, thrown by the blow, and `self.ragdoll(false)` gets it up. The pieces, their weights and how far each joint turns come from the model and its clips. The dead of Ashen Keep fall down the stairs now.
+- **The three examples run on Rapier**, with a character controller of the engine's own: a run, a stop and a jump measure the same in both physics, up to 3 cm apart. It climbs and goes down stairs with the feet on the ground, pushes light things at their own pace and heavy ones slowly.
+
+**Animation**
+- **Morphs**: the expressions of a model's face are read from `.gltf`, `.glb` and `.fbx`, shown as sliders in the Inspector, animated in the Timeline and set by scripts (`self.set_morph("Smile", 0.8)`). The *Mouth…* button of a sound in the Timeline makes a mouth follow the recording. *Create > Talking face* is an example.
+- **Clips of other files on any body**: a walk downloaded alone goes on another skeleton, with other proportions and names of bones. Mixamo, Biped and Rigify names are known.
+- **The Timeline previews without changing anything**: ▶ shows the clip in the Scene, and ⏹ puts everything back.
+
+**Sound**
+- **Sounds go along with objects**: an enemy that passes changes side while it growls. The Sound component keeps a fire crackling or a machine humming, and `audio.play` returns a sound that can be changed, asked about and stopped.
+- **Echo zones**: a hall and a tunnel sound like what they are.
+- **Four channels** (effects, music, voices, ambience), each with its volume in the options of the game and from scripts.
+
+**Several players**
+- **Up to four people on one computer**: `input.player(2)` reads what the second one does, and gamepads are shared out. The screen is divided among the cameras of the players, with a HUD for each. *Create > Two players* makes a scene ready to play.
+
+**Fixed**
+- FBX files whose Z points the other way, and parts with a negative scale, were lit from the wrong side.
+- Rigid parts hung from bones did not follow them, and models with animated parts but no skeleton did not play their clips.
+- Skipping a cutscene played all of its remaining sounds and subtitles at once.
+- In Rapier, characters floated 2 cm above the ground, walked in jerks (15% slower), climbed loose boxes instead of pushing them, jumped higher or lower with the frame rate, and `on collide` gave the normal of a wall the wrong way round. `self.add_impulse` did nothing to them.
+- Sounds played as the game starts are heard from the camera, and not from the middle of the scene.
+
+397 tests of the engine and 45 of the language, the code of the manual included.
 
 ## New in 0.28.0-beta
 

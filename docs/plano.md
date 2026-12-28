@@ -1,7 +1,7 @@
 # Plano de desenvolvimento da Cryo Engine
 
 Escrito em 27/12/2026, depois de ler toda a engine, testar os recursos e corrigir os erros encontrados
-(a lista está em [release-notes.md](release-notes.md)). Parte da versão 0.25.0-beta; a 0.26 e a 0.27 estão prontas.
+(a lista está em [release-notes.md](release-notes.md)). Parte da versão 0.25.0-beta; as versões de 0.26 a 0.29 estão prontas.
 
 **Como ler.** Cada item diz o que falta hoje, o que fazer e quando está pronto. Tamanho relativo:
 **P** (um ou dois arquivos), **M** (um módulo), **G** (vários módulos ou formato de arquivo novo).
