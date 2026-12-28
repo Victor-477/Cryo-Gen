@@ -356,6 +356,7 @@ impl State {
         if self.playing() {
             return false;
         }
+        self.leave_preview();
         let path = self.project_dir.join(rel);
         match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|s| Scene::from_json(&s)) {
             Ok(scene) => {
@@ -382,6 +383,10 @@ impl State {
         if self.editing_prefab() {
             return self.save_open_prefab();
         }
+        self.at_rest(State::write_scene);
+    }
+
+    fn write_scene(&mut self) {
         // remember what each prefab copy changed, for when its prefab changes later
         self.refresh_prefab_overrides();
         let json = self.scene.to_json();
@@ -533,6 +538,7 @@ impl State {
             }
             i += 1;
         };
+        self.leave_preview();
         self.scene = Scene::default_scene();
         // new scenes use the Rapier physics (stable stacks, joints, character controller)
         self.scene.physics_engine = crate::scene::PhysicsEngine::Rapier;
@@ -755,7 +761,6 @@ impl State {
         }
     }
 
-    /// Creates the Ashen Keep example game in a folder chosen by the user and opens it.
     /// Creates the Outpost Kestrel example game in a folder chosen by the user and opens it.
     pub fn new_outpost_dialog(&mut self) {
         let picked = FileDialog::new()
@@ -768,6 +773,7 @@ impl State {
         }
     }
 
+    /// Creates the Ashen Keep example game in a folder chosen by the user and opens it.
     pub fn new_ashen_dialog(&mut self) {
         let picked = FileDialog::new()
             .set_title(tr!("Choose an empty folder for the Ashen Keep example", "Escolha uma pasta vazia para o exemplo Ashen Keep"))
@@ -1618,6 +1624,7 @@ impl State {
             return;
         }
         self.save_scripts();
+        self.leave_preview();
         self.note_changes();
         self.autosave(true);
         let backup = self.scene.clone();
@@ -2219,6 +2226,7 @@ impl State {
             return;
         }
         let variant_of = self.scene.get(id).and_then(|e| e.prefab.as_ref()).filter(|l| l.root).map(|l| l.file.clone());
+        self.leave_preview();
         // what inner copies changed goes into the file with them
         self.refresh_prefab_overrides();
         let Some(json) = self.scene.prefab_json(id) else { return };
@@ -2299,10 +2307,16 @@ impl State {
         if self.playing() {
             return;
         }
-        self.note_changes();
-        if self.history.undo(&mut self.scene).is_some() {
-            self.after_undo();
+        // what was moved by hand in the preview is not a step: it goes back first
+        if !self.without_key().is_empty() {
+            return self.show_pose();
         }
+        self.note_changes();
+        self.at_rest(|st| {
+            if st.history.undo(&mut st.scene).is_some() {
+                st.after_undo();
+            }
+        });
     }
 
     pub fn redo(&mut self) {
@@ -2310,9 +2324,11 @@ impl State {
             return;
         }
         self.note_changes();
-        if self.history.redo(&mut self.scene).is_some() {
-            self.after_undo();
-        }
+        self.at_rest(|st| {
+            if st.history.redo(&mut st.scene).is_some() {
+                st.after_undo();
+            }
+        });
     }
 
     fn after_undo(&mut self) {
@@ -2326,11 +2342,13 @@ impl State {
 
     /// Notes what was done since the last time, as a step that can be undone.
     pub fn note_changes(&mut self) {
-        if self.history.changed(&self.scene) {
-            // (a step knows what each copy of a prefab had of its own)
-            self.refresh_prefab_overrides();
-            self.history.record(&self.scene);
-        }
+        self.at_rest(|st| {
+            if st.history.changed(&st.scene) {
+                // (a step knows what each copy of a prefab had of its own)
+                st.refresh_prefab_overrides();
+                st.history.record(&st.scene);
+            }
+        });
     }
 
     pub fn fix_selection_pub(&mut self) {
@@ -3368,7 +3386,8 @@ impl App {
             });
             ui.menu_button(tr!("Edit", "Editar"), |ui| {
                 let editing = !st.playing();
-                let (back, again) = (st.history.undo_names().next().map(String::from), st.history.redo_names().next().map(String::from));
+                let by_hand = (!st.without_key().is_empty()).then(|| tr!("Change in the preview", "Mudança na prévia"));
+                let (back, again) = (by_hand.or(st.history.undo_names().next().map(String::from)), st.history.redo_names().next().map(String::from));
                 let undo = egui::Button::new(match &back {
                     Some(name) => tr!("Undo: {name}", "Desfazer: {name}"),
                     None => tr!("Undo", "Desfazer"),
@@ -3391,6 +3410,9 @@ impl App {
                         let names: Vec<String> = st.history.undo_names().take(20).map(String::from).collect();
                         for (i, name) in names.iter().enumerate() {
                             if ui.button(name).clicked() {
+                                if !st.without_key().is_empty() {
+                                    st.undo(); // (what is not in the list)
+                                }
                                 for _ in 0..=i {
                                     st.undo();
                                 }
@@ -3760,6 +3782,9 @@ impl App {
                 .show_leaf_collapse_buttons(false)
                 .show_inside(ui, &mut self.st);
         });
+
+        let timeline = std::mem::take(&mut self.st.timeline.drawn);
+        self.st.watch_preview(timeline);
 
         if ctx.input(|i| i.key_pressed(Key::F1)) {
             self.st.show_tutorials = !self.st.show_tutorials;

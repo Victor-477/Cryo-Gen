@@ -341,6 +341,10 @@ impl State {
 
     /// Changes the parent while keeping the object's world position.
     pub fn set_parent(&mut self, child: u64, parent: Option<u64>) {
+        self.at_rest(|st| st.put_under(child, parent));
+    }
+
+    fn put_under(&mut self, child: u64, parent: Option<u64>) {
         if Some(child) == parent || self.scene.get(child).map(|e| e.parent) == Some(parent) {
             return;
         }

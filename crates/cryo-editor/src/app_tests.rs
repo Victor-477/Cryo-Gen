@@ -414,6 +414,118 @@ fn objects_can_be_moved_with_a_key_selected_in_the_curves() {
     assert_eq!(b.st().scene.get(id).unwrap().position.x, 7.0);
 }
 
+/// A clip that takes the first of three cubes 2 m to the side in one second, open in the Timeline.
+fn a_slide(name: &str) -> (Bot, u64) {
+    let mut b = Bot::new(name);
+    let id = row_of_cubes(&mut b)[0];
+    let mut clip = crate::anim::Clip::new("Slide");
+    clip.duration = 1.0;
+    let track = clip.track_mut(id, crate::anim::Property::Position);
+    track.set_key(0.0, [0.0, 5.0, 0.0]);
+    track.set_key(1.0, [2.0, 5.0, 0.0]);
+    track.keys[0].ease = crate::anim::Ease::Linear;
+    let st = b.st();
+    st.scene.animations.push(clip);
+    st.timeline.clip = st.scene.animations.len() - 1;
+    st.focus_tab = Some(Tab::Timeline);
+    st.save_scene();
+    b.frames(3);
+    (b, id)
+}
+
+fn place(b: &mut Bot, id: u64) -> Vec3 {
+    b.st().scene.get(id).unwrap().position
+}
+
+#[test]
+fn a_preview_leaves_the_scene_as_it_was() {
+    let (mut b, id) = a_slide("preview");
+    let (own, end) = (Vec3::new(0.0, 5.0, 0.0), Vec3::new(2.0, 5.0, 0.0));
+    let steps = b.st().history.undo_names().count();
+    assert!(!b.st().scene_dirty() && !b.sees("Leave the preview"));
+    // it plays to the end, and waits there to be looked at
+    b.click("▶ Preview");
+    b.frames(20);
+    let x = place(&mut b, id).x;
+    assert!(x > 0.1 && x < 1.0, "{x}");
+    b.frames(60);
+    assert_eq!(place(&mut b, id), end);
+    assert!(b.sees("Leave the preview") && b.sees("Slide · 1.00 s"));
+    assert!(!b.st().scene_dirty() && b.st().history.undo_names().count() == steps, "nothing changed");
+    // saving in the middle of it, with something that did change
+    b.st().scene.fog = 0.02;
+    b.frames(2);
+    assert!(b.st().scene_dirty());
+    b.cmd(Key::S);
+    let file = b.st().scene_path.clone();
+    let path = b.dir.join(file);
+    let saved = Scene::from_json(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!((saved.get(id).unwrap().position, saved.fog), (own, 0.02));
+    assert!(!b.st().scene_dirty() && place(&mut b, id) == end);
+    b.cmd(Key::Z);
+    assert!(b.st().scene.fog != 0.02 && place(&mut b, id) == end, "the preview goes on");
+    // the button, another tab over the Timeline, and the game
+    b.click("◀ Leave the preview");
+    assert_eq!(place(&mut b, id), own);
+    b.st().timeline_seek(1.0);
+    b.click("📁 Content");
+    assert!(place(&mut b, id) == own && !b.sees("Leave the preview"));
+    b.click("🎬 Timeline");
+    assert!(place(&mut b, id) == end && b.sees("Leave the preview"), "it was only waiting");
+    b.st().start_play();
+    assert_eq!(place(&mut b, id), own);
+    b.frames(3);
+    b.st().stop_play();
+    b.frames(3);
+    assert_eq!(place(&mut b, id), own);
+    // a clip that goes away takes its pose with it
+    b.st().timeline_seek(1.0);
+    b.frames(2);
+    b.st().scene.animations.clear();
+    b.frames(2);
+    assert_eq!(place(&mut b, id), own);
+}
+
+#[test]
+fn what_is_moved_in_a_preview_becomes_a_key_or_goes_back() {
+    let (mut b, id) = a_slide("previewkeys");
+    let (own, middle, high) = (Vec3::new(0.0, 5.0, 0.0), Vec3::new(1.0, 5.0, 0.0), Vec3::new(1.0, 9.0, 0.0));
+    let keys = |b: &mut Bot| b.st().scene.animations.last().unwrap().tracks[0].keys.len();
+    b.st().timeline_seek(0.5);
+    b.frames(2);
+    assert!(place(&mut b, id) == middle && !b.sees("Record key"));
+    let lift = |b: &mut Bot| {
+        b.st().scene.get_mut(id).unwrap().position = high; // (the gizmo)
+        b.frames(3);
+        assert!(place(b, id) == high && b.sees("Record key"), "it stays where it was put");
+    };
+    lift(&mut b);
+    assert!(!b.st().scene_dirty());
+    b.cmd(Key::Z);
+    assert!(place(&mut b, id) == middle && !b.sees("Record key"), "back to where the clip has it");
+    // recorded, it is a change like any other
+    lift(&mut b);
+    b.click("◆ Record key");
+    b.frames(2);
+    assert!(keys(&mut b) == 3 && b.st().scene_dirty() && !b.sees("Record key"));
+    assert_eq!(place(&mut b, id), high);
+    b.cmd(Key::Z);
+    b.frames(2);
+    assert!(keys(&mut b) == 2 && place(&mut b, id) == middle, "the pose follows the clip");
+    // without a key it goes back, and that is told
+    lift(&mut b);
+    b.st().leave_preview();
+    assert_eq!(place(&mut b, id), own);
+    assert!(b.st().logs.last().unwrap().text.starts_with("Cube went back"));
+    // the place of its own is what a new parent keeps
+    b.st().timeline_seek(1.0);
+    let other = b.st().scene.find_by_name("Cube 3").unwrap();
+    b.st().set_parent(id, Some(other));
+    b.st().leave_preview();
+    assert_eq!(b.st().scene.world_matrix(id).w_axis.truncate(), own);
+    assert_eq!(b.st().scene.get(id).unwrap().parent, Some(other));
+}
+
 #[test]
 fn play_opens_the_game_whatever_the_old_errors_say() {
     let mut b = Bot::new("play");

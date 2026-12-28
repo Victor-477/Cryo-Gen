@@ -1103,10 +1103,14 @@ impl State {
         child.label(
             egui::RichText::new(format!("{:.0} m/s", self.cam.speed)).small().color(Color32::from_white_alpha(170)),
         );
-        if self.editing_prefab() {
+        if self.editing_prefab() || self.timeline.pose.is_some() {
             let bar = Rect::from_min_size(rect.left_top() + egui::vec2(8.0, 38.0), egui::vec2(rect.width() - 110.0, 34.0));
             let mut child = ui.new_child(UiBuilder::new().max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Min)));
-            self.prefab_edit_bar(&mut child);
+            if self.editing_prefab() {
+                self.prefab_edit_bar(&mut child);
+            } else {
+                self.preview_bar(&mut child);
+            }
         }
 
         // a file dragged here from Content

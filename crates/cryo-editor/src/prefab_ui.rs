@@ -96,9 +96,11 @@ impl State {
             return;
         }
         self.note_changes();
-        self.refresh_prefab_overrides();
-        self.resync_prefabs(true);
-        self.history.absorb(&self.scene);
+        self.at_rest(|st| {
+            st.refresh_prefab_overrides();
+            st.resync_prefabs(true);
+            st.history.absorb(&st.scene);
+        });
     }
 
     /// After opening a scene: copies take any change made to their prefabs since it was saved.
@@ -114,6 +116,7 @@ impl State {
     /// (and every prefab that nests or varies it) follows.
     pub fn apply_prefab(&mut self, id: u64) {
         let Some(root) = prefab::root_of(&self.scene.entities, id) else { return };
+        self.leave_preview();
         self.note_changes();
         self.refresh_prefab_overrides();
         match prefab::apply_json(&self.project_dir, &self.scene.entities, root) {
@@ -142,6 +145,7 @@ impl State {
     /// copy, including parts deleted from it.
     pub fn revert_prefab(&mut self, id: u64, field: Option<&str>) {
         let Some(root) = prefab::root_of(&self.scene.entities, id) else { return };
+        self.leave_preview();
         self.refresh_prefab_overrides();
         match field {
             Some(f) => {

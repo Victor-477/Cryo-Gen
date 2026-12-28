@@ -41,6 +41,7 @@ impl State {
             Err(e) => return self.error(format!("{rel}: {e}")),
         };
         self.finish_mesh_edit(true);
+        self.leave_preview();
         self.note_changes();
         let mut scene = Scene::empty();
         scene.physics_engine = self.scene.physics_engine;

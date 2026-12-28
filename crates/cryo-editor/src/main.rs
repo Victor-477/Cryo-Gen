@@ -41,6 +41,7 @@ mod navmesh;
 mod prefab;
 mod prefab_edit;
 mod prefab_ui;
+mod preview;
 mod project;
 mod project_ui;
 mod outline;

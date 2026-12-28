@@ -309,22 +309,8 @@ impl Clip {
     /// Writes every track's value at time `t` into the scene.
     pub fn apply(&self, scene: &mut Scene, t: f32) {
         for track in &self.tracks {
-            let Some(v) = track.sample(t) else { continue };
-            let Some(e) = scene.get_mut(track.entity) else { continue };
-            match track.property {
-                Property::Position => e.position = Vec3::from_array(v),
-                Property::Rotation => e.rotation = Vec3::from_array(v),
-                Property::Scale => e.scale = Vec3::from_array(v),
-                Property::Color => {
-                    if let Some(m) = &mut e.mesh {
-                        m.color = v;
-                    }
-                }
-                Property::Fov => {
-                    if let Some(c) = &mut e.camera {
-                        c.fov = v[0].clamp(5.0, 170.0);
-                    }
-                }
+            if let Some(v) = track.sample(t) {
+                write_property(scene, track.entity, track.property, v);
             }
         }
     }
@@ -360,6 +346,26 @@ pub fn read_property(scene: &Scene, entity: u64, property: Property) -> Option<[
         Property::Color => e.mesh.as_ref()?.color,
         Property::Fov => [e.camera.as_ref()?.fov, 0.0, 0.0],
     })
+}
+
+/// Gives a property of an entity this value, if it has such a thing.
+pub fn write_property(scene: &mut Scene, entity: u64, property: Property, v: [f32; 3]) {
+    let Some(e) = scene.get_mut(entity) else { return };
+    match property {
+        Property::Position => e.position = Vec3::from_array(v),
+        Property::Rotation => e.rotation = Vec3::from_array(v),
+        Property::Scale => e.scale = Vec3::from_array(v),
+        Property::Color => {
+            if let Some(m) = &mut e.mesh {
+                m.color = v;
+            }
+        }
+        Property::Fov => {
+            if let Some(c) = &mut e.camera {
+                c.fov = v[0].clamp(5.0, 170.0);
+            }
+        }
+    }
 }
 
 /// A clip being played.

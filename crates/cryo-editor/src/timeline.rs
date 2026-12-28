@@ -24,6 +24,12 @@ pub struct TimelineState {
     pub clipboard: Vec<CopiedKey>,
     /// Hides the path of the selected object in the Scene.
     pub hide_path: bool,
+    /// What the preview changed in the scene, while it shows there.
+    pub pose: Option<crate::preview::Pose>,
+    /// The preview waits for the Timeline to be on the screen again.
+    pub waiting: bool,
+    /// The Timeline was drawn in this frame.
+    pub drawn: bool,
 }
 
 impl TimelineState {
@@ -34,6 +40,8 @@ impl TimelineState {
         v
     }
 }
+
+const PLAYHEAD: Color32 = Color32::from_rgb(255, 90, 90);
 
 pub fn property_name(p: Property) -> String {
     match p {
@@ -121,12 +129,12 @@ impl State {
         });
     }
 
-    /// Moves the playhead; outside Play mode this also poses the scene at that instant.
-    fn timeline_seek(&mut self, t: f32) {
-        let Some(clip) = self.scene.animations.get(self.timeline.clip).cloned() else { return };
+    /// Moves the playhead; outside Play mode the scene also shows that instant.
+    pub fn timeline_seek(&mut self, t: f32) {
+        let Some(clip) = self.scene.animations.get(self.timeline.clip) else { return };
         self.timeline.time = t.clamp(0.0, clip.duration.max(0.01));
         if !self.playing() {
-            clip.apply(&mut self.scene, self.timeline.time);
+            self.show_pose();
         }
     }
 
@@ -163,6 +171,7 @@ impl State {
     }
 
     pub fn timeline_panel(&mut self, ui: &mut egui::Ui) {
+        self.timeline.drawn = true;
         if self.editing_prefab() {
             ui.label(tr!("Animations and cutscenes belong to a scene: go back to it to edit them.", "Animações e cutscenes são da cena: volte para ela para editá-las."));
             return;
@@ -171,6 +180,8 @@ impl State {
             self.timeline.clip = self.scene.animations.len().saturating_sub(1);
         }
         let playing_game = self.playing();
+        // red where the scene shows the instant of the playhead
+        let playhead = if playing_game || self.timeline.pose.is_some() { PLAYHEAD } else { Color32::from_gray(150) };
 
         // ------------------------------------------------------------ clip bar
         let mut new_clip = false;
@@ -211,6 +222,9 @@ impl State {
                 });
             }
         });
+        if new_clip || delete_clip {
+            self.leave_preview();
+        }
         if new_clip {
             let mut n = self.scene.animations.len() + 1;
             let mut name = format!("Animation {n}");
@@ -275,6 +289,14 @@ impl State {
                         seek = Some(0.0);
                     }
                     self.timeline.previewing = !self.timeline.previewing;
+                }
+                let shown = self.timeline.pose.is_some();
+                let tip = tr!(
+                    "Leaves the preview: every object goes back to where it was. So does playing the game, or another tab over this one.",
+                    "Sai da prévia: cada objeto volta para onde estava. Jogar, ou pôr outra aba sobre esta, faz o mesmo."
+                );
+                if ui.add_enabled(shown, egui::Button::new("⏹")).on_hover_text(tip).clicked() {
+                    self.leave_preview();
                 }
             });
             ui.label(RichText::new(format!("{:.2} / {:.2} s", self.timeline.time, duration)).monospace());
@@ -363,25 +385,16 @@ impl State {
             });
         });
         if let (Some(p), Some(id)) = (add_key, selected) {
-            if let Some(value) = read_property(&self.scene, id, p) {
-                let t = self.timeline.time;
-                let clip = &mut self.scene.animations[ci];
-                let key = clip.track_mut(id, p).set_key(t, value);
-                let track = clip.tracks.iter().position(|tr| tr.entity == id && tr.property == p).unwrap_or(0);
-                self.timeline.selected_key = Some((track, key));
+            if let Some(key) = self.record_key(id, p) {
+                self.timeline.selected_key = Some(key);
                 self.timeline.selected_marker = None;
             }
         }
-        if key_all {
-            if let Some(id) = selected {
-                let t = self.timeline.time;
-                for p in [Property::Position, Property::Rotation, Property::Scale] {
-                    if let Some(value) = read_property(&self.scene, id, p) {
-                        self.scene.animations[ci].track_mut(id, p).set_key(t, value);
-                    }
-                }
-                self.timeline.extra_keys.clear();
+        if let (true, Some(id)) = (key_all, selected) {
+            for p in [Property::Position, Property::Rotation, Property::Scale] {
+                self.record_key(id, p);
             }
+            self.timeline.extra_keys.clear();
         }
         if copy_keys {
             let picked = self.timeline.picked();
@@ -419,7 +432,7 @@ impl State {
         let mut resort = false;
         let clip = self.scene.animations[ci].clone();
         if self.timeline.curves {
-            if let Some(t) = self.curve_view(ui, ci, duration) {
+            if let Some(t) = self.curve_view(ui, ci, duration, playhead) {
                 seek = Some(t);
             }
         } else {
@@ -538,10 +551,10 @@ impl State {
             // playhead across all lanes
             let x = x_of(lane0, self.timeline.time);
             let bottom = ui.min_rect().bottom();
-            painter.line_segment([Pos2::new(x, lane0.top()), Pos2::new(x, bottom)], Stroke::new(1.5, Color32::from_rgb(255, 90, 90)));
+            painter.line_segment([Pos2::new(x, lane0.top()), Pos2::new(x, bottom)], Stroke::new(1.5, playhead));
             painter.add(egui::Shape::convex_polygon(
                 vec![Pos2::new(x - 5.0, lane0.top()), Pos2::new(x + 5.0, lane0.top()), Pos2::new(x, lane0.top() + 8.0)],
-                Color32::from_rgb(255, 90, 90),
+                playhead,
                 Stroke::NONE,
             ));
         });
@@ -583,6 +596,7 @@ impl State {
             }
         }
         if let Some(t) = seek {
+            self.tell_lost_changes();
             self.timeline_seek(t);
         }
 
@@ -602,7 +616,7 @@ impl State {
                             ui.add(crate::panels::num(&mut key.t).speed(0.01).range(0.0..=duration).suffix(" s"));
                             ui.label(tr!("Value", "Valor"));
                             if property == Property::Color {
-                                ui.color_edit_button_rgb(&mut key.value);
+                                crate::panels::color_edit(ui, &mut key.value);
                             } else {
                                 let n = if property == Property::Fov { 1 } else { 3 };
                                 for i in 0..n {
@@ -800,7 +814,7 @@ const COMPONENT_COLORS: [Color32; 3] = [Color32::from_rgb(235, 95, 95), Color32:
 impl State {
     /// The Curves view: the values of one track over time. Keys drag in time and value, and
     /// a key with a Curve ease shows the two handles of its stretch. Returns a time to seek to.
-    fn curve_view(&mut self, ui: &mut egui::Ui, ci: usize, duration: f32) -> Option<f32> {
+    fn curve_view(&mut self, ui: &mut egui::Ui, ci: usize, duration: f32, playhead: Color32) -> Option<f32> {
         let playing_game = self.playing();
         let clip = &self.scene.animations[ci];
         if clip.tracks.is_empty() {
@@ -937,7 +951,7 @@ impl State {
         }
         // playhead
         let x = x_of(self.timeline.time);
-        p.line_segment([Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())], Stroke::new(1.5, Color32::from_rgb(255, 90, 90)));
+        p.line_segment([Pos2::new(x, plot.top()), Pos2::new(x, plot.bottom())], Stroke::new(1.5, playhead));
         if (bg.clicked() || bg.dragged()) && !playing_game {
             if let Some(pp) = bg.interact_pointer_pos() {
                 seek = Some(t_of(pp.x));
@@ -969,13 +983,8 @@ impl State {
                 self.timeline.selected_key = tr.keys.iter().position(|k| k.t == t).map(|k| (ti, k));
             }
         }
-        if edited && seek.is_none() && !playing_game {
-            // the scene shows the edited values; at rest it is left alone, so that objects can be
-            // moved to record a new pose
-            let clip = self.scene.animations[ci].clone();
-            clip.apply(&mut self.scene, self.timeline.time);
-        }
-        seek
+        // the scene shows what is edited
+        seek.or((edited && !playing_game).then_some(self.timeline.time))
     }
 
     /// The path the selected object follows in the Timeline's clip, drawn in the Scene view.

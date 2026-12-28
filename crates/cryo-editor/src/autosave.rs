@@ -61,6 +61,10 @@ impl State {
             return;
         }
         self.autosaved.last = Some(Instant::now());
+        self.at_rest(State::write_autosave);
+    }
+
+    fn write_autosave(&mut self) {
         // what is open, from the scene to the prefab in front (a mesh needs where it is, to be
         // edited again)
         let front_changed = self.history.dirty() || self.mesh_changes().is_some();
@@ -118,6 +122,7 @@ impl State {
         if !take {
             return self.forget_autosave();
         }
+        self.leave_preview();
         if let Some((path, json)) = copy.scene {
             match Scene::from_json(&json) {
                 Ok(scene) => {

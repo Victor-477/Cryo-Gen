@@ -70,7 +70,7 @@ Se só der para fazer cinco coisas, sugiro: **1.1** (salvamento automático), **
 | 4.3 | **Boneco de pano** (novo) | A morte é sempre uma animação | Corpos e juntas gerados do esqueleto, ligados por script | Um esqueleto da Ashen Keep cai escada abaixo | M |
 | 4.4 | **Expressões faciais (morph targets)** (novo) | glTF e FBX com morph são lidos sem ele | Ler, misturar por script e na linha do tempo | Um rosto fala em uma cutscene | M |
 | 4.5 | **Clipes FBX avulsos** (melhoria) | Animações do Mixamo sem malha não entram em outro modelo | Importar o clipe e ligar os ossos pelo nome | Baixar "without skin" e usar no personagem | P |
-| 4.6 | **Prévia da linha do tempo que se desfaz** (melhoria) | A prévia move os objetos da cena de verdade | Restaurar a cena ao sair da prévia | Tocar e sair não marca a cena como alterada | P |
+| 4.6 ✅ | **Prévia da linha do tempo que se desfaz** (melhoria) | A prévia move os objetos da cena de verdade | Restaurar a cena ao sair da prévia | Tocar e sair não marca a cena como alterada | P |
 | 4.7 | **Áudio com espaço** (melhoria) | `audio.play_at` aplica distância e lado só ao começar | Fontes que acompanham o objeto, eco por zona, canais no Inspetor | Um inimigo que passa muda de lado enquanto rosna | M |
 | 4.8 | **Vários controles** (novo) | Só o primeiro controle conectado é lido | `input.player(2)` e tela dividida | Dois jogadores na mesma cena | M |
 
