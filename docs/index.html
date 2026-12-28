@@ -1032,16 +1032,38 @@ talents.rank(<span class="s">"keen_edge"</span>)   talents.open()
 }</code></pre>
 
 <h2 id="terrain">Terrain</h2>
-<p><b>Create &gt; Terrain</b> adds ground with hills around a flat middle. It is made from a <b>height map</b>: a grayscale image where white is high. Paint it in any image editor (16-bit PNG gives the smoothest slopes) and the terrain changes when you save. Its settings are a small text file next to it, <code>models/terrain.terrain</code>:</p>
+<p><b>Create &gt; Terrain</b> adds ground with hills around a flat middle (delete the flat floor of a new scene: the two would be in the same place). With it selected, <b>✏ Edit terrain</b>, in the Inspector, gives the mouse a brush in the Scene:</p>
+<figure><img src="img/terrain.png" alt="A dirt path painted on grass between trees, with the panel of the terrain brush"></figure>
+<ul>
+  <li><b>Height</b>: <b>Raise</b>, <b>Lower</b>, <b>Smooth</b> (takes away steps and peaks) and <b>Flatten</b> (takes the ground to the height where the stroke began: a place for a house, a road on a slope).</li>
+  <li><b>Layers</b>: <b>➕ Layer</b> adds one, up to 8, with a ready ground (grass, dirt, sand, rock, gravel, snow), a picture of the project or only a colour. Choose it and paint: it takes the place of what was there. A <code>_n</code> picture beside the texture is its relief, as in any material. <b>Ground</b>, the first of the list, is what is under all the layers: painting with it takes them away, and its own textures (one for gentle ground, one for slopes) are chosen there.</li>
+  <li><b>Plants</b>: <b>➕ Plant</b> adds grass, bushes, pines, trees or any model of the project, and the brush says where they grow. <b>Per m²</b> is how many there are where the most was painted; <b>Scale</b> goes from the smallest to the largest; <b>Seen up to</b> is the distance where they are gone, and they go little by little (short for grass, long for trees). A plant with a <b>Trunk</b> stops characters, objects and rays, and paths go around it. Grass has none.</li>
+</ul>
+<p>The brush works while the button is down. <kbd>Shift</kbd> does the opposite (lowers, erases), <kbd>[</kbd> and <kbd>]</kbd> change its size, <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> choose what it works on, and <kbd>Ctrl+Z</kbd> undoes one stroke at a time. The right button and <kbd>Alt</kbd> move the camera as always. <b>✔ Done</b> (or <kbd>Esc</kbd>) writes the files, <kbd>Ctrl+S</kbd> writes them and goes on, and <b>✖ Cancel</b> goes back to what was last saved.</p>
+<h3>The files of a terrain</h3>
+<p>Beside its small text file, <code>models/terrain.terrain</code>, there are up to three pictures: the <b>height map</b>, where white is high, what is painted (<code>terrain_paint.png</code>, one square under the other, one for each layer), and where the plants grow (<code>terrain_plants.png</code>). They can be made by another program too (16-bit PNG gives the smoothest slopes): the Scene shows the change a moment after they are saved.</p>
 <pre><code>heightmap = terrain_height.png
 size = 160 160            <span class="c"># metres along X and Z, centred on the entity</span>
 height = 24               <span class="c"># metres between black and white</span>
 base = 0                  <span class="c"># height of black</span>
 texture = tex_grass.jpg   <span class="c"># repeated every `tile` metres; tex_grass_n.jpg is used as its normal map</span>
-tile = 6
+tile = 6                  <span class="c"># (or a ready one: grass, dirt, sand, rock, gravel, snow)</span>
 steep_texture = tex_cliff.jpg   <span class="c"># on slopes steeper than `steep` (1 = flat, 0.7 is about 45 degrees)</span>
 steep = 0.8
-color = 1 1 1</code></pre>
+color = 1 1 1
+
+layer = dirt              <span class="c"># the lines below it are of this layer</span>
+layer_tile = 3
+paint = terrain_paint.png
+paint_squares = 1
+
+plant = pine.obj          <span class="c"># or a ready one: grass, bush, pine, tree</span>
+plant_density = 0.02      <span class="c"># for each square metre</span>
+plant_size = 0.8 1.25
+plant_distance = 250
+plant_trunk = 0.25 4      <span class="c"># radius and height, in metres</span>
+planted = terrain_plants.png
+planted_squares = 1</code></pre>
 <p>Give the entity a static <b>Mesh</b> collider and characters walk up and down its slopes; <code>scene.raycast</code> hits it too. Both example games stand on terrains: mounds in Ashen Keep's bailey and hills around the castle, and the ridges around Outpost Kestrel.</p>
 
 <h2 id="performance">Performance</h2>
@@ -1165,7 +1187,7 @@ cargo build --profile dist               <span class="c"># the shipped build (th
   <li>Modelling works on <code>.obj</code> models. Booleans need closed solids and can leave thin slivers where faces touch exactly; texture coordinates come from projections (no seams or UV editor yet).</li>
   <li>Materials: the maps of a material share one set of texture coordinates; a map that uses another set is left out. Clear coat, cloth, glass that bends light and other extras of glTF are not read.</li>
   <li>Bounced light is computed from what is on screen: light from things outside the view, or hidden behind others, does not bounce.</li>
-  <li>Terrains blend two textures by slope (gentle ground and steep rock); there is no painting of texture layers yet.</li>
+  <li>Terrains have no caves or overhangs (one height for each place), and the plants on them do not move with the wind.</li>
   <li>Shadows come from the first directional light (up to 300 m from the camera), point lights and spotlights; not from the other directional lights nor from the lights of effects. When a view has a hundred lamps with shadows, each one gets coarser ones.</li>
   <li>Up to 4 directional lights and 256 lamps (the ones nearest the camera, among those that light something in view) are used in each view.</li>
   <li>Mesh colliders are for static bodies. The classic physics uses a simplified model for rotating bodies (stacks of boxes are not stable): choose Rapier in Scene settings for that; joints, the character controller and CCD need Rapier.</li>

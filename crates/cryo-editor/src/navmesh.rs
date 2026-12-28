@@ -187,6 +187,12 @@ impl<'a> Shapes<'a> {
                         hits.push(Hit { y: top.y, up: true, ny: n.y });
                     }
                 }
+                StaticShape::Trunks { field, world, inv } => {
+                    let l = inv.transform_point3(Vec3::new(x, 0.0, z));
+                    let scale = inv.x_axis.truncate().length();
+                    let close = field.trunks.around(l.x, l.z, reach * scale).filter(|t| Vec2::new(l.x - t.foot.x, l.z - t.foot.z).length() < t.radius + reach * scale);
+                    walls.extend(close.map(|t| (world.transform_point3(t.foot).y, world.transform_point3(t.foot + Vec3::Y * t.tall).y)));
+                }
                 StaticShape::Tris(_) => {}
             }
         }
@@ -265,6 +271,8 @@ impl NavMesh {
                     grow(*center + Vec3::splat(*r));
                 }
                 StaticShape::Tris(ts) => ts.iter().flatten().for_each(|v| grow(*v)),
+                // (they are on their terrain)
+                StaticShape::Trunks { .. } => {}
                 StaticShape::Height { field, world, .. } => {
                     for (x, z) in [(-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)] {
                         grow(world.transform_point3(Vec3::new(field.size.x * x, 0.0, field.size.y * z)));

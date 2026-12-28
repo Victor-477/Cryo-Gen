@@ -28,6 +28,8 @@ pub struct Copy {
     script: Option<(String, String)>,
     /// The mesh being modelled, and the entity it is on.
     mesh: Option<(u64, EditMesh)>,
+    /// The entity whose terrain is being edited (there is a copy of its files beside this one).
+    terrain: Option<u64>,
 }
 
 #[derive(Default)]
@@ -47,7 +49,7 @@ impl State {
         if self.game_only || self.autosaved.found.is_some() {
             return;
         }
-        let dirty = self.history.dirty() || !self.dirty_scripts().is_empty() || self.mesh_changes().is_some() || self.behind.iter().any(|b| b.history.dirty());
+        let dirty = self.history.dirty() || !self.dirty_scripts().is_empty() || self.mesh_changes().is_some() || self.terrain_changes().is_some() || self.behind.iter().any(|b| b.history.dirty());
         if !dirty {
             if self.autosaved.last.take().is_some() {
                 std::fs::remove_file(self.autosave_file()).ok();
@@ -67,7 +69,7 @@ impl State {
     fn write_autosave(&mut self) {
         // what is open, from the scene to the prefab in front (a mesh needs where it is, to be
         // edited again)
-        let front_changed = self.history.dirty() || self.mesh_changes().is_some();
+        let front_changed = self.history.dirty() || self.mesh_changes().is_some() || self.terrain_changes().is_some();
         let mut open: Vec<(&String, &Scene, bool)> = self.behind.iter().map(|b| (&b.scene_path, &b.scene, b.history.dirty())).collect();
         open.push((&self.scene_path, &self.scene, front_changed));
         let mut layers = open.into_iter().map(|(path, scene, changed)| changed.then(|| (path.clone(), scene.to_json())));
@@ -78,6 +80,7 @@ impl State {
             scripts: self.dirty_scripts().into_iter().filter_map(|f| Some((f.clone(), self.open_text(&f)?.to_string()))).collect(),
             script: None,
             mesh: self.mesh_changes().map(|(id, m)| (id, m.clone())),
+            terrain: self.copy_terrain(),
         };
         let file = self.autosave_file();
         let done = file.parent().map(std::fs::create_dir_all).unwrap_or(Ok(())).and_then(|_| {
@@ -104,7 +107,7 @@ impl State {
         let Ok(mut copy) = serde_json::from_str::<Copy>(&text) else { return };
         // what reached the disk some other way is not news
         let same = |(p, t): &(String, String)| std::fs::read_to_string(self.project_dir.join(p)).ok().as_ref() == Some(t);
-        if copy.scene.as_ref().is_some_and(same) && copy.mesh.is_none() {
+        if copy.scene.as_ref().is_some_and(same) && copy.mesh.is_none() && copy.terrain.is_none() {
             copy.scene = None;
         }
         copy.scripts.extend(copy.script.take());
@@ -148,6 +151,9 @@ impl State {
         if let Some((id, mesh)) = copy.mesh {
             self.resume_mesh_edit(id, mesh);
         }
+        if let Some(id) = copy.terrain {
+            self.resume_terrain_edit(id);
+        }
         self.autosaved.last = Some(Instant::now());
         self.info(tr!("Recovered. Save with Ctrl+S to keep it.", "Recuperado. Salve com Ctrl+S para manter."));
     }
@@ -168,6 +174,9 @@ impl State {
         let mut files: Vec<String> = copy.scene.iter().chain(&copy.prefabs).chain(&copy.scripts).map(|f| f.0.clone()).collect();
         if copy.mesh.is_some() {
             files.push(tr!("the mesh being edited", "a malha em edição").to_string());
+        }
+        if copy.terrain.is_some() {
+            files.push(tr!("the terrain being edited", "o terreno em edição"));
         }
         let mut answer = None;
         // (it stays until answered: Esc or a click outside must not throw work away)

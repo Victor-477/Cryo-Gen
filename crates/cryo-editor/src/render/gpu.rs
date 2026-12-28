@@ -2,7 +2,7 @@
 
 use super::decals::Pile;
 use super::{MeshRef, RenderFrame, MAX_JOINTS};
-use crate::assets::{Material, ModelData, PastEdge, SubMesh, TextureData};
+use crate::assets::{Layers, Material, ModelData, PastEdge, SubMesh, TextureData};
 use crate::morph::Bend;
 use crate::scene::Shape;
 use crate::texcomp::Kind;
@@ -325,6 +325,36 @@ struct Picture {
     packed: usize,
 }
 
+struct LayerMap {
+    texture: glow::Texture,
+    version: u64,
+    used: u64,
+}
+
+/// Sends how much there is of each layer at each place, four of them in each picture.
+unsafe fn send_map(gl: &glow::Context, texture: glow::Texture, map: &crate::terrain::Map) {
+    let pictures = map.levels.len().div_ceil(4).max(1);
+    let mut all = vec![0u8; map.cols * map.rows * 4 * pictures];
+    for (i, level) in map.levels.iter().enumerate() {
+        let start = map.cols * map.rows * 4 * (i / 4) + i % 4;
+        level.iter().enumerate().for_each(|(p, v)| all[start + p * 4] = *v);
+    }
+    gl.bind_texture(glow::TEXTURE_2D_ARRAY, Some(texture));
+    let data = glow::PixelUnpackData::Slice(Some(&all));
+    let size = [map.cols, map.rows, pictures].map(|n| n as i32);
+    gl.tex_image_3d(glow::TEXTURE_2D_ARRAY, 0, glow::RGBA8 as i32, size[0], size[1], size[2], 0, glow::RGBA, glow::UNSIGNED_BYTE, data);
+    gl.generate_mipmap(glow::TEXTURE_2D_ARRAY);
+    for (what, how) in [
+        (glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR),
+        (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
+        (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+        (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+    ] {
+        gl.tex_parameter_i32(glow::TEXTURE_2D_ARRAY, what, how as i32);
+    }
+    gl.bind_texture(glow::TEXTURE_2D_ARRAY, None);
+}
+
 /// The meshes and the pictures on the card. What is not drawn for a while is thrown away: editing
 /// meshes and reloading files makes new ones on every change.
 pub struct Store {
@@ -338,6 +368,9 @@ pub struct Store {
     support: crate::texcomp::Support,
     /// The pictures of the decals.
     pub pile: Pile,
+    /// The pictures painted over the terrains, and where each one goes.
+    pub grounds: Pile,
+    maps: HashMap<u64, LayerMap>,
     /// Bytes that the pictures take: (plain, compressed), and how many there are.
     tex_bytes: (usize, usize, usize),
     /// One white pixel, put where a mesh has no texture: some drivers (notably on macOS) complain
@@ -382,6 +415,8 @@ impl Store {
             anisotropy,
             support,
             pile: Pile::default(),
+            grounds: Pile::repeating(),
+            maps: HashMap::new(),
             tex_bytes: (0, 0, 0),
             white,
         })
@@ -390,7 +425,9 @@ impl Store {
     /// Sends to the card what the frame needs and is not there yet.
     pub unsafe fn prepare(&mut self, gl: &glow::Context, f: &RenderFrame) {
         self.frame += 1;
-        self.pile.keep(gl, &f.decals, self.support, self.anisotropy);
+        let marks = f.decals.iter().flat_map(|d| [(&d.picture, false), (&d.relief, true)]);
+        self.pile.keep(gl, marks, self.support, self.anisotropy);
+        self.keep_layers(gl, f);
         for item in &f.items {
             if let MeshRef::Model(m) = &item.mesh {
                 self.keep_model(gl, m);
@@ -424,6 +461,12 @@ impl Store {
             }
             !old(m.used)
         });
+        self.maps.retain(|_, m| {
+            if old(m.used) {
+                gl.delete_texture(m.texture);
+            }
+            !old(m.used)
+        });
         let bytes = &mut self.tex_bytes;
         self.pictures.retain(|_, p| {
             if old(p.used) {
@@ -434,10 +477,45 @@ impl Store {
         });
     }
 
+    /// Sends what is painted over the terrains of a frame.
+    unsafe fn keep_layers(&mut self, gl: &glow::Context, f: &RenderFrame) {
+        let models = f.items.iter().filter_map(|item| match &item.mesh {
+            MeshRef::Model(m) => Some(m),
+            MeshRef::Shape(_) => None,
+        });
+        let all: Vec<&Arc<Layers>> = models.flat_map(|m| &m.subs).filter_map(|s| s.material.layers.as_ref()).collect();
+        if all.is_empty() && self.maps.is_empty() {
+            return;
+        }
+        let pictures = all.iter().flat_map(|l| &l.looks).flat_map(|l| [(&l.texture, false), (&l.relief, true)]);
+        self.grounds.keep(gl, pictures, self.support, self.anisotropy);
+        for l in all {
+            let known = self.maps.get_mut(&l.id);
+            if let Some(known) = known {
+                known.used = self.frame;
+                if known.version == l.version {
+                    continue;
+                }
+            }
+            let had = self.maps.get(&l.id).map(|m| m.texture);
+            let Some(texture) = had.or_else(|| gl.create_texture().ok()) else { continue };
+            send_map(gl, texture, &l.map);
+            self.maps.insert(l.id, LayerMap { texture, version: l.version, used: self.frame });
+        }
+    }
+
+    /// Where each of the layers of a terrain goes.
+    pub fn map(&self, l: &Layers) -> Option<glow::Texture> {
+        self.maps.get(&l.id).map(|m| m.texture)
+    }
+
     /// Bytes of texture memory in use: (plain, compressed) and the number of textures.
     pub fn tex_bytes(&self) -> (usize, usize, usize) {
-        let ((plain, packed, count), pile) = (self.tex_bytes, self.pile.bytes);
-        (plain + pile.0, packed + pile.1, count + self.pile.texture().is_some() as usize)
+        let mut sum = self.tex_bytes;
+        for pile in [&self.pile, &self.grounds] {
+            sum = (sum.0 + pile.bytes.0, sum.1 + pile.bytes.1, sum.2 + pile.texture().is_some() as usize);
+        }
+        sum
     }
 
     pub fn parts(&self, mesh: &MeshRef) -> &[GpuMesh] {
@@ -460,6 +538,13 @@ impl Store {
         if let Some(known) = self.models.get_mut(&m.id) {
             known.used = self.frame;
             if known.version == m.version {
+                // painting on a terrain changes how it looks and nothing else
+                for part in &mut known.parts {
+                    let look = &m.subs[part.place].material;
+                    if look.layers.as_ref().map(Arc::as_ptr) != part.material.layers.as_ref().map(Arc::as_ptr) {
+                        part.material = look.clone();
+                    }
+                }
                 return;
             }
             // an animated model moved: new corners take the place of the old ones

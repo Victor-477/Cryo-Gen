@@ -2457,3 +2457,210 @@ fn two_people_play_on_one_computer() {
     assert_eq!(b.st().scene.get(new).unwrap().script.as_ref().unwrap().path, "scripts/SplitScreen.cryo");
     assert!(std::fs::read_to_string(b.dir.join("scripts/SplitScreen.cryo")).unwrap().contains("script SplitScreen"));
 }
+
+/// A new terrain alone in the scene, 64 m a side and flat, seen from above and in front of it.
+fn a_field(b: &mut Bot) -> u64 {
+    b.st().scene.entities.clear();
+    b.st().add_terrain();
+    let id = b.st().selected.unwrap();
+    let dir = b.dir.join("models");
+    image::ImageBuffer::from_fn(129, 129, |_, _| image::Luma([0u16])).save(dir.join("terrain_height.png")).unwrap();
+    std::fs::write(dir.join("terrain.terrain"), "heightmap = terrain_height.png\nsize = 64 64\nheight = 10\ntexture = grass # mine\n").unwrap();
+    b.st().assets.invalidate("models/terrain.terrain");
+    let cam = &mut b.st().cam;
+    (cam.pos, cam.yaw, cam.pitch, cam.ortho) = (Vec3::new(0.0, 25.0, 20.0), 0.0, -0.9, false);
+    b.st().focus_tab = Some(crate::app::Tab::Scene);
+    b.frames(60);
+    id
+}
+
+/// Drags the brush over the ground, from one place to the other.
+fn stroke(b: &mut Bot, from: Vec3, to: Vec3) {
+    let button = |pos, pressed, modifiers| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers };
+    let (first, last, mods) = (in_the_scene(b, from), in_the_scene(b, to), b.mods);
+    b.frame(vec![Event::PointerMoved(first)]);
+    b.frame(vec![button(first, true, mods)]);
+    for i in 0..=20 {
+        b.frame(vec![Event::PointerMoved(first.lerp(last, i as f32 / 20.0))]);
+    }
+    b.frame(vec![button(last, false, mods)]);
+    b.frames(2);
+}
+
+fn ground(b: &mut Bot) -> crate::terrain::Ground {
+    b.st().terrain_edit.as_ref().unwrap().ground.clone()
+}
+
+#[test]
+fn a_terrain_is_painted_with_the_mouse() {
+    let mut b = Bot::new("paintland");
+    let id = a_field(&mut b);
+    b.click("✏ Edit terrain");
+    assert!(b.st().terrain_edit.is_some() && b.sees("TERRAIN") && b.id_clashes().is_empty(), "{:?}", b.id_clashes());
+    let at = |b: &mut Bot, x: f32, z: f32| ground(b).field.height(x, z);
+    // the ground goes up where the brush passes, and Shift takes it down
+    stroke(&mut b, Vec3::new(4.0, 0.0, 0.0), Vec3::new(8.0, 0.0, 0.0));
+    let up = at(&mut b, 6.0, 0.0);
+    assert!(up > 0.1 && at(&mut b, 6.0, 12.0) == 0.0, "{up}");
+    b.mods = Modifiers::SHIFT;
+    stroke(&mut b, Vec3::new(4.0, 0.0, 8.0), Vec3::new(8.0, 0.0, 8.0));
+    b.mods = Modifiers::NONE;
+    assert!(at(&mut b, 6.0, 8.0) < -0.1);
+    // what is seen is what was done, and the terrain is still what is selected
+    let shown = b.st().assets.model("models/terrain.terrain").unwrap();
+    assert!(shown.half.y > 0.05 && shown.terrain.as_ref().unwrap().height(6.0, 0.0) == up);
+    assert_eq!(b.st().selected, Some(id));
+    // one step each
+    b.cmd(Key::Z);
+    assert_eq!((at(&mut b, 6.0, 8.0), at(&mut b, 6.0, 0.0)), (0.0, up));
+    b.cmd(Key::Z);
+    assert_eq!(at(&mut b, 6.0, 0.0), 0.0);
+    b.cmd(Key::Y);
+    assert_eq!(at(&mut b, 6.0, 0.0), up);
+    assert!(b.st().scene.get(id).is_some(), "Undo is of the terrain, not of the scene");
+
+    // a path of dirt
+    b.key(Key::Num2);
+    b.click("➕ Layer");
+    b.click("Dirt");
+    assert_eq!(ground(&mut b).recipe.layers.len(), 1);
+    stroke(&mut b, Vec3::new(-10.0, 0.0, -4.0), Vec3::new(-2.0, 0.0, -4.0));
+    let dirt = |b: &mut Bot, x: f32, z: f32| ground(b).paint.at(0, x / 64.0 + 0.5, z / 64.0 + 0.5);
+    assert!(dirt(&mut b, -6.0, -4.0) > 0.9 && dirt(&mut b, -6.0, 4.0) == 0.0, "{}", dirt(&mut b, -6.0, -4.0));
+    // the ground takes it away again
+    b.click("Ground");
+    stroke(&mut b, Vec3::new(-5.0, 0.0, -4.0), Vec3::new(-2.0, 0.0, -4.0));
+    assert!(dirt(&mut b, -4.0, -4.0) < 0.1 && dirt(&mut b, -8.0, -4.0) > 0.9);
+
+    // and pines, that stop who runs into them
+    b.key(Key::Num3);
+    b.click("➕ Plant");
+    b.click("Pine");
+    let brush = b.st().terrain_edit.as_mut().unwrap().brush();
+    (brush.radius, brush.strength) = (10.0, 1.0);
+    stroke(&mut b, Vec3::new(-8.0, 0.0, 6.0), Vec3::new(2.0, 0.0, 6.0));
+    let planted: usize = b.st().assets.model("models/terrain.terrain").unwrap().plants.as_ref().unwrap().cells.iter().map(|c| c.places.len()).sum();
+    assert!(planted > 2, "{planted}");
+    // the brush does not paint under its own panel, and the panel has no part out of reach
+    let panel = b.st().terrain_panel_rect.unwrap();
+    let before = ground(&mut b);
+    b.click_at(panel.right_bottom() - egui::vec2(3.0, 3.0));
+    assert!(before.same(&ground(&mut b)));
+    assert!(b.cut.iter().all(|(t, r)| !panel.contains(r.left_top()) || t == "☀"), "{:?}", b.cut);
+
+    let file = b.dir.join("models/terrain.terrain");
+    let old = std::fs::read_to_string(&file).unwrap();
+    assert!(!old.contains("layer"), "nothing was written yet");
+    b.click("✔ Done");
+    assert!(b.st().terrain_edit.is_none() && b.st().assets.overrides.is_empty() && b.errors().is_empty(), "{:?}", b.errors());
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("texture = grass # mine\n") && text.contains("layer = dirt\n") && text.contains("plant = pine\n"), "{text}");
+    let model = b.st().assets.model("models/terrain.terrain").unwrap();
+    assert!((model.terrain.as_ref().unwrap().height(6.0, 0.0) - up).abs() < 0.001);
+    assert_eq!(model.plants.as_ref().unwrap().cells.iter().map(|c| c.places.len()).sum::<usize>(), planted);
+    assert_eq!(model.terrain.as_ref().unwrap().trunks.all.len(), planted);
+    b.frames(2);
+    assert!(b.sees("✏ Edit terrain"));
+}
+
+#[test]
+fn a_terrain_can_be_saved_on_the_way_or_left_as_it_was() {
+    let mut b = Bot::new("leaveland");
+    let id = a_field(&mut b);
+    let files = |b: &Bot| -> Vec<(String, Vec<u8>)> {
+        let mut all: Vec<_> = std::fs::read_dir(b.dir.join("models")).unwrap().map(|f| f.unwrap().path()).filter(|p| p.display().to_string().contains("models/terrain")).collect();
+        all.sort();
+        all.into_iter().map(|p| (p.display().to_string(), std::fs::read(&p).unwrap())).collect()
+    };
+    let was = files(&b);
+    b.st().start_terrain_edit(id);
+    b.frames(2);
+    stroke(&mut b, Vec3::ZERO, Vec3::X);
+    b.click("✖ Cancel");
+    assert!(b.st().terrain_edit.is_none() && files(&b) == was);
+    // Done without having done anything writes nothing
+    b.st().start_terrain_edit(id);
+    b.frames(2);
+    b.key(Key::Escape);
+    assert!(b.st().terrain_edit.is_none() && files(&b) == was);
+    // Ctrl+S saves and goes on, and what comes after it can be given up
+    b.st().start_terrain_edit(id);
+    b.frames(2);
+    stroke(&mut b, Vec3::ZERO, Vec3::X);
+    b.cmd(Key::S);
+    let saved = files(&b);
+    assert!(b.st().terrain_edit.is_some() && b.st().terrain_changes().is_none() && saved != was);
+    stroke(&mut b, Vec3::ZERO, Vec3::X);
+    assert!(b.st().terrain_changes().is_some());
+    b.cmd(Key::Z);
+    assert!(b.st().terrain_changes().is_none(), "back to what was saved");
+    b.cmd(Key::Y);
+    b.click("✖ Cancel");
+    assert!(files(&b) == saved);
+    // playing, or choosing something else, keeps the work
+    b.st().start_terrain_edit(id);
+    b.frames(2);
+    stroke(&mut b, Vec3::ZERO, Vec3::X);
+    b.st().start_play();
+    assert!(b.st().terrain_edit.is_none() && files(&b) != saved);
+    b.st().start_terrain_edit(id);
+    assert!(b.st().terrain_edit.is_none(), "not while playing");
+    b.st().stop_play();
+    let saved = files(&b);
+    b.st().start_terrain_edit(id);
+    b.frames(2);
+    stroke(&mut b, Vec3::ZERO, Vec3::X);
+    b.st().selected = None;
+    b.frames(2);
+    assert!(b.st().terrain_edit.is_none() && files(&b) != saved);
+    assert!(b.errors().is_empty(), "{:?}", b.errors());
+}
+
+#[test]
+fn a_terrain_being_painted_is_recovered_too() {
+    let dir = folder("recoverland");
+    let painted;
+    {
+        let mut b = Bot::on(dir.clone(), None);
+        let id = a_field(&mut b);
+        b.cmd(Key::S);
+        b.st().start_terrain_edit(id);
+        b.frames(2);
+        stroke(&mut b, Vec3::ZERO, Vec3::X * 4.0);
+        b.key(Key::Num2);
+        b.click("➕ Layer");
+        b.click("Snow");
+        stroke(&mut b, Vec3::ZERO, Vec3::X * 4.0);
+        painted = ground(&mut b);
+        b.st().autosave(true);
+        b.keep = true;
+    }
+    let mut b = Bot::on(dir, None);
+    assert!(b.sees("the terrain being edited"));
+    b.click("Recover");
+    b.frames(2);
+    let now = ground(&mut b);
+    assert!(b.st().terrain_changes().is_some() && now.recipe.layers == painted.recipe.layers && now.paint == painted.paint);
+    assert!((now.field.height(2.0, 0.0) - painted.field.height(2.0, 0.0)).abs() < 0.001 && now.field.height(2.0, 0.0) > 0.1);
+    assert_eq!(now.recipe.heightmap, "terrain_height.png");
+    b.click("✔ Done");
+    let text = std::fs::read_to_string(b.dir.join("models/terrain.terrain")).unwrap();
+    assert!(text.contains("texture = grass # mine\n") && text.contains("layer = snow\n") && b.errors().is_empty(), "{text}");
+}
+
+#[test]
+fn a_terrain_changed_by_another_program_is_read_again() {
+    let mut b = Bot::new("watchland");
+    a_field(&mut b);
+    let height = |b: &mut Bot| b.st().assets.model("models/terrain.terrain").unwrap().half.y;
+    let wait = |b: &mut Bot| {
+        std::thread::sleep(std::time::Duration::from_millis(1050));
+        b.frames(2);
+    };
+    wait(&mut b);
+    assert!(height(&mut b) < 0.01);
+    image::ImageBuffer::from_fn(65, 65, |x, _| image::Luma([x as u16 * 1000])).save(b.dir.join("models/terrain_height.png")).unwrap();
+    wait(&mut b);
+    assert!((height(&mut b) - 64.0 / 65.535 * 5.0).abs() < 0.01, "{}", height(&mut b));
+    assert!(b.errors().is_empty(), "{:?}", b.errors());
+}

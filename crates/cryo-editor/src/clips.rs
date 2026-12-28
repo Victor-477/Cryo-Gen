@@ -42,7 +42,7 @@ fn read(model: &Path) -> Result<List, String> {
 }
 
 /// The way from the folder of a file to another file. Both are told by their places in the project.
-fn way(from: &str, to: &str) -> String {
+pub fn way(from: &str, to: &str) -> String {
     let here: Vec<&str> = from.split('/').rev().skip(1).collect::<Vec<_>>().into_iter().rev().collect();
     let there: Vec<&str> = to.split('/').collect();
     let same = here.iter().zip(&there[..there.len() - 1]).take_while(|(a, b)| a == b).count();

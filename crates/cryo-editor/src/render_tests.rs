@@ -1321,3 +1321,97 @@ fn two_views_side_by_side_do_not_disturb_each_other() {
     // the shadows of each one are drawn once: later only the ground and the cubes are
     assert!(calls[0] > 2 && calls[2..].iter().all(|c| *c == 2), "{calls:?}");
 }
+
+/// A flat terrain in a folder of its own, 32 m a side, and where it is.
+fn meadow(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("cryo_meadow_{name}_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    image::ImageBuffer::from_fn(65, 65, |_, _| image::Luma([0u16])).save(dir.join("land.png")).unwrap();
+    let file = dir.join("land.terrain");
+    std::fs::write(&file, "heightmap = land.png\nsize = 32 32\nheight = 4\ntexture = grass\nsteep_texture = rock\n").unwrap();
+    (dir, file)
+}
+
+#[test]
+fn a_dirt_path_painted_on_grass_is_seen() {
+    use crate::terrain::{Brush, Ground, Layer, Stroke};
+    let Some(mut s) = Stage::sized(320, 240) else { return };
+    let (dir, file) = meadow("path");
+    let mut g = Ground::open(&file).unwrap();
+    let bare = g.clone();
+    for name in ["dirt", "snow"] {
+        g.add_layer(Layer::new(name));
+    }
+    let brush = Brush { radius: 1.6, strength: 1.0, soft: 0.5 };
+    let size = g.field.size;
+    let mut stroke = Stroke::new(&g.paint);
+    for i in 0..=80 {
+        let z = i as f32 * 0.4 - 16.0;
+        stroke.go(&mut g.paint, size, Vec2::new((z * 0.4).sin() * 2.0, z), &brush, 0.2, Some(0), false, true);
+    }
+    Stroke::new(&g.paint).go(&mut g.paint, size, Vec2::new(8.0, 0.0), &Brush { radius: 3.0, ..brush }, 1.0, Some(1), false, true);
+    s.assets = Assets::new(dir.clone());
+    (s.eye, s.target) = (Vec3::new(0.0, 14.0, 9.0), Vec3::ZERO);
+    s.sun(Vec3::new(0.3, -1.0, -0.4), 1.0);
+    s.scene.ambient = [0.35; 3];
+    let id = s.shape(Shape::Cube, Vec3::ZERO, Vec3::ONE);
+    s.scene.get_mut(id).unwrap().mesh.as_mut().unwrap().model = Some("land.terrain".into());
+    let grass = s.redraw();
+    g.save(&file, Some(&bare)).unwrap();
+    s.assets.invalidate("land.terrain");
+    let path = s.redraw();
+    grass.keep("terrain-grass");
+    path.keep("terrain-path");
+    let green = |c: [f32; 3]| c[1] - c[0];
+    // the middle of the picture is the middle of the terrain, where the path passes
+    let (was, now) = (grass.mean(0.5, 0.5, 6), path.mean(0.5, 0.5, 6));
+    assert!(green(was) > 10.0 && green(now) < -5.0, "{was:?} {now:?}");
+    let (left_was, left) = (grass.mean(0.12, 0.5, 6), path.mean(0.12, 0.5, 6));
+    assert!(near(left_was, left, 1.0), "beside it the grass is the same: {left_was:?} {left:?}");
+    let snow = path.mean(0.8, 0.5, 4);
+    assert!(snow.iter().all(|c| *c > was[1] * 1.3), "{snow:?}");
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn plants_are_drawn_and_go_away_little_by_little() {
+    use crate::plants::usual;
+    use crate::terrain::{Ground, Plant};
+    let Some(mut s) = Stage::sized(320, 240) else { return };
+    let (dir, file) = meadow("plants");
+    let was = Ground::open(&file).unwrap();
+    let plant = |g: &Ground, plants: Vec<Plant>| {
+        let mut g = g.clone();
+        for p in plants {
+            let i = g.add_plant(p).unwrap();
+            Arc::make_mut(&mut g.planted.levels[i]).fill(255);
+        }
+        g
+    };
+    s.assets = Assets::new(dir.clone());
+    (s.eye, s.target) = (Vec3::new(0.0, 3.0, 15.0), Vec3::new(0.0, 0.5, 0.0));
+    s.sun(Vec3::new(0.5, -1.0, -0.4), 1.0);
+    s.scene.ambient = [0.35; 3];
+    s.scene.sky_horizon = [0.5, 0.6, 0.7];
+    let id = s.shape(Shape::Cube, Vec3::ZERO, Vec3::ONE);
+    s.scene.get_mut(id).unwrap().mesh.as_mut().unwrap().model = Some("land.terrain".into());
+    let bare = s.redraw();
+    let mut seen = vec![];
+    for (name, plants) in [
+        ("terrain-tufts", vec![usual("grass")]),
+        ("terrain-pines", vec![Plant { density: 0.03, ..usual("pine") }]),
+        ("terrain-all", vec![usual("grass"), Plant { density: 0.05, ..usual("bush") }, Plant { density: 0.01, ..usual("pine") }, Plant { density: 0.01, ..usual("tree") }]),
+        // seen up to 8 m: the camera is 15 m from the middle
+        ("terrain-near", vec![Plant { distance: 8.0, ..usual("grass") }]),
+    ] {
+        plant(&was, plants).save(&file, None).unwrap();
+        s.assets.invalidate("land.terrain");
+        let p = s.redraw();
+        p.keep(name);
+        seen.push(unlike(&bare, &p));
+        std::fs::write(&file, "heightmap = land.png\nsize = 32 32\nheight = 4\ntexture = grass\nsteep_texture = rock\n").unwrap();
+    }
+    assert!(seen[0] > 15000 && seen[1] > 3000 && seen[2] > seen[0], "{seen:?}");
+    assert!(seen[3] > 1000 && seen[3] < seen[0] / 2, "{seen:?}");
+    std::fs::remove_dir_all(dir).ok();
+}

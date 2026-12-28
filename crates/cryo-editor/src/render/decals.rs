@@ -105,6 +105,8 @@ pub struct Pile {
     largest: u32,
     layers: Vec<Option<Layer>>,
     frame: u64,
+    /// Past their edges the pictures begin again.
+    repeats: bool,
     /// The card did not take them in blocks.
     plain: bool,
     /// Memory it takes: as plain pixels, and compressed.
@@ -127,6 +129,11 @@ const ROOM: usize = 64 << 20;
 const OLD: u64 = 600;
 
 impl Pile {
+    /// One whose pictures begin again past their edges.
+    pub fn repeating() -> Pile {
+        Pile { repeats: true, ..Default::default() }
+    }
+
     pub fn texture(&self) -> Option<glow::Texture> {
         self.texture
     }
@@ -136,11 +143,11 @@ impl Pile {
         self.layers.iter().position(|l| l.as_ref().is_some_and(|l| l.holds == (t.id, relief)))
     }
 
-    /// Makes sure that the pictures of these decals are there.
-    pub unsafe fn keep(&mut self, gl: &glow::Context, decals: &[Painted], support: Support, anisotropy: f32) {
+    /// Makes sure that these pictures are there, each a picture or a relief.
+    pub unsafe fn keep<'a>(&mut self, gl: &glow::Context, pictures: impl Iterator<Item = (&'a Option<Arc<TextureData>>, bool)>, support: Support, anisotropy: f32) {
         self.frame += 1;
         let mut wanted: Vec<(&TextureData, bool)> = vec![];
-        for (t, relief) in decals.iter().flat_map(|d| [(&d.picture, false), (&d.relief, true)]) {
+        for (t, relief) in pictures {
             if let Some(t) = t.as_deref().filter(|t| t.width > 0 && t.rgba.len() == (t.width * t.height * 4) as usize) {
                 if !wanted.iter().any(|(w, r)| (w.id, *r) == (t.id, relief)) {
                     wanted.push((t, relief));
@@ -208,11 +215,12 @@ impl Pile {
                 self.bytes.0 += (side * side * 4) as usize * count;
             }
         }
+        let past = if self.repeats { glow::REPEAT } else { glow::CLAMP_TO_EDGE };
         for (what, how) in [
             (glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR as i32),
             (glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32),
-            (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32),
-            (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32),
+            (glow::TEXTURE_WRAP_S, past as i32),
+            (glow::TEXTURE_WRAP_T, past as i32),
             (glow::TEXTURE_MAX_LEVEL, levels as i32 - 1),
         ] {
             gl.tex_parameter_i32(glow::TEXTURE_2D_ARRAY, what, how);

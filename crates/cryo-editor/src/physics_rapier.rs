@@ -901,7 +901,8 @@ impl RapierWorld {
     }
 }
 
-/// The two triangles of every cell of a terrain, in the terrain's space.
+/// The two triangles of every cell of a terrain and the faces of the trunks on it, in the
+/// terrain's space.
 fn terrain_triangles(t: &crate::terrain::Heightfield) -> Vec<[Vec3; 3]> {
     let (cols, rows) = (t.cols, t.rows);
     let dx = t.size.x / (cols - 1) as f32;
@@ -915,6 +916,7 @@ fn terrain_triangles(t: &crate::terrain::Heightfield) -> Vec<[Vec3; 3]> {
             out.push([b, cc, d]);
         }
     }
+    out.extend(t.trunks.all.iter().flat_map(|t| t.triangles()));
     out
 }
 
@@ -1167,5 +1169,66 @@ mod tests {
             w.step(&mut s, 1.0 / 60.0);
         }
         assert!(middle(&s).distance(start) < 0.05, "the middle went from {start} to {}", middle(&s));
+    }
+
+    /// Flat ground, 40 m a side, with trunks of 0.4 m x 3 m standing at some places.
+    fn grove(engine: crate::scene::PhysicsEngine, feet: &[Vec3]) -> Scene {
+        use crate::plants::{Sowing, Trunk, Trunks};
+        let mut s = Scene::empty();
+        s.physics_engine = engine;
+        let mut trunks = Trunks::new(&[], &Sowing { kinds: vec![], cells: vec![] });
+        feet.iter().for_each(|foot| trunks.add(Trunk { foot: *foot, radius: 0.4, tall: 3.0 }));
+        let field = crate::terrain::Heightfield { cols: 41, rows: 41, size: glam::Vec2::splat(40.0), heights: vec![0.0; 41 * 41], trunks };
+        let ground = s.add_empty("Terrain");
+        let e = s.get_mut(ground).unwrap();
+        e.position.y = -1.0;
+        e.physics = Some(Physics { terrain: Some(std::sync::Arc::new(field)), ..Physics::new(BodyKind::Static, ColliderShape::Mesh) });
+        s
+    }
+
+    #[test]
+    fn trunks_stop_what_runs_into_them_in_both_engines() {
+        for engine in [crate::scene::PhysicsEngine::Classic, crate::scene::PhysicsEngine::Rapier] {
+            let mut s = grove(engine, &[Vec3::new(3.0, 0.0, 0.0), Vec3::new(-5.0, 0.0, 5.0)]);
+            let ball = body(&mut s, Shape::Sphere, Vec3::new(0.0, -0.5, 0.0), BodyKind::Dynamic);
+            let crate_ = body(&mut s, Shape::Cube, Vec3::new(-5.0, -0.5, 1.0), BodyKind::Dynamic);
+            // one that lands on top of a trunk, and one that nothing stops
+            let above = body(&mut s, Shape::Cube, Vec3::new(-5.0, 3.5, 5.0), BodyKind::Dynamic);
+            let free = body(&mut s, Shape::Sphere, Vec3::new(0.0, -0.5, -3.0), BodyKind::Dynamic);
+            let mut w = RapierWorld::default();
+            for _ in 0..90 {
+                for (id, v) in [(ball, Vec3::X), (free, Vec3::X), (crate_, Vec3::Z)] {
+                    let p = s.get_mut(id).unwrap().physics.as_mut().unwrap();
+                    p.velocity = v * 4.0 + Vec3::Y * p.velocity.y;
+                }
+                match engine {
+                    crate::scene::PhysicsEngine::Rapier => drop(w.step(&mut s, 1.0 / 60.0)),
+                    crate::scene::PhysicsEngine::Classic => drop(crate::physics::step(&mut s, 1.0 / 60.0)),
+                }
+            }
+            let at = |id: u64| s.get(id).unwrap().position;
+            assert!((at(ball).x - 2.1).abs() < 0.12 && at(ball).z.abs() < 0.3, "{engine:?}: the ball stops at the trunk: {}", at(ball));
+            assert!((at(crate_).z - 4.1).abs() < 0.12, "{engine:?}: and the crate: {}", at(crate_));
+            assert!((at(above).y - 2.5).abs() < 0.05, "{engine:?}: what falls on a trunk stays there: {}", at(above));
+            assert!(at(free).x > 5.0 && (at(free).y + 0.5).abs() < 0.05, "{engine:?}: the way beside it is free: {}", at(free));
+            // from the side, and over it
+            let ray = |s: &Scene, w: &mut RapierWorld, y: f32| match engine {
+                crate::scene::PhysicsEngine::Rapier => w.raycast(s, Vec3::new(10.0, y, 0.0), Vec3::NEG_X, 7.5, None, u32::MAX),
+                crate::scene::PhysicsEngine::Classic => crate::physics::raycast(s, Vec3::new(10.0, y, 0.0), Vec3::NEG_X, 7.5, None),
+            };
+            let hit = ray(&s, &mut w, 0.0).unwrap();
+            assert!((hit.1 - 6.6).abs() < 0.03 && hit.2.x > 0.9, "{engine:?}: {hit:?}");
+            assert!(ray(&s, &mut w, 2.5).is_none());
+        }
+    }
+
+    #[test]
+    fn no_one_is_sent_through_a_trunk() {
+        let s = grove(crate::scene::PhysicsEngine::Classic, &[Vec3::new(3.0, 0.0, 0.0)]);
+        let nav = crate::navmesh::NavMesh::bake(&s, &Default::default());
+        assert!(nav.points().all(|p| glam::Vec2::new(p.x - 3.0, p.z).length() > 0.4 && (p.y + 1.0).abs() < 0.01));
+        assert!(nav.points().any(|p| glam::Vec2::new(p.x - 3.0, p.z).length() < 1.6), "beside it there is a way");
+        let path = nav.find_path(Vec3::new(0.0, -1.0, 0.0), Vec3::new(6.0, -1.0, 0.0)).unwrap();
+        assert!(path.len() > 2 || path.iter().any(|p| p.z.abs() > 0.5), "{path:?}");
     }
 }

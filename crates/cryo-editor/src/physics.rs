@@ -16,6 +16,8 @@ enum Col {
     Mesh(Arc<WorldMesh>),
     /// A terrain's height field, with the terrain's world matrix and its inverse.
     Height { field: Arc<Heightfield>, world: Mat4, inv: Mat4 },
+    /// The trunks of what grows on that terrain.
+    Trunks { field: Arc<Heightfield>, world: Mat4, inv: Mat4 },
 }
 
 /// The triangles of a collider in world space, and the box they fit in.
@@ -81,38 +83,54 @@ fn gather(scene: &Scene) -> Vec<Body> {
         .entities
         .iter()
         .enumerate()
-        .filter_map(|(idx, e)| {
-            let p = e.physics.as_ref().filter(|p| !p.fallen)?;
-            if !scene.is_visible(e.id) {
-                return None;
-            }
-            let world = scene.world_matrix(e.id);
-            let world_inv = crate::scene::inverse_of(world)?;
-            let (scale, rot, _) = world.to_scale_rotation_translation();
-            let (center, base) = collider_box(e);
-            let half = base * scale.abs();
-            let col = match (p.collider, &p.mesh) {
-                (ColliderShape::Sphere, _) => Col::Sphere { r: half.max_element() },
-                (ColliderShape::Mesh, _) if p.kind == BodyKind::Static && p.terrain.is_some() => {
-                    Col::Height { field: p.terrain.clone().unwrap(), world, inv: world_inv }
-                }
-                (ColliderShape::Mesh, Some(tris)) if p.kind == BodyKind::Static => Col::Mesh(world_mesh(e.id, tris, world)),
-                _ => Col::Box { half },
-            };
-            Some(Body {
-                idx,
-                id: e.id,
-                pos: world.transform_point3(center),
-                rot,
-                aligned: rot.abs_diff_eq(Quat::IDENTITY, 1e-4) || rot.abs_diff_eq(-Quat::IDENTITY, 1e-4),
-                col,
-                dynamic: p.kind == BodyKind::Dynamic,
-                trigger: p.is_trigger,
-                spin: p.can_rotate && p.kind == BodyKind::Dynamic && !p.is_trigger,
-                parent_inv: scene.parent_inverse(e.id)?,
-            })
+        .flat_map(|(idx, e)| {
+            let body = body_of(scene, idx, e);
+            let trunks = body.as_ref().and_then(Body::trunks);
+            [body, trunks].into_iter().flatten()
         })
         .collect()
+}
+
+fn body_of(scene: &Scene, idx: usize, e: &Entity) -> Option<Body> {
+    let p = e.physics.as_ref().filter(|p| !p.fallen)?;
+    if !scene.is_visible(e.id) {
+        return None;
+    }
+    let world = scene.world_matrix(e.id);
+    let world_inv = crate::scene::inverse_of(world)?;
+    let (scale, rot, _) = world.to_scale_rotation_translation();
+    let (center, base) = collider_box(e);
+    let half = base * scale.abs();
+    let col = match (p.collider, &p.mesh) {
+        (ColliderShape::Sphere, _) => Col::Sphere { r: half.max_element() },
+        (ColliderShape::Mesh, _) if p.kind == BodyKind::Static && p.terrain.is_some() => {
+            Col::Height { field: p.terrain.clone().unwrap(), world, inv: world_inv }
+        }
+        (ColliderShape::Mesh, Some(tris)) if p.kind == BodyKind::Static => Col::Mesh(world_mesh(e.id, tris, world)),
+        _ => Col::Box { half },
+    };
+    Some(Body {
+        idx,
+        id: e.id,
+        pos: world.transform_point3(center),
+        rot,
+        aligned: rot.abs_diff_eq(Quat::IDENTITY, 1e-4) || rot.abs_diff_eq(-Quat::IDENTITY, 1e-4),
+        col,
+        dynamic: p.kind == BodyKind::Dynamic,
+        trigger: p.is_trigger,
+        spin: p.can_rotate && p.kind == BodyKind::Dynamic && !p.is_trigger,
+        parent_inv: scene.parent_inverse(e.id)?,
+    })
+}
+
+impl Body {
+    /// The trunks on a terrain, which touch things by themselves: what stands on the ground may
+    /// have one beside it.
+    fn trunks(&self) -> Option<Body> {
+        let Col::Height { field, world, inv } = &self.col else { return None };
+        let (field, world, inv) = (field.clone(), *world, *inv);
+        (!field.trunks.all.is_empty()).then_some(Body { col: Col::Trunks { field, world, inv }, ..*self })
+    }
 }
 
 fn sign(v: f32) -> f32 {
@@ -184,9 +202,11 @@ fn obb(a: &Body, ha: Vec3, b: &Body, hb: Vec3) -> Option<(Vec3, f32)> {
 /// Returns (normal pointing from B to A, depth) if they overlap.
 fn overlap(a: &Body, b: &Body) -> Option<(Vec3, f32)> {
     match (&a.col, &b.col) {
-        (Col::Mesh(_) | Col::Height { .. }, Col::Mesh(_) | Col::Height { .. }) => None,
+        (Col::Mesh(_) | Col::Height { .. } | Col::Trunks { .. }, Col::Mesh(_) | Col::Height { .. } | Col::Trunks { .. }) => None,
         (Col::Height { field, world, inv }, _) => height_overlap(field, world, inv, b).map(|(n, d)| (-n, d)),
         (_, Col::Height { field, world, inv }) => height_overlap(field, world, inv, a),
+        (Col::Trunks { field, world, inv }, _) => trunk_overlap(field, world, inv, b).map(|(n, d)| (-n, d)),
+        (_, Col::Trunks { field, world, inv }) => trunk_overlap(field, world, inv, a),
         (Col::Mesh(mesh), _) => mesh_overlap(mesh, b).map(|(n, d)| (-n, d)),
         (_, Col::Mesh(mesh)) => mesh_overlap(mesh, a),
         (Col::Box { half: ha }, Col::Box { half: hb }) => {
@@ -264,13 +284,65 @@ fn height_overlap(field: &Heightfield, world: &Mat4, inv: &Mat4, body: &Body) ->
     (pen > 0.0).then_some((n, pen))
 }
 
+/// Deepest contact between the trunks on a terrain and a box or sphere. The normal points from the
+/// trunk towards the body.
+fn trunk_overlap(field: &Heightfield, world: &Mat4, inv: &Mat4, body: &Body) -> Option<(Vec3, f32)> {
+    let inverse = body.rot.inverse();
+    let (reach, half) = match &body.col {
+        Col::Sphere { r } => (*r, Vec3::splat(*r)),
+        Col::Box { half } => (half.length(), *half),
+        _ => return None,
+    };
+    let round = matches!(body.col, Col::Sphere { .. });
+    let (q, scale) = (inv.transform_point3(body.pos), inv.x_axis.truncate().length());
+    let mut best: Option<(Vec3, f32)> = None;
+    for t in field.trunks.around(q.x, q.z, reach * scale) {
+        let (foot, top) = (world.transform_point3(t.foot), world.transform_point3(t.foot + Vec3::Y * t.tall));
+        let radius = t.radius / scale.max(1e-6);
+        // the point of its middle that is nearest to the body, and the point of the body nearest to it
+        let up = (top - foot).normalize_or(Vec3::Y);
+        let along = (body.pos - foot).dot(up).clamp(0.0, foot.distance(top));
+        let middle = foot + up * along;
+        let local = inverse * (middle - body.pos);
+        let near = if round { Vec3::ZERO } else { body.rot * local.clamp(-half, half) };
+        let way = body.pos + near - middle;
+        let flat = way - up * way.dot(up);
+        let (away, room) = (flat.length(), if round { reach + radius } else { radius });
+        let mut hit = if away > 1e-4 {
+            (flat / away, room - away)
+        } else {
+            // the middle of the trunk is inside of the box: out through its nearest side
+            let sides = [Vec3::X, Vec3::Z].map(|a| (body.rot * a, a.dot(half) - a.dot(local).abs(), a.dot(local)));
+            let (axis, deep, side) = if sides[0].1 < sides[1].1 { sides[0] } else { sides[1] };
+            (axis * -sign(side), deep + radius)
+        };
+        // what lands on its top stands there
+        let low = match &body.col {
+            Col::Sphere { r } => *r,
+            _ => (0..3).map(|i| Mat3::from_quat(body.rot).col(i).dot(up).abs() * half[i]).sum(),
+        };
+        let above = (body.pos - foot).dot(up) - low;
+        let sunk = foot.distance(top) - above;
+        if sunk <= 0.0 || (body.pos - foot).dot(up) + low <= 0.0 {
+            continue;
+        }
+        if sunk < hit.1 {
+            hit = (up, sunk);
+        }
+        if hit.1 > 0.0 && best.is_none_or(|b| hit.1 > b.1) {
+            best = Some(hit);
+        }
+    }
+    best
+}
+
 /// Deepest contact between a triangle mesh and a box or sphere.
 /// The normal points from the mesh towards the body.
 fn mesh_overlap(mesh: &WorldMesh, body: &Body) -> Option<(Vec3, f32)> {
     let reach = match &body.col {
         Col::Sphere { r } => *r,
         Col::Box { half } => half.length(),
-        Col::Mesh(_) | Col::Height { .. } => return None,
+        Col::Mesh(_) | Col::Height { .. } | Col::Trunks { .. } => return None,
     };
     let (lo, hi) = (body.pos - Vec3::splat(reach), body.pos + Vec3::splat(reach));
     if mesh.lo.cmpgt(hi).any() || mesh.hi.cmplt(lo).any() {
@@ -289,7 +361,7 @@ fn mesh_overlap(mesh: &WorldMesh, body: &Body) -> Option<(Vec3, f32)> {
                 let local = t.map(|v| inv * (v - body.pos));
                 box_triangle(*half, &local).map(|(n, d)| (body.rot * n, d))
             }
-            Col::Mesh(_) | Col::Height { .. } => None,
+            Col::Mesh(_) | Col::Height { .. } | Col::Trunks { .. } => None,
         };
         if let Some((n, d)) = hit {
             if best.map(|(_, bd)| d > bd).unwrap_or(true) {
@@ -415,7 +487,7 @@ fn support_point(b: &Body, normal: Vec3) -> Vec3 {
             }
             sum / n
         }
-        Col::Mesh(_) | Col::Height { .. } => b.pos,
+        Col::Mesh(_) | Col::Height { .. } | Col::Trunks { .. } => b.pos,
     }
 }
 
@@ -427,7 +499,7 @@ fn inverse_inertia(b: &Body) -> Mat3 {
             let s = *half * 2.0;
             Vec3::new(s.y * s.y + s.z * s.z, s.x * s.x + s.z * s.z, s.x * s.x + s.y * s.y) / 12.0
         }
-        Col::Mesh(_) | Col::Height { .. } => Vec3::ONE,
+        Col::Mesh(_) | Col::Height { .. } | Col::Trunks { .. } => Vec3::ONE,
     };
     let r = Mat3::from_quat(b.rot);
     r * Mat3::from_diagonal(Vec3::ONE / local.max(Vec3::splat(1e-5))) * r.transpose()
@@ -621,6 +693,7 @@ pub enum StaticShape {
     Sphere { center: Vec3, r: f32 },
     Tris(Vec<[Vec3; 3]>),
     Height { field: Arc<Heightfield>, world: Mat4, inv: Mat4 },
+    Trunks { field: Arc<Heightfield>, world: Mat4, inv: Mat4 },
 }
 
 /// Every static, solid (not trigger) collider of the scene, with its entity.
@@ -634,6 +707,7 @@ pub fn static_shapes(scene: &Scene) -> Vec<(u64, StaticShape)> {
                 Col::Sphere { r } => StaticShape::Sphere { center: b.pos, r },
                 Col::Mesh(mesh) => StaticShape::Tris(mesh.tris.clone()),
                 Col::Height { field, world, inv } => StaticShape::Height { field, world, inv },
+                Col::Trunks { field, world, inv } => StaticShape::Trunks { field, world, inv },
             };
             (b.id, shape)
         })
@@ -800,6 +874,15 @@ fn ray_body(b: &Body, origin: Vec3, d: Vec3, max: f32) -> Option<(f32, Vec3)> {
             let n = (inv.transpose().transform_vector3(field.normal(lp.x, lp.z))).normalize_or(Vec3::Y);
             Some((t, n))
         }
+        Col::Trunks { field, inv, .. } => {
+            let (lo, ld) = (inv.transform_point3(origin), inv.transform_vector3(d));
+            let scale = ld.length();
+            if scale < 1e-7 {
+                return None;
+            }
+            let (t, n) = field.trunks.raycast(lo, ld / scale, max * scale)?;
+            Some((t / scale, inv.transpose().transform_vector3(n).normalize_or(Vec3::Y)))
+        }
     }
 }
 
@@ -921,7 +1004,7 @@ pub fn step(scene: &mut Scene, dt: f32) -> Vec<Contact> {
             .map(|b| match &b.col {
                 Col::Box { half } => half.length(),
                 Col::Sphere { r } => *r,
-                Col::Mesh(_) | Col::Height { .. } => f32::INFINITY,
+                Col::Mesh(_) | Col::Height { .. } | Col::Trunks { .. } => f32::INFINITY,
             })
             .collect();
         let mut bounded: Vec<(f32, f32, usize)> = Vec::with_capacity(bodies.len());
@@ -1327,7 +1410,7 @@ mod tests {
         // a valley 40 m across: a V along X, 0 m at x = 0 rising 0.4 m per metre
         let (cols, rows) = (41, 41);
         let heights = (0..rows).flat_map(|_| (0..cols).map(|c| (c as f32 - 20.0).abs() * 0.4)).collect();
-        let field = std::sync::Arc::new(Heightfield { cols, rows, size: glam::Vec2::new(40.0, 40.0), heights });
+        let field = std::sync::Arc::new(Heightfield { cols, rows, size: glam::Vec2::new(40.0, 40.0), heights, trunks: Default::default() });
         let ground = s.add_empty("Terrain");
         let mut p = Physics::new(BodyKind::Static, ColliderShape::Mesh);
         p.terrain = Some(field);

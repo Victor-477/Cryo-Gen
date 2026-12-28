@@ -227,6 +227,18 @@ uniform sampler2D u_normal_tex2;
 uniform int u_has_normal2;
 uniform float u_blend_steep;
 uniform float u_blend_scale;
+// terrains too: what is painted over that, at most 8 pictures. How much of each there is at each
+// place is in the colours of a map, four in each of its layers
+uniform int u_layers;
+uniform sampler2DArray u_layer_map;
+uniform sampler2DArray u_layer_pile;
+uniform vec2 u_layer_across; // how much of the map goes by in one of `v_uv`
+uniform vec4 u_layer_look[8]; // the colour, and the roughness
+uniform vec4 u_layer_spot[8]; // where in the pile are the picture and the relief (-1: there is none), and its scale
+// both sides of the faces take the light the same way
+uniform int u_thin;
+// from how far it is not seen any more; 0: from anywhere
+uniform float u_fade;
 // how much of the relief of each of the two maps counts, sideways and downwards in the picture
 uniform vec2 u_slopes;
 uniform vec2 u_slopes2;
@@ -390,11 +402,9 @@ vec3 shade(vec3 n, vec3 v, vec3 l, vec3 lc, vec3 base) {
     return lc * (kd * base + spec * 3.14159) * ndl;
 }
 
-// normal mapping without stored tangents: the frame comes from screen-space derivatives
-vec3 perturb(sampler2D map, vec2 slopes, vec3 N, vec3 p, vec2 uv) {
-    // only red and green are read (blue is rebuilt), so two-channel BC5 normal maps work too
-    vec2 xy = texture(map, uv, u_finer).xy * 2.0 - 1.0;
-    vec3 m = vec3(xy * slopes, sqrt(max(0.0, 1.0 - dot(xy, xy))));
+// a direction in the space of a picture on a surface, without stored tangents: the frame comes from
+// screen-space derivatives
+vec3 leaned(vec3 m, vec3 N, vec3 p, vec2 uv) {
     vec3 dp1 = dFdx(p);
     vec3 dp2 = dFdy(p);
     vec2 duv1 = dFdx(uv);
@@ -405,6 +415,13 @@ vec3 perturb(sampler2D map, vec2 slopes, vec3 N, vec3 p, vec2 uv) {
     vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
     float invmax = inversesqrt(max(max(dot(T, T), dot(B, B)), 1e-20));
     return safe_normal(mat3(T * invmax, B * invmax, N) * m, N);
+}
+
+// normal mapping
+vec3 perturb(sampler2D map, vec2 slopes, vec3 N, vec3 p, vec2 uv) {
+    // only red and green are read (blue is rebuilt), so two-channel BC5 normal maps work too
+    vec2 xy = texture(map, uv, u_finer).xy * 2.0 - 1.0;
+    return leaned(vec3(xy * slopes, sqrt(max(0.0, 1.0 - dot(xy, xy)))), N, p, uv);
 }
 
 // how much of the light of the sun gets here; `n`: where the surface looks, without its relief
@@ -438,9 +455,64 @@ float sun_shadow(vec3 n) {
     return mix(lit + left, 1.0, smoothstep(u_sun_reach * 0.9, u_sun_reach, length(u_cam - v_world)));
 }
 
+float light_of(vec3 c) { return dot(c, vec3(0.333)); }
+
+// where two grounds meet, the light spots of each stick out of the other: the edge follows them
+float sticks_out(float light, float usual) {
+    float k = light / max(usual, 0.02);
+    return clamp(k * k * k, 0.1, 8.0);
+}
+
+void paint_layers(inout vec3 albedo, out float ground, out float rough, out vec2 tilt) {
+    vec2 places = vec2(textureSize(u_layer_map, 0).xy);
+    vec2 at = ((v_uv * u_layer_across + 0.5) * (places - 1.0) + 0.5) / places;
+    vec4 some = texture(u_layer_map, vec3(at, 0.0));
+    vec4 more = u_layers > 4 ? texture(u_layer_map, vec3(at, 1.0)) : vec4(0.0);
+    vec2 dx = dFdx(v_uv) * exp2(u_finer), dy = dFdy(v_uv) * exp2(u_finer);
+    float usual = u_has_tex == 1 ? light_of(textureLod(u_tex, v_uv, 20.0).rgb) : 0.0;
+    float here = u_has_tex == 1 ? light_of(textureGrad(u_tex, v_uv, dx, dy).rgb) : 0.0;
+    ground = clamp(1.0 - dot(some, vec4(1.0)) - dot(more, vec4(1.0)), 0.0, 1.0);
+    rough = 0.0;
+    tilt = vec2(0.0);
+    if (ground > 0.998) { ground = 1.0; return; }
+    ground *= u_has_tex == 1 ? sticks_out(here, usual) : 1.0;
+    float sum = ground;
+    vec3 all = albedo * ground;
+    for (int i = 0; i < 8; i++) {
+        if (i >= u_layers) break;
+        float k = i < 4 ? some[i] : more[i - 4];
+        if (k < 0.003) continue;
+        vec4 look = u_layer_look[i], spot = u_layer_spot[i];
+        vec2 uv = v_uv * spot.z;
+        vec3 color = look.rgb * v_look.rgb;
+        if (spot.x >= 0.0) {
+            vec3 t = textureGrad(u_layer_pile, vec3(uv, spot.x), dx * spot.z, dy * spot.z).rgb;
+            k *= sticks_out(light_of(t), light_of(textureLod(u_layer_pile, vec3(uv, spot.x), 20.0).rgb));
+            color *= t;
+        }
+        if (spot.y >= 0.0) {
+            // (how much it leans to the right is where the transparency would be: see decals.rs)
+            vec4 r = textureGrad(u_layer_pile, vec3(uv, spot.y), dx * spot.z, dy * spot.z);
+            tilt += (vec2(r.a, -r.g) * 2.0 + vec2(-1.0, 1.0)) * k;
+        }
+        sum += k;
+        all += color * k;
+        rough += look.a * k;
+    }
+    sum = max(sum, 1e-4);
+    albedo = all / sum;
+    ground /= sum;
+    rough /= sum;
+    tilt /= sum;
+}
+
 void main() {
     motion = vec4(0.0);
     if (u_mode == 2) { frag = vec4(u_post == 1 ? pow(u_color, vec3(2.2)) : u_color, 0.0); return; }
+    if (u_fade > 0.0) {
+        float gone = smoothstep(u_fade * 0.75, u_fade, length(u_cam - v_world));
+        if (fract(in_order(floor(gl_FragCoord.xy)) + 5.588238 * max(u_turn, 0.0)) < gone) discard;
+    }
     vec3 tint = u_color * v_look.rgb;
     vec3 albedo = tint;
     bool see_through = u_opacity < 0.999;
@@ -468,10 +540,14 @@ void main() {
         steepness = 1.0 - smoothstep(u_blend_steep - 0.07, u_blend_steep + 0.07, flat_y + detail);
         albedo = mix(albedo, tint * rock, steepness);
     }
+    // what is painted over it: how much of the ground is still seen, and how the rest is
+    float ground = 1.0, over_rough = 0.0;
+    vec2 over_tilt = vec2(0.0);
+    if (u_layers > 0) paint_layers(albedo, ground, over_rough, over_tilt);
     // models can carry vertices without a normal: the face itself tells where it looks
     vec3 dx = dFdx(v_world), dy = dFdy(v_world);
     vec3 n = dot(v_normal, v_normal) > 1e-12 ? normalize(v_normal) : safe_normal(cross(dx, dy), vec3(0.0, 1.0, 0.0));
-    if (!gl_FrontFacing) n = -n;
+    if (!gl_FrontFacing && u_thin == 0) n = -n;
     vec3 face = n;
     paint_marks(face, dx, dy);
     vec3 bare = albedo;
@@ -491,7 +567,7 @@ void main() {
         n = safe_normal(mix(n_flat, n_steep, steepness), n);
     } else if (u_has_normal == 1) {
         n = perturb(u_normal_tex, u_slopes, n, v_world, v_uv);
-    } else if (u_relief > 0.0 && u_has_tex == 1) {
+    } else if (u_relief > 0.0 && u_has_tex == 1 && u_thin == 0) {
         // bump mapping without a normal map: the brightness of the texture is the height,
         // and screen-space derivatives give the slope (Mikkelsen's method)
         float h = dot(texture(u_tex, v_uv, u_finer).rgb, vec3(0.333));
@@ -502,6 +578,11 @@ void main() {
         float det = dot(dx, r1);
         vec3 grad = sign(det) * (dhx * r1 + dhy * r2);
         n = safe_normal(abs(det) * n - u_relief * 0.06 * grad, n);
+    }
+    if (ground < 1.0) {
+        // (the tilt counts as much as there is of what is painted: it is flat for the rest)
+        vec3 over = leaned(vec3(over_tilt, sqrt(max(0.0, 1.0 - dot(over_tilt, over_tilt)))), face, v_world, v_uv);
+        n = safe_normal(n * ground + over * (1.0 - ground), n);
     }
     // water fills the relief that is under it
     n = safe_normal(mix(n, face, g_wet), face);
@@ -514,6 +595,7 @@ void main() {
         float bright = dot(bare, vec3(0.333)) / max(dot(tint, vec3(0.333)), 0.05);
         g_rough = clamp(g_rough + (0.6 - bright) * 0.35, 0.05, 1.0);
     }
+    g_rough = g_rough * ground + over_rough;
     g_metal = clamp(u_metal, 0.0, 1.0);
     float open = 1.0;
     if (u_has_finish == 1) {

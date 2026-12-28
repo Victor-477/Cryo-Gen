@@ -103,6 +103,8 @@ pub struct DrawItem {
     pub in_view: bool,
     /// Its shadow may fall on something in view.
     pub in_shadow: bool,
+    /// How far away the last of it is seen: it goes away little by little before that. 0: it does not.
+    pub fade: f32,
 }
 
 impl DrawItem {
@@ -230,6 +232,41 @@ fn size_on_screen(proj: &Mat4, cam_pos: Vec3, center: Vec3, radius: f32) -> f32 
     radius * proj.y_axis.y.abs() / if flat { 1.0 } else { center.distance(cam_pos).max(0.01) }
 }
 
+/// What grows on a terrain near the camera. `flat`: things do not look smaller far away.
+fn planted(assets: &mut Assets, path: &str, sowing: &crate::plants::Sowing, id: u64, world: Mat4, eye: Vec3, flat: bool) -> Vec<DrawItem> {
+    let Some(inside) = crate::scene::inverse_of(world) else { return vec![] };
+    let mut eye = inside.transform_point3(eye);
+    if flat {
+        // (that camera is far from all it sees)
+        eye.y = 0.0;
+    }
+    let scale = world.determinant().abs().cbrt();
+    let draw = |s: crate::plants::Sown| {
+        let (model, plant) = (world * s.place, &sowing.kinds[s.kind]);
+        let stretch = model.x_axis.truncate().length().max(model.y_axis.truncate().length()).max(model.z_axis.truncate().length());
+        DrawItem {
+            id: s.id ^ id.rotate_left(48),
+            model,
+            center: model.transform_point3(s.mesh.center),
+            radius: s.mesh.half.length() * stretch,
+            mesh: MeshRef::Model(s.mesh),
+            color: plant.color,
+            texture: None,
+            shininess: 0.0,
+            unlit: false,
+            selected: false,
+            cast_shadow: plant.shadow,
+            decals: false,
+            joints: None,
+            morphs: None,
+            in_view: true,
+            in_shadow: true,
+            fade: if flat { 0.0 } else { plant.distance * scale },
+        }
+    };
+    assets.sown(path, sowing, eye).into_iter().map(draw).collect()
+}
+
 impl RenderFrame {
     /// Without perspective (Top, Front… views of the editor) things keep their size however far
     /// they are, and the camera has no useful position.
@@ -295,6 +332,11 @@ impl RenderFrame {
                     Some(mesh) => (mesh, m.color),
                     None => (MeshRef::Shape(Shape::Cube), [1.0, 0.0, 1.0]),
                 };
+                if let (MeshRef::Model(md), Some(path)) = (&mesh, &m.model) {
+                    if let Some(sowing) = &md.plants {
+                        items.extend(planted(assets, path, sowing, e.id, world, cam_pos, proj.w_axis.w != 0.0));
+                    }
+                }
                 let skeleton = match &mesh {
                     MeshRef::Model(md) => md.skeleton.as_ref(),
                     MeshRef::Shape(_) => None,
@@ -326,6 +368,7 @@ impl RenderFrame {
                     cast_shadow: m.cast_shadow,
                     // (a picture would slide over what a skeleton moves)
                     decals: m.decals && !moves,
+                    fade: 0.0,
                 });
             }
             if let Some(look) = &e.decal {

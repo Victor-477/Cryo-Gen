@@ -445,7 +445,8 @@ impl State {
             let sounds = list_any(crate::assets::SOUND_EXTS);
             let trying = self.trying_sound(id);
             let mut try_sound = false;
-            let editing_mesh = self.mesh_edit.is_some();
+            let editing_mesh = self.in_mode();
+            let mut edit_terrain = false;
 
             let clips: Vec<String> = match self.scene.get(id).and_then(|e| e.mesh.as_ref()).and_then(|m| m.model.clone()) {
                 Some(path) => self.assets.clip_names(&path),
@@ -539,7 +540,12 @@ impl State {
                             }
                         }
                     }
-                    if !editing_mesh {
+                    if !editing_mesh && m.model.as_ref().is_some_and(|p| p.ends_with(".terrain")) {
+                        let tip = tr!("A brush in the Scene for its heights, its layers (paths, sand, snow) and its plants", "Um pincel na Cena para as alturas, as camadas (caminhos, areia, neve) e as plantas");
+                        if ui.button(tr!("✏ Edit terrain", "✏ Editar terreno")).on_hover_text(tip).clicked() {
+                            edit_terrain = true;
+                        }
+                    } else if !editing_mesh {
                         let can_edit = m.model.as_ref().map(|p| p.ends_with(".obj")).unwrap_or(true);
                         let tip = if can_edit {
                             tr!("Model this shape in the Scene: move vertices, extrude, inset, subdivide...", "Modele esta forma na Cena: mover vértices, extrudar, inserir, subdividir...")
@@ -970,6 +976,9 @@ impl State {
 
             if edit_mesh {
                 self.start_mesh_edit(id);
+            }
+            if edit_terrain {
+                self.start_terrain_edit(id);
             }
             if try_sound {
                 self.try_sound(id);

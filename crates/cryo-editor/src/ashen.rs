@@ -774,7 +774,7 @@ pub fn build_scene(dir: &Path) -> Scene {
 /// Stands everything in the bailey on the mounds of the terrain, and plants pines on the
 /// hills outside the walls.
 fn settle_on_land(s: &mut Scene, dir: &Path, land: u64, skip: &[u64], props: u64) {
-    let Ok((field, _)) = crate::terrain::load(&dir.join("models/keep.terrain")) else { return };
+    let Ok((field, ..)) = crate::terrain::load(&dir.join("models/keep.terrain")) else { return };
     let origin = s.get(land).map(|e| e.position).unwrap_or_default();
     let height = |x: f32, z: f32| field.height(x - origin.x, z - origin.z) + origin.y;
     let groups: Vec<u64> = s.entities.iter().filter(|e| e.mesh.is_none() && e.physics.is_none() && e.script.is_none() && e.light.is_none() && e.camera.is_none()).map(|e| e.id).collect();

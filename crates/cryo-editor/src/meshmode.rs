@@ -90,7 +90,7 @@ impl State {
             self.info(tr!("Stop the game before editing a mesh.", "Pare o jogo antes de editar uma malha."));
             return;
         }
-        self.finish_mesh_edit(true);
+        self.leave_modes();
         let Some(e) = self.scene.get(entity) else { return };
         let Some(m) = e.mesh.clone() else { return };
         let (path, mesh) = match &m.model {

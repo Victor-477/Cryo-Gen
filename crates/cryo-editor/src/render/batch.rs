@@ -17,6 +17,7 @@ struct Look {
     texture: Option<u64>,
     unlit: bool,
     mirrored: bool,
+    fade: u32,
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -60,6 +61,7 @@ impl Groups {
                 texture: item.texture.as_ref().map(|t| t.id),
                 unlit: item.unlit,
                 mirrored: item.mirrored(),
+                fade: item.fade.to_bits(),
             };
             let place = *places.entry(look).or_insert(order.len());
             if place == order.len() {
@@ -121,7 +123,13 @@ pub fn picture(f: &RenderFrame, marks: &[u64]) -> u64 {
     }
     for i in items {
         let ways = i.unlit as u8 + i.selected as u8 * 2 + i.cast_shadow as u8 * 4 + i.decals as u8 * 8;
-        add(&[i.color[0], i.color[1], i.color[2], i.shininess, ways as f32]);
+        add(&[i.color[0], i.color[1], i.color[2], i.shininess, ways as f32, i.fade]);
+        if let MeshRef::Model(m) = &i.mesh {
+            for l in m.subs.iter().filter_map(|s| s.material.layers.as_ref()) {
+                // (painting changes what is seen, and no shadow)
+                add(&[f32::from_bits(l.id as u32), f32::from_bits(l.version as u32)]);
+            }
+        }
     }
     for d in decals {
         let look = &d.look;

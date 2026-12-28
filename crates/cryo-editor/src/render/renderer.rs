@@ -434,7 +434,7 @@ impl Renderer {
         gl.disable(glow::BLEND);
         panel.stats = draw.stats.get();
         self.stats += panel.stats;
-        for unit in (0..13).rev() {
+        for unit in (0..15).rev() {
             gl.active_texture(glow::TEXTURE0 + unit);
             gl.bind_texture(glow::TEXTURE_2D, None);
             gl.bind_texture(glow::TEXTURE_2D_ARRAY, None);
@@ -602,6 +602,8 @@ impl Renderer {
         p.int(gl, "u_marks", light.marks.map_or(-1, |first| first as i32));
         p.int(gl, "u_mark_cells", light.cells.first[1] as i32);
         p.pile(gl, "u_mark_map", 11, self.store.pile.texture());
+        p.pile(gl, "u_layer_map", 13, None);
+        p.pile(gl, "u_layer_pile", 14, self.store.grounds.texture());
         p.vec4(gl, "u_picture", picture.map(|v| v as f32));
         p.vec4(gl, "u_ahead", light.cells.ahead.to_array());
         p.vec3(gl, "u_cuts", light.cells.cuts.to_array());
@@ -654,6 +656,19 @@ impl Renderer {
         let slopes = |t: Option<&Arc<TextureData>>| [m.normal_scale, if t.is_some_and(|t| t.green_down) { m.normal_scale } else { -m.normal_scale }];
         p.vec2(gl, "u_slopes", slopes(m.normal.as_ref()));
         p.vec2(gl, "u_slopes2", slopes(blend.and_then(|b| b.normal.as_ref())));
+        p.int(gl, "u_thin", m.thin as i32);
+        p.float(gl, "u_fade", item.fade);
+        let map = m.layers.as_ref().and_then(|l| Some((l, self.store.map(l)?)));
+        p.int(gl, "u_layers", map.as_ref().map_or(0, |(l, _)| l.looks.len() as i32));
+        if let Some((l, map)) = map {
+            p.pile(gl, "u_layer_map", 13, Some(map));
+            p.vec2(gl, "u_layer_across", l.across);
+            let layer = |t: &Option<Arc<TextureData>>, relief| t.as_ref().and_then(|t| self.store.grounds.layer(t, relief)).map_or(-1.0, |i| i as f32);
+            let looks: Vec<[f32; 4]> = l.looks.iter().map(|l| [l.color[0], l.color[1], l.color[2], l.rough]).collect();
+            let spots: Vec<[f32; 4]> = l.looks.iter().map(|l| [layer(&l.texture, false), layer(&l.relief, true), l.uv_scale, 0.0]).collect();
+            p.vec4s(gl, "u_layer_look[0]", &looks);
+            p.vec4s(gl, "u_layer_spot[0]", &spots);
+        }
         if let Some(b) = blend {
             p.float(gl, "u_blend_steep", b.steep);
             p.float(gl, "u_blend_scale", b.uv_scale);

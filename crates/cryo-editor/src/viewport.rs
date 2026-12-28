@@ -689,8 +689,8 @@ impl State {
                 if keys.cmd(key) {
                     self.cam.bookmarks[i] = Some(self.cam.pose());
                     self.info(tr!("Camera bookmark {} saved.", "Marcador de câmera {} salvo.", i + 1));
-                } else if keys.plain(key) && self.mesh_edit.is_none() {
-                    // (while editing a mesh, 1 to 3 choose vertices, edges or faces)
+                } else if keys.plain(key) && !self.in_mode() {
+                    // (while editing a mesh or a terrain, 1 to 3 choose what is edited)
                     if let Some(p) = self.cam.bookmarks[i] {
                         self.cam.animate_to(p);
                     }
@@ -738,6 +738,15 @@ impl State {
         });
         let over_widget = pointer.map(|p| (p - widget_c).length() < widget_r + 14.0).unwrap_or(false);
         let placing = self.placing.is_some();
+        let sculpting = self.terrain_edit.is_some() && !placing;
+        if sculpting {
+            let free = pointer.filter(|p| !over_widget && !self.terrain_panel_rect.is_some_and(|r| r.contains(*p)));
+            let down = resp.is_pointer_button_down_on() && ctx.input(|i| i.pointer.primary_down()) && !alt;
+            self.terrain_brush(&ctx, free.map(|p| screen_ray(vp, rect, p)), down);
+            if resp.hovered() {
+                self.terrain_keys(&ctx);
+            }
+        }
         self.place_decal(&resp, resp.hover_pos().filter(|_| !over_widget).map(|p| screen_ray(vp, rect, p)));
         if resp.clicked() {
             if let Some((i, positive)) = widget_hover {
@@ -752,7 +761,7 @@ impl State {
         let mut hovered_axis: Option<usize> = None;
         // while editing a mesh the gizmo sits on the selected vertices/faces instead of the entity
         let editing = self.mesh_edit.is_some();
-        let gizmo_origin = if placing {
+        let gizmo_origin = if placing || sculpting {
             None
         } else if editing {
             self.mesh_gizmo_origin()
@@ -790,7 +799,7 @@ impl State {
             hovered_axis = Some(d.axis);
         }
 
-        if resp.drag_started_by(PointerButton::Primary) && !alt && !placing {
+        if resp.drag_started_by(PointerButton::Primary) && !alt && !placing && !sculpting {
             self.drag = hovered_axis.map(|axis| GizmoDrag { axis, metres: 0.0, degrees: 0.0, starts: if editing { vec![] } else { self.drag_starts() } });
             // from an empty place: a rectangle that selects what is inside
             if self.drag.is_none() && !editing && !over_widget {
@@ -853,7 +862,7 @@ impl State {
             if resp.hovered() {
                 self.mesh_edit_keys(&ctx);
             }
-        } else if resp.clicked() && hovered_axis.is_none() && widget_hover.is_none() && !placing {
+        } else if resp.clicked() && hovered_axis.is_none() && widget_hover.is_none() && !placing && !sculpting {
             if let Some(p) = resp.interact_pointer_pos() {
                 let (o, d) = screen_ray(vp, rect, p);
                 let hit = self.pick(o, d, if self.cam.ortho { f32::NEG_INFINITY } else { 0.0 });
@@ -866,13 +875,14 @@ impl State {
                 }
             }
         }
-        if !editing && resp.double_clicked() && self.selected.is_some() && widget_hover.is_none() && !placing {
+        if !editing && resp.double_clicked() && self.selected.is_some() && widget_hover.is_none() && !placing && !sculpting {
             self.focus_selected();
         }
 
         // ---------- 3D drawing ----------
         let t = std::time::Instant::now();
-        let chosen = self.selection();
+        // (an outline over all of a terrain would hide what the brush does)
+        let chosen = if self.terrain_edit.is_some() { vec![] } else { self.selection() };
         let mut frame = RenderFrame::from_scene(&self.scene, &mut self.assets, view, proj, &chosen);
         self.render_cpu_ms += t.elapsed().as_secs_f32() * 1000.0;
         if self.editing_prefab() && frame.dir_lights.is_empty() {
@@ -943,6 +953,7 @@ impl State {
             }
         }
         self.mesh_edit_lines(&mut frame);
+        self.terrain_brush_lines(&mut frame);
         self.paint_3d(ui, rect, frame);
 
         // ---------- 2D overlays ----------
@@ -1112,6 +1123,7 @@ impl State {
         }
 
         self.mesh_edit_toolbar(ui, rect);
+        self.terrain_panel(ui, rect);
 
         // camera menu (top-left corner)
         let bar = Rect::from_min_size(rect.left_top() + egui::vec2(8.0, 8.0), egui::vec2(260.0, 24.0));

@@ -341,7 +341,7 @@ fn smooth(from: f32, to: f32, v: f32) -> f32 {
 }
 
 /// A number from 0 to 1 that is always the same for the same place.
-fn speck(x: i32, y: i32, seed: u32) -> f32 {
+pub fn speck(x: i32, y: i32, seed: u32) -> f32 {
     let mut h = (x as u32).wrapping_mul(0x8da6_b343) ^ (y as u32).wrapping_mul(0xd816_3841) ^ seed.wrapping_mul(0xcb1a_b31f);
     h = (h ^ h >> 13).wrapping_mul(0x5bd1_e995);
     h = (h ^ h >> 15).wrapping_mul(0x27d4_eb2f);

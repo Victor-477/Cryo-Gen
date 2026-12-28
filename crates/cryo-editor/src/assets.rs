@@ -91,6 +91,10 @@ pub struct Material {
     pub unlit: bool,
     /// A second texture that takes over on steep slopes (terrains).
     pub blend: Option<Arc<Blend>>,
+    /// What is painted over all that (terrains too).
+    pub layers: Option<Arc<Layers>>,
+    /// Both sides of its faces take the light the same way: blades of grass.
+    pub thin: bool,
 }
 
 impl Material {
@@ -114,6 +118,8 @@ impl Default for Material {
             opacity: 1.0,
             unlit: false,
             blend: None,
+            layers: None,
+            thin: false,
         }
     }
 }
@@ -125,6 +131,28 @@ pub struct Blend {
     /// Height of the surface normal where the two textures are half and half.
     pub steep: f32,
     /// Texture coordinates of the second texture, relative to the first.
+    pub uv_scale: f32,
+}
+
+/// Pictures painted over a surface, each where a map says.
+pub struct Layers {
+    pub id: u64,
+    /// Changes when what is painted does.
+    pub version: u64,
+    pub looks: Vec<LayerLook>,
+    pub map: crate::terrain::Map,
+    /// How much of the map goes by in one of the texture coordinates of the surface; its middle is
+    /// where they are 0.
+    pub across: [f32; 2],
+}
+
+#[derive(Clone)]
+pub struct LayerLook {
+    pub texture: Option<Arc<TextureData>>,
+    pub relief: Option<Arc<TextureData>>,
+    pub color: [f32; 3],
+    pub rough: f32,
+    /// Its texture coordinates, relative to the ones of the surface.
     pub uv_scale: f32,
 }
 
@@ -142,6 +170,8 @@ pub struct ModelData {
     pub lods: Vec<Arc<ModelData>>,
     /// Height field of a terrain (`.terrain` models), for its collider.
     pub terrain: Option<Arc<crate::terrain::Heightfield>>,
+    /// What grows on a terrain.
+    pub plants: Option<Arc<crate::plants::Sowing>>,
     /// What went wrong with parts of its file, for the Console.
     pub notes: Vec<String>,
 }
@@ -167,6 +197,8 @@ pub struct Assets {
     /// Animated models in their current pose, per entity.
     posed: HashMap<u64, (PoseKey, Arc<ModelData>)>,
     card_poses: HashMap<u64, (PoseKey, CardPose)>,
+    /// What grows on the terrains, as it is drawn.
+    bunches: crate::plants::Bunches,
 }
 
 type PoseKey = u64;
@@ -264,7 +296,7 @@ impl Assets {
         if let Some(c) = cache {
             crate::texcomp::set_cache_dir(c);
         }
-        Assets { project_dir, models: HashMap::new(), textures: HashMap::new(), decals: HashMap::new(), overrides: HashMap::new(), errors: vec![], posed: HashMap::new(), card_poses: HashMap::new() }
+        Assets { project_dir, models: HashMap::new(), textures: HashMap::new(), decals: HashMap::new(), overrides: HashMap::new(), errors: vec![], posed: HashMap::new(), card_poses: HashMap::new(), bunches: Default::default() }
     }
 
     /// A model already loaded (never loads anything).
@@ -310,6 +342,17 @@ impl Assets {
         };
         self.textures.insert(rel.to_string(), loaded.clone());
         loaded
+    }
+
+    /// What grows on a terrain around a place (in the space of the terrain), as it is drawn.
+    pub fn sown(&mut self, terrain: &str, sowing: &crate::plants::Sowing, eye: Vec3) -> Vec<crate::plants::Sown> {
+        let models: Vec<_> = sowing.kinds.iter().map(|p| self.plant(terrain, &p.model)).collect();
+        self.bunches.around(sowing, &models, eye)
+    }
+
+    /// The model of a plant: a ready one, or a file beside the terrain.
+    pub fn plant(&mut self, terrain: &str, name: &str) -> Option<Arc<ModelData>> {
+        crate::plants::ready(name).or_else(|| if name.is_empty() { None } else { self.model(&crate::clips::follow(terrain, name)) })
     }
 
     /// The picture of a decal and its relief, if it has one: a ready one, or a file of the project
@@ -419,6 +462,7 @@ impl Assets {
             triangles: base.triangles,
             lods: vec![],
             terrain: None,
+            plants: None,
             notes: vec![],
         });
         if self.posed.len() > 512 {
@@ -517,15 +561,15 @@ pub fn is_pixel_art(img: &image::RgbaImage) -> bool {
 
 pub fn load_model(path: &Path) -> Result<ModelData, String> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-    let mut terrain = None;
+    let (mut terrain, mut plants) = (None, None);
     let mut notes = vec![];
     let (subs, skeleton) = match ext.as_str() {
         "obj" => (load_obj(path)?, None),
         "gltf" | "glb" => load_gltf(path, &mut notes)?,
         "fbx" => crate::fbx::load(path, &mut notes)?,
         "terrain" => {
-            let (field, subs) = crate::terrain::load(path)?;
-            terrain = Some(Arc::new(field));
+            let (field, subs, sowing) = crate::terrain::load(path)?;
+            (terrain, plants) = (Some(Arc::new(field)), sowing);
             (subs, None)
         }
         other => return Err(tr!("format `.{other}` is not supported (use .obj, .gltf, .glb, .fbx or .terrain)", "o formato `.{other}` não é aceito (use .obj, .gltf, .glb, .fbx ou .terrain)")),
@@ -533,7 +577,7 @@ pub fn load_model(path: &Path) -> Result<ModelData, String> {
     let mut model = model_of(subs)?;
     model.notes = notes;
     if terrain.is_some() {
-        model.terrain = terrain;
+        (model.terrain, model.plants) = (terrain, plants);
         return Ok(model);
     }
     if model.subs.iter().any(|s| s.skin.is_some() || !s.bends.is_empty()) {
@@ -878,6 +922,7 @@ pub fn model_of(subs: Vec<SubMesh>) -> Result<ModelData, String> {
         triangles,
         lods: vec![],
         terrain: None,
+        plants: None,
         notes: vec![],
     })
 }
@@ -1362,7 +1407,7 @@ impl GltfLooks<'_> {
             glow,
             opacity: if m.alpha_mode() == gltf::material::AlphaMode::Blend { c[3].clamp(0.0, 1.0) } else { 1.0 },
             unlit: m.unlit(),
-            blend: None,
+            ..Default::default()
         };
         GltfLook { material, uv_set, uv }
     }

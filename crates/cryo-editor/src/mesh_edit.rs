@@ -587,6 +587,7 @@ impl EditMesh {
             skeleton: None,
             lods: vec![],
             terrain: None,
+            plants: None,
             notes: vec![],
             subs,
             center: (min + max) * 0.5,

@@ -40,7 +40,7 @@ impl State {
             Ok(p) => p,
             Err(e) => return self.error(format!("{rel}: {e}")),
         };
-        self.finish_mesh_edit(true);
+        self.leave_modes();
         self.leave_preview();
         self.note_changes();
         let mut scene = Scene::empty();
@@ -70,7 +70,7 @@ impl State {
 
     /// Goes back to what was open before the prefab, without saving it.
     pub fn leave_prefab(&mut self) {
-        self.finish_mesh_edit(true);
+        self.leave_modes();
         let Some(b) = self.behind.pop() else { return };
         self.scene = b.scene;
         self.scene_path = b.scene_path;
@@ -88,7 +88,7 @@ impl State {
     /// `save`, false when one could not be saved: it stays open.
     pub fn leave_prefabs(&mut self, save: bool) -> bool {
         while self.editing_prefab() {
-            self.finish_mesh_edit(true);
+            self.leave_modes();
             self.note_changes();
             if save && self.history.dirty() {
                 self.save_scene();

@@ -118,6 +118,10 @@ pub struct State {
     pub show_about: bool,
     /// Edit Mesh mode, when active.
     pub mesh_edit: Option<crate::meshmode::MeshSession>,
+    pub terrain_edit: Option<crate::terrain_mode::TerrainSession>,
+    /// Where the panel of that mode is, for the brush to stay out of it.
+    pub terrain_panel_rect: Option<egui::Rect>,
+    pub terrains: crate::terrain_mode::Watched,
     pub timeline: crate::timeline::TimelineState,
     pub settings: Settings,
     /// Tutorial list window.
@@ -325,6 +329,9 @@ impl State {
             focus_tab: None,
             show_about: false,
             mesh_edit: None,
+            terrain_edit: None,
+            terrain_panel_rect: None,
+            terrains: Default::default(),
             timeline: Default::default(),
             settings,
             show_tutorials: false,
@@ -387,6 +394,7 @@ impl State {
             self.info(tr!("Stop the game before saving the scene.", "Pare o jogo antes de salvar a cena."));
             return;
         }
+        self.save_terrain();
         if self.editing_prefab() {
             return self.save_open_prefab();
         }
@@ -439,7 +447,7 @@ impl State {
         }
         if !matches!(what, Pending::CloseScript(_)) && !self.playing() {
             // the mesh being edited is saved as when leaving Edit Mesh mode in any other way
-            self.finish_mesh_edit(true);
+            self.leave_modes();
             self.note_changes();
         }
         if self.unsaved(&what).is_empty() {
@@ -749,7 +757,7 @@ impl State {
     /// Switches the editor to another project folder (an empty folder gets the example game).
     pub fn open_project(&mut self, dir: PathBuf) {
         self.stop_play();
-        self.finish_mesh_edit(true);
+        self.leave_modes();
         let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
         match project::ensure_project(&dir) {
             Ok(scene) => {
@@ -1635,7 +1643,7 @@ impl State {
         if self.playing() {
             return;
         }
-        self.finish_mesh_edit(true);
+        self.leave_modes();
         // the game is played in the scene, with the prefab as it is now
         if !self.leave_prefabs(true) {
             return;
@@ -2580,8 +2588,8 @@ impl State {
             &mut self.logs,
             LogLevel::Info,
             tr!(
-                "Terrain created ({rel}). Paint its heightmap in any image editor (white is high) and change size, height and textures in the .terrain file.",
-                "Terreno criado ({rel}). Pinte o mapa de altura em qualquer editor de imagem (branco é alto) e mude tamanho, altura e texturas no arquivo .terrain."
+                "Terrain created ({rel}). \"Edit terrain\", in the Inspector, has a brush for its heights, for paths and other layers, and for grass and trees.",
+                "Terreno criado ({rel}). \"Editar terreno\", no Inspetor, tem um pincel para as alturas, para caminhos e outras camadas, e para grama e árvores."
             ),
         );
     }
@@ -2976,8 +2984,8 @@ impl State {
         if typing {
             return;
         }
-        // while editing a mesh, Undo and Delete belong to the mesh tools (see meshmode.rs)
-        if self.mesh_edit.is_none() {
+        // while editing a mesh or a terrain, Undo and Delete belong to those tools
+        if !self.in_mode() {
             for (key, m) in keys.0.iter().filter(|k| k.1.command) {
                 match key {
                     Key::Z if !m.shift => self.undo(),
@@ -3297,6 +3305,8 @@ impl App {
         match std::env::var("CRYO_DEMO").as_deref() {
             Ok("menus") => st.show_menus_editor = true,
             Ok("profiler") => st.show_profiler = true,
+            // CRYO_DEMO=terrain: a new scene with a terrain being painted
+            Ok("terrain") => st.terrain_demo(),
             // CRYO_DEMO=nav: the scene's walkable area baked and drawn (screenshots)
             Ok("nav") => {
                 let mut copy = st.scene.clone();
@@ -3784,6 +3794,11 @@ impl App {
                 self.st.finish_mesh_edit(true);
             }
         }
+        if let Some(entity) = self.st.terrain_edit.as_ref().map(|s| s.entity) {
+            if self.st.selected != Some(entity) || self.st.scene.get(entity).is_none() {
+                self.st.leave_modes();
+            }
+        }
 
         let frame_dt = ctx.input(|i| i.stable_dt).min(0.1);
         self.st.timeline_tick(frame_dt);
@@ -3969,6 +3984,7 @@ impl App {
 
         self.st.find_all_ui(&ctx);
         self.st.watch_prefabs();
+        self.st.watch_terrains();
         self.st.watch_scripts();
         self.st.keep_prefab_top();
         self.st.track_history(&ctx);
