@@ -585,6 +585,7 @@ fade(<span class="n">1</span>, <span class="n">0.5</span>)   <span class="c">// 
 <tr><td><code>color</code></td><td>vec3</td><td>Mesh colour, each channel 0 to 1.</td></tr>
 <tr><td><code>velocity</code></td><td>vec3</td><td>Needs Physics.</td></tr>
 <tr><td><code>grounded</code></td><td>bool</td><td>Read-only: standing on something this frame.</td></tr>
+<tr><td><code>ground</code></td><td>entity</td><td>Read-only: what it stands on, or <code>nil</code> in the air.</td></tr>
 <tr><td><code>trigger</code></td><td>bool</td><td>Whether the body is a trigger.</td></tr>
 <tr><td><code>fov</code></td><td>num</td><td>Cameras only.</td></tr>
 </table></div>
@@ -881,7 +882,8 @@ talents.rank(<span class="s">"keen_edge"</span>)   talents.open()
 <p><b>Collision layers</b> work in both: each body is on a layer (0 to 15) and chooses which layers it collides with; two bodies collide only when each one accepts the other's layer (ghosts through walls, enemies that ignore each other, pickups only the player touches).</p>
 
 <ul>
-  <li><b>Static</b> bodies never move on their own; move them from a script to make platforms and doors. <b>Dynamic</b> bodies fall and are pushed out of whatever they overlap.</li>
+  <li><b>Static</b> bodies never move on their own; move them from a script or a cutscene to make platforms and doors. <b>Dynamic</b> bodies fall and are pushed out of whatever they overlap.</li>
+  <li><b>What moves takes along what stands on it</b>, also when it turns: platforms, lifts, turning floors, the deck of a ship. Who jumps from it keeps its speed and lands on the same spot. <b>Carries</b>, in the Physics of a static body, turns that off. In a script, <code>self.ground</code> is what an object stands on.</li>
   <li>Colliders are a <b>box</b> (which follows the entity's rotation, so ramps work) or a <b>sphere</b>, sized from the entity's scale or the model's bounds.</li>
   <li>The <b>Mesh</b> collider uses the triangles of an imported model, so a level is solid in its real shape. It is for static bodies; boxes and spheres collide with it. On a <a href="#terrain">terrain</a> it uses the height field instead: fast at any size.</li>
   <li><b>Can rotate</b> lets a dynamic body spin, roll and tip over when it hits something. Leave it off for characters.</li>
@@ -889,10 +891,16 @@ talents.rank(<span class="s">"keen_edge"</span>)   talents.open()
   <li>Drive characters by setting <code>self.velocity</code> and checking <code>self.grounded</code>.</li>
   <li>Gravity is a scene setting (deselect everything to see it in the Inspector).</li>
 </ul>
-<pre><code><span class="c">// A platform that carries whatever stands on it</span>
-<span class="k">on</span> collide(other, normal) {
-    <span class="k">if</span> normal.y &lt; -<span class="n">0.5</span> <span class="k">and not</span> other.trigger {   <span class="c">// other is on top of us</span>
-        other.translate(delta)
+<pre><code><span class="c">// A platform that goes back and forth, with whoever is on it</span>
+<span class="k">script</span> Platform {
+    <span class="k">var</span> middle = vec3(<span class="n">0</span>)
+
+    <span class="k">on</span> start() {
+        middle = self.position
+    }
+
+    <span class="k">on</span> update(dt) {
+        self.position = middle + vec3(<span class="n">0</span>, <span class="n">0</span>, <span class="n">4</span> * sin(time.total))
     }
 }</code></pre>
 

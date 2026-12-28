@@ -26,6 +26,7 @@ parent: entity, read-only | The object it is inside of (`nil` at the top) | O ob
 visible: bool | Whether it is drawn. Hidden objects do not collide | Se é desenhado. Objetos escondidos não colidem
 color: vec3 | Colour of the mesh, or of the decal, each channel from 0 to 1 | Cor da malha, ou do decalque, cada canal de 0 a 1
 grounded: bool, read-only | Standing on something (needs Physics) | Apoiado em algo (precisa de Física)
+ground: entity, read-only | What it stands on, or `nil` in the air (needs Physics) | Em que está apoiado, ou `nil` no ar (precisa de Física)
 trigger: bool | Whether its body is a trigger: it notices touches and stops nobody | Se o corpo é um gatilho: percebe toques e não barra ninguém
 layer: num | Collision layer of its body, 0 to 15 | Camada de colisão do corpo, de 0 a 15
 mask: num | The layers its body collides with, as bits | As camadas com que o corpo colide, em bits

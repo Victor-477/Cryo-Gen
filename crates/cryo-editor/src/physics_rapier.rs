@@ -6,7 +6,7 @@
 //! are created when an entity gets a Physics component and rebuilt when its shape changes;
 //! scripts keep moving entities and setting velocities as they always did.
 
-use crate::physics::Contact;
+use crate::physics::{collider_box, ride, stand, Contact};
 use crate::scene::{BodyKind, ColliderShape, JointKind, Scene};
 use glam::{Quat, Vec3};
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
@@ -101,10 +101,7 @@ impl RapierWorld {
             }
             alive.insert(e.id);
             let (scale, rot, pos) = world.to_scale_rotation_translation();
-            let (center, base) = match &e.mesh {
-                Some(m) => m.local_bounds(),
-                None => (Vec3::ZERO, Vec3::splat(0.5)),
-            };
+            let (center, base) = collider_box(e);
             let half = (base * scale.abs()).max(Vec3::splat(0.005));
             let offset = rot * (center * scale);
             let dynamic = p.kind == BodyKind::Dynamic;
@@ -377,6 +374,88 @@ impl RapierWorld {
         }
     }
 
+    /// What is right under a character that stands: what it stood on already, or anything else.
+    fn under(&self, p: &crate::scene::Physics, l: &Link) -> Option<u64> {
+        let (shape, at) = (self.w.colliders.get(l.collider)?.shared_shape(), *self.w.bodies.get(l.body)?.position());
+        let before = p.ground.and_then(|g| self.links.get(&g.id)).map(|l| l.body);
+        let the_same = |_: rp::ColliderHandle, c: &rp::Collider| c.parent() == before;
+        let any = rp::QueryFilter::default().exclude_rigid_body(l.body).exclude_sensors().groups(groups(p));
+        let options = rapier3d::parry::query::ShapeCastOptions { max_time_of_impact: 0.1, ..Default::default() };
+        let look = |filter| self.w.query_pipeline_with_filter(filter).cast_shape(&at, RVec::new(0.0, -1.0, 0.0), &**shape, options);
+        let (found, _) = before.filter(|_| p.grounded).and_then(|_| look(any.predicate(&the_same))).or_else(|| look(any)).filter(|_| p.grounded)?;
+        self.w.colliders.get(found).map(|c| c.user_data as u64)
+    }
+
+    /// One step of a character: out of what was pushed into it, its own movement, and the one of what
+    /// it stands on.
+    fn walk(&mut self, scene: &mut Scene, id: u64, dt: f32, contacts: &mut Vec<Contact>) {
+        let (body, collider) = (self.links[&id].body, self.links[&id].collider);
+        let (Some(shape), Some(start)) = (self.w.colliders.get(collider).map(|c| c.shared_shape().clone()), self.w.bodies.get(body).map(|b| *b.position())) else { return };
+        let (way, _) = ride(scene, id, dt);
+        let Some(p) = scene.get_mut(id).and_then(|e| e.physics.as_mut()) else { return };
+        if p.use_gravity {
+            p.velocity.y += self.w.gravity.y * dt;
+        }
+        let (velocity, ground) = (p.velocity, p.ground.and_then(|g| self.links.get(&g.id)).map(|l| l.body));
+        let filter = rp::QueryFilter::default().exclude_rigid_body(body).exclude_sensors().groups(groups(p));
+        // (without the bodies the controller sees nothing move: by itself it takes characters along
+        // too, but a step late and on each axis apart)
+        let unmoving = rp::RigidBodySet::new();
+        let world = |filter| rapier3d::pipeline::QueryPipeline { bodies: &unmoving, ..self.w.query_pipeline_with_filter(filter) };
+        let slide = KinematicCharacterController {
+            max_slope_climb_angle: 46f32.to_radians(),
+            min_slope_slide_angle: 50f32.to_radians(),
+            offset: CharacterLength::Absolute(0.02),
+            autostep: None,
+            snap_to_ground: None,
+            ..Default::default()
+        };
+        let steps = KinematicCharacterController {
+            autostep: Some(CharacterAutostep { max_height: CharacterLength::Absolute(0.45), min_width: CharacterLength::Absolute(0.15), include_dynamic_bodies: false }),
+            snap_to_ground: Some(CharacterLength::Absolute(0.3)),
+            ..slide
+        };
+        let at = |to: Vec3| pose(to, gq(start.rotation));
+        let mut target = gv(start.translation);
+        target += gv(slide.move_shape(dt, &world(filter), &*shape, &at(target), RVec::ZERO, |_| {}).translation);
+        let mut hit: Vec<(u64, Vec3)> = vec![];
+        let moved = steps.move_shape(dt, &world(filter), &*shape, &at(target), rv(velocity * dt), |c| {
+            if let Some(other) = self.w.colliders.get(c.handle) {
+                hit.push((other.user_data as u64, -gv(c.hit.normal1)));
+            }
+        });
+        target += gv(moved.translation);
+        if way != Vec3::ZERO {
+            // the ground is still where it was: both move in the step that comes after this
+            let not_ground = |_: rp::ColliderHandle, c: &rp::Collider| c.parent() != ground;
+            target += gv(slide.move_shape(dt, &world(filter.predicate(&not_ground)), &*shape, &at(target), rv(way), |_| {}).translation);
+        }
+        if let Some(b) = self.w.bodies.get_mut(body) {
+            b.set_next_kinematic_translation(rv(target));
+        }
+        if let Some(p) = scene.get_mut(id).and_then(|e| e.physics.as_mut()) {
+            p.grounded = moved.grounded;
+            if moved.grounded && p.velocity.y < 0.0 {
+                p.velocity.y = 0.0;
+            }
+            // a ceiling ends the jump: no faster upwards than it really went
+            if p.velocity.y > 0.0 {
+                p.velocity.y = p.velocity.y.min((moved.translation.y / dt).max(0.0));
+            }
+            // standing still when nothing pushes it, as in the simple physics
+            if moved.grounded {
+                let k = (1.0 - p.friction * 6.0 * dt).clamp(0.0, 1.0);
+                p.velocity.x *= k;
+                p.velocity.z *= k;
+            }
+        }
+        for (other, n) in hit {
+            if !contacts.iter().any(|c| c.a == id && c.b == other) {
+                contacts.push(Contact { a: id, b: other, normal: n });
+            }
+        }
+    }
+
     /// Advances the scene's physics by `dt` with Rapier. Returns the contacts, like
     /// `physics::step`.
     pub fn step(&mut self, scene: &mut Scene, dt: f32) -> Vec<Contact> {
@@ -393,63 +472,8 @@ impl RapierWorld {
         let mut contacts: Vec<Contact> = vec![];
         let mut ids: Vec<u64> = self.links.iter().filter(|(_, l)| l.character).map(|(id, _)| *id).collect();
         ids.sort_unstable(); // the same order every run
-        let gravity = self.w.gravity.y;
         for id in ids {
-            let (body, collider) = {
-                let l = &self.links[&id];
-                (l.body, l.collider)
-            };
-            let Some(p) = scene.get_mut(id).and_then(|e| e.physics.as_mut()) else { continue };
-            if p.use_gravity {
-                p.velocity.y += gravity * dt;
-            }
-            let p = scene.get(id).and_then(|e| e.physics.clone()).unwrap();
-            let (shape, pos) = match (self.w.colliders.get(collider), self.w.bodies.get(body)) {
-                (Some(c), Some(b)) => (c.shared_shape().clone(), *b.position()),
-                _ => continue,
-            };
-            let controller = KinematicCharacterController {
-                autostep: Some(CharacterAutostep { max_height: CharacterLength::Absolute(0.45), min_width: CharacterLength::Absolute(0.15), include_dynamic_bodies: false }),
-                snap_to_ground: Some(CharacterLength::Absolute(0.3)),
-                max_slope_climb_angle: 46f32.to_radians(),
-                min_slope_slide_angle: 50f32.to_radians(),
-                offset: CharacterLength::Absolute(0.02),
-                ..Default::default()
-            };
-            let filter = rp::QueryFilter::default().exclude_rigid_body(body).exclude_sensors().groups(groups(&p));
-            let queries = self.w.query_pipeline_with_filter(filter);
-            let mut hit: Vec<(u64, Vec3)> = vec![];
-            let colliders = &self.w.colliders;
-            let moved = controller.move_shape(dt, &queries, &*shape, &pos, rv(p.velocity * dt), |c| {
-                if let Some(other) = colliders.get(c.handle) {
-                    hit.push((other.user_data as u64, -gv(c.hit.normal1)));
-                }
-            });
-            let target = gv(pos.translation) + gv(moved.translation);
-            if let Some(b) = self.w.bodies.get_mut(body) {
-                b.set_next_kinematic_translation(rv(target));
-            }
-            if let Some(ph) = scene.get_mut(id).and_then(|e| e.physics.as_mut()) {
-                ph.grounded = moved.grounded;
-                if moved.grounded && ph.velocity.y < 0.0 {
-                    ph.velocity.y = 0.0;
-                }
-                // a ceiling ends the jump: no faster upwards than it really went
-                if ph.velocity.y > 0.0 {
-                    ph.velocity.y = ph.velocity.y.min((moved.translation.y / dt).max(0.0));
-                }
-                // standing still when nothing pushes it, as in the simple physics
-                if moved.grounded {
-                    let k = (1.0 - ph.friction * 6.0 * dt).clamp(0.0, 1.0);
-                    ph.velocity.x *= k;
-                    ph.velocity.z *= k;
-                }
-            }
-            for (other, n) in hit {
-                if !contacts.iter().any(|c| c.a == id && c.b == other) {
-                    contacts.push(Contact { a: id, b: other, normal: n });
-                }
-            }
+            self.walk(scene, id, dt, &mut contacts);
         }
 
         self.w.step();
@@ -509,6 +533,7 @@ impl RapierWorld {
         }
         let non_sensor_end = contacts.len();
         // standing on something solid (never on trigger sensors)
+        let mut stands: HashMap<u64, u64> = self.links.iter().filter(|(_, l)| l.character).filter_map(|(id, l)| Some((*id, self.under(scene.get(*id)?.physics.as_ref()?, l)?))).collect();
         for c in &contacts[solid_end..non_sensor_end] {
             for (me, other, n) in [(c.a, c.b, c.normal), (c.b, c.a, -c.normal)] {
                 if n.y > 0.6 {
@@ -517,11 +542,16 @@ impl RapierWorld {
                         if let Some(p) = scene.get_mut(me).and_then(|e| e.physics.as_mut()) {
                             if p.kind == BodyKind::Dynamic && !p.is_trigger {
                                 p.grounded = true;
+                                stands.entry(me).or_insert(other);
                             }
                         }
                     }
                 }
             }
+        }
+        let movers: Vec<u64> = self.links.iter().filter(|(_, l)| l.dynamic || l.character).map(|(id, _)| *id).collect();
+        for id in movers {
+            stand(scene, id, stands.get(&id).copied());
         }
         for (c1, col1, c2, col2, touching) in self.w.intersection_pairs() {
             if !touching {

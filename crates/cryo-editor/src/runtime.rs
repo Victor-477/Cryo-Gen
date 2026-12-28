@@ -483,6 +483,7 @@ impl Host for EngineHost<'_> {
                     "velocity" => to_v(e.physics.as_ref().map(|p| p.velocity).unwrap_or_default()),
                     "emitting" => Value::Bool(e.emitter.as_ref().map(|m| m.playing).unwrap_or(false)),
                     "grounded" => Value::Bool(e.physics.as_ref().map(|p| p.grounded).unwrap_or(false)),
+                    "ground" => e.physics.as_ref().and_then(|p| p.ground).filter(|g| self.scene.get(g.id).is_some()).map_or(Value::Nil, |g| Value::Entity(g.id)),
                     "trigger" => Value::Bool(e.physics.as_ref().map(|p| p.is_trigger).unwrap_or(false)),
                     "layer" => Value::Num(e.physics.as_ref().map(|p| p.layer as f64).unwrap_or(0.0)),
                     "mask" => Value::Num(e.physics.as_ref().map(|p| p.mask as f64).unwrap_or(0xFFFF as f64)),
@@ -1785,6 +1786,11 @@ impl Runtime {
         for (id, sref) in with_scripts {
             let Some(script) = self.script(&sref.path, logs) else { continue };
             let name = script.name.clone();
+            if moves_what_it_touches(&script) {
+                if let Some(p) = scene.get_mut(id).and_then(|e| e.physics.as_mut()) {
+                    p.carries = false;
+                }
+            }
             let created = Instance::new(script, &mut self.host(scene, &input, 0.0, logs, id, &name));
             match created {
                 Ok(mut inst) => {
@@ -2358,6 +2364,24 @@ impl Runtime {
     }
 }
 
+/// Whether a script moves by itself what touches its object. That is how platforms carried things
+/// until 0.28, as the manual showed: they would go twice as far if the ground took them along too.
+fn moves_what_it_touches(script: &cryo_lang::ast::Script) -> bool {
+    use cryo_lang::ast::{Expr, ExprKind, StmtKind};
+    let events = script.handlers.iter().chain(script.states.iter().flat_map(|s| &s.handlers));
+    let mut moves = script.uses.iter().filter_map(|u| u.script.as_ref()).any(|s| moves_what_it_touches(s));
+    for (_, event) in events.filter(|(name, f)| *name == "collide" && !f.params.is_empty()) {
+        let other = |e: &Expr| matches!(&e.kind, ExprKind::Ident(name) if *name == event.params[0].name);
+        let place = |e: &Expr| matches!(&e.kind, ExprKind::Member(of, name) if name == "position" && other(of));
+        event.each(&mut |s| match &s.kind {
+            StmtKind::Expr(Expr { kind: ExprKind::Call(f, _), .. }) => moves |= matches!(&f.kind, ExprKind::Member(of, name) if name == "translate" && other(of)),
+            StmtKind::Assign { target, .. } => moves |= place(target) || matches!(&target.kind, ExprKind::Member(of, _) if place(of)),
+            _ => {}
+        });
+    }
+    moves
+}
+
 /// Moves characters by the root motion of their clips: the model's travel (model space) turned
 /// into world space and given to the first entity up the tree with a physics body (as
 /// velocity when it is dynamic, so it still collides), or to the model itself.
@@ -2419,6 +2443,37 @@ mod tests {
         assert!((scene.get(cube).unwrap().position.x - 10.0).abs() < 1e-3);
         assert!(scene.find_by_name("Ground").is_none());
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_platform_whose_script_carries_does_not_carry_twice() {
+        // the way the manual showed until 0.28, and the way of now
+        let old = "script Lift {\n var delta = vec3(0)\n on update(dt) { delta = vec3(3 * dt, 0, 0)\n self.translate(delta) }\n\
+                   on collide(other, normal) { if normal.y < -0.5 and not other.trigger { other.translate(delta) } }\n}";
+        let new = "script Lift {\n on update(dt) { self.position.x += 3 * dt }\n on collide(other, normal) { other.send(\"hello\") }\n}";
+        for (name, text) in [("old", old), ("new", new)] {
+            let dir = std::env::temp_dir().join(format!("cryo_test_lift_{name}_{}", std::process::id()));
+            std::fs::create_dir_all(dir.join("scripts")).unwrap();
+            std::fs::write(dir.join("scripts/Lift.cryo"), text).unwrap();
+            std::fs::write(dir.join("scripts/Who.cryo"), "script Who {\n on update(dt) { hud(self.ground == nil ? \"air\" : self.ground.name) }\n}").unwrap();
+            let mut scene = Scene::default_scene();
+            let (ground, cube) = (scene.find_by_name("Ground").unwrap(), scene.find_by_name("Cube").unwrap());
+            scene.get_mut(ground).unwrap().script = Some(ScriptRef { path: "scripts/Lift.cryo".into(), props: Default::default() });
+            let e = scene.get_mut(cube).unwrap();
+            e.position = Vec3::new(1.0, 0.5, 0.0);
+            e.physics = Some(Physics::new(BodyKind::Dynamic, ColliderShape::Box));
+            e.script = Some(ScriptRef { path: "scripts/Who.cryo".into(), props: Default::default() });
+            let mut logs = vec![];
+            let mut rt = Runtime::start(&mut scene, &dir, &mut logs);
+            for _ in 0..60 {
+                rt.update(&mut scene, &InputState::default(), 1.0 / 60.0, &mut logs);
+            }
+            let x = |id| scene.get(id).unwrap().position.x;
+            assert!((x(ground) - 3.0).abs() < 0.01 && (x(cube) - 4.0).abs() < 0.12, "{name}: the ground went to {}, the cube to {}", x(ground), x(cube));
+            assert_eq!(rt.hud, "Ground");
+            assert!(logs.iter().all(|l| l.level != LogLevel::Error));
+            std::fs::remove_dir_all(dir).ok();
+        }
     }
 
     #[test]
@@ -2856,9 +2911,11 @@ mod tests {
         // the moving platform carries the player along
         let plat = g.pos("Moving Platform");
         g.teleport("Player", plat + Vec3::new(0.0, 1.1, 0.0));
-        g.frames(150);
+        g.frames(10);
+        let place = g.pos("Player") - g.pos("Moving Platform");
+        g.frames(140);
         let d = g.pos("Player") - g.pos("Moving Platform");
-        assert!(d.x.abs() < 1.0 && d.z.abs() < 1.0 && (d.y - 1.05).abs() < 0.2, "not carried: {d:?}");
+        assert!(d.distance(place) < 0.02 && (d.y - 1.05).abs() < 0.02, "not carried: from {place} to {d}");
         assert!((g.pos("Moving Platform").z - plat.z).abs() > 2.0, "platform did not move");
 
         // stomping a Spiker removes it and bounces the player; touching its side hurts

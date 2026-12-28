@@ -439,12 +439,18 @@ pub struct Physics {
     pub angular: Vec3,
     #[serde(skip)]
     pub grounded: bool,
+    /// What it stands on.
+    #[serde(skip)]
+    pub ground: Option<crate::physics::Ground>,
     /// Triangles of a Mesh collider in local space, filled when Play starts.
     #[serde(skip)]
     pub mesh: Option<std::sync::Arc<Vec<[Vec3; 3]>>>,
     /// Filled when the model is a terrain: the Mesh collider then uses its height field.
     #[serde(skip)]
     pub terrain: Option<std::sync::Arc<crate::terrain::Heightfield>>,
+    /// Whether what stands on it goes along when it moves and turns (platforms, lifts).
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub carries: bool,
     /// Collision layer (0 to 15): bodies collide only when each one's mask has the other's layer.
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub layer: u8,
@@ -553,6 +559,8 @@ impl Physics {
             is_trigger: false,
             velocity: Vec3::ZERO,
             grounded: false,
+            ground: None,
+            carries: true,
             can_rotate: false,
             angular: Vec3::ZERO,
             mesh: None,

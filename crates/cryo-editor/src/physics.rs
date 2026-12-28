@@ -4,7 +4,7 @@
 //! Bodies marked "can rotate" also spin, roll and tip over; static bodies may use the
 //! triangles of their model as the collider.
 
-use crate::scene::{BodyKind, ColliderShape, Scene};
+use crate::scene::{BodyKind, ColliderShape, Entity, Scene};
 use crate::terrain::Heightfield;
 use glam::{Mat3, Mat4, Quat, Vec3};
 use std::sync::Arc;
@@ -71,6 +71,11 @@ struct Body {
     parent_inv: Mat4,
 }
 
+/// The middle and half the size of what an entity collides with, in its own space.
+pub fn collider_box(e: &Entity) -> (Vec3, Vec3) {
+    e.mesh.as_ref().map_or((Vec3::ZERO, Vec3::splat(0.5)), |m| m.local_bounds())
+}
+
 fn gather(scene: &Scene) -> Vec<Body> {
     scene
         .entities
@@ -84,10 +89,7 @@ fn gather(scene: &Scene) -> Vec<Body> {
             let world = scene.world_matrix(e.id);
             let world_inv = crate::scene::inverse_of(world)?;
             let (scale, rot, _) = world.to_scale_rotation_translation();
-            let (center, base) = match &e.mesh {
-                Some(m) => m.local_bounds(),
-                None => (Vec3::ZERO, Vec3::splat(0.5)),
-            };
+            let (center, base) = collider_box(e);
             let half = base * scale.abs();
             let col = match (p.collider, &p.mesh) {
                 (ColliderShape::Sphere, _) => Col::Sphere { r: half.max_element() },
@@ -494,6 +496,125 @@ fn sphere_box(sp: Vec3, r: f32, bx: &Body, half: Vec3) -> Option<(Vec3, f32)> {
     }
 }
 
+/// What a body stands on. When it moves between two steps (by a script, a cutscene, the object it is
+/// inside of or something under it), the body goes along.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ground {
+    pub id: u64,
+    /// Where it was in the last step.
+    place: Vec3,
+    turn: Quat,
+    /// Where the body was.
+    body: Vec3,
+    /// How fast it took the body along (not known in its first step on it).
+    speed: Option<Vec3>,
+}
+
+/// Farther than this in one step, things were put elsewhere and did not move there.
+const JUMP: f32 = 2.0;
+
+impl Ground {
+    fn new(scene: &Scene, id: u64, body: Vec3, speed: Option<Vec3>) -> Ground {
+        let (_, turn, place) = scene.world_matrix(id).to_scale_rotation_translation();
+        Ground { id, place, turn, body, speed }
+    }
+
+    /// How it takes along something with its feet at `feet`: how far, and how much it turns it
+    /// around the vertical.
+    fn way(&self, scene: &Scene, feet: Vec3) -> Option<(Vec3, f32)> {
+        scene.get(self.id)?.physics.as_ref().filter(|p| p.carries)?;
+        let (_, turn, place) = scene.world_matrix(self.id).to_scale_rotation_translation();
+        if (turn, place) == (self.turn, self.place) {
+            return Some((Vec3::ZERO, 0.0));
+        }
+        let turned = turn * self.turn.inverse();
+        let way = place + turned * (feet - self.place) - feet;
+        (way.length() < JUMP).then(|| (way, 2.0 * turned.y.atan2(turned.w)))
+    }
+}
+
+/// Along the ground only: what jumps from a lift does not go higher because it was rising.
+fn level(v: Vec3) -> Vec3 {
+    Vec3::new(v.x, 0.0, v.z)
+}
+
+/// Where the body of an entity starts at the bottom.
+fn feet(scene: &Scene, e: &Entity) -> Option<Vec3> {
+    let p = e.physics.as_ref()?;
+    let world = scene.world_matrix(e.id);
+    let (scale, rot, _) = world.to_scale_rotation_translation();
+    let (center, base) = collider_box(e);
+    let half = base * scale.abs();
+    let reach = match p.collider {
+        ColliderShape::Sphere => half.max_element(),
+        _ => (0..3).map(|i| (rot * Vec3::AXES[i]).y.abs() * half[i]).sum(),
+    };
+    Some(world.transform_point3(center) - Vec3::Y * reach)
+}
+
+/// How the ground takes a body along in this step. From then on the speed of the body is the one it
+/// has over that ground. Who lands does not slip: whoever came straight down stands still there, and
+/// so does who jumped from it and still has its speed.
+pub fn ride(scene: &mut Scene, id: u64, dt: f32) -> (Vec3, f32) {
+    let still = (Vec3::ZERO, 0.0);
+    let Some(e) = scene.get(id) else { return still };
+    let Some(ground) = e.physics.as_ref().and_then(|p| p.ground) else { return still };
+    let here = scene.world_matrix(id).w_axis.truncate();
+    let way = feet(scene, e).filter(|_| here.distance(ground.body) < JUMP).and_then(|feet| ground.way(scene, feet));
+    let Some(p) = scene.get_mut(id).and_then(|e| e.physics.as_mut()) else { return still };
+    let Some((way, yaw)) = way else {
+        p.ground = None;
+        return still;
+    };
+    let speed = way / dt;
+    let over = level(p.velocity - speed);
+    if ground.speed.is_none() && over.length() < level(p.velocity).length() {
+        p.velocity -= level(speed);
+    }
+    p.ground = Some(Ground { speed: Some(speed), ..ground });
+    (way, yaw)
+}
+
+/// Writes down what a body stands on at the end of a step. What it leaves goes on giving it the
+/// speed it had: who jumps from a platform lands on the same spot of it.
+pub fn stand(scene: &mut Scene, id: u64, on: Option<u64>) {
+    let Some(before) = scene.get(id).and_then(|e| e.physics.as_ref()).map(|p| p.ground) else { return };
+    if before.is_none() && on.is_none() {
+        return;
+    }
+    let here = scene.world_matrix(id).w_axis.truncate();
+    let same = before.filter(|g| Some(g.id) == on);
+    let ground = on.map(|on| Ground::new(scene, on, here, same.and_then(|g| g.speed)));
+    let Some(p) = scene.get_mut(id).and_then(|e| e.physics.as_mut()) else { return };
+    if let (Some(left), None) = (before.and_then(|g| g.speed), same) {
+        p.velocity += level(left);
+    }
+    p.ground = ground;
+}
+
+/// Takes along what stands on things that moved since the last step, from the bottom up: what
+/// stands on something that is taken along goes too.
+fn carry(scene: &mut Scene, dt: f32) {
+    let mut riders: Vec<(f32, u64)> = scene
+        .entities
+        .iter()
+        .filter(|e| e.physics.as_ref().is_some_and(|p| p.kind == BodyKind::Dynamic && p.ground.is_some()))
+        .map(|e| (scene.world_matrix(e.id).w_axis.y, e.id))
+        .collect();
+    riders.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (_, id) in riders {
+        let (way, yaw) = ride(scene, id, dt);
+        if way == Vec3::ZERO {
+            continue;
+        }
+        let (_, rot, pos) = scene.world_matrix(id).to_scale_rotation_translation();
+        // (what cannot turn keeps the rotation that scripts give it)
+        let turns = scene.get(id).and_then(|e| e.physics.as_ref()).is_some_and(|p| p.can_rotate);
+        let rot = if turns { Quat::from_rotation_y(yaw) * rot } else { rot };
+        scene.set_world_pose(id, pos + way, rot);
+    }
+}
+
 /// A solid, unmoving collider in world space (what navigation is baked from).
 pub enum StaticShape {
     Box { center: Vec3, rot: Quat, half: Vec3 },
@@ -735,6 +856,8 @@ pub fn step(scene: &mut Scene, dt: f32) -> Vec<Contact> {
             p.grounded = false;
         }
     }
+    carry(scene, dt);
+    let mut stands: std::collections::HashMap<u64, u64> = Default::default();
 
     let mut seen_contacts: std::collections::HashSet<(u64, u64)> = std::collections::HashSet::new();
     for _ in 0..SUB {
@@ -866,6 +989,16 @@ pub fn step(scene: &mut Scene, dt: f32) -> Vec<Contact> {
             if bodies[i].trigger || bodies[j].trigger {
                 continue;
             }
+            for (me, on, n) in [(i, j, n), (j, i, -n)] {
+                if bodies[me].dynamic && n.y > 0.6 {
+                    // (of all that it touches, what it stood on already goes first)
+                    let before = scene.entities[bodies[me].idx].physics.as_ref().and_then(|p| p.ground);
+                    let place = stands.entry(bodies[me].id).or_insert(bodies[on].id);
+                    if before.is_some_and(|g| g.id == bodies[on].id) {
+                        *place = bodies[on].id;
+                    }
+                }
+            }
             let (wi, wj) = match (bodies[i].dynamic, bodies[j].dynamic) {
                 (true, true) => (0.5, 0.5),
                 (true, false) => (1.0, 0.0),
@@ -933,6 +1066,10 @@ pub fn step(scene: &mut Scene, dt: f32) -> Vec<Contact> {
             }
         }
     }
+    let movers: Vec<u64> = scene.entities.iter().filter(|e| e.physics.as_ref().is_some_and(|p| p.kind == BodyKind::Dynamic)).map(|e| e.id).collect();
+    for id in movers {
+        stand(scene, id, stands.get(&id).copied());
+    }
     contacts
 }
 
@@ -940,6 +1077,133 @@ pub fn step(scene: &mut Scene, dt: f32) -> Vec<Contact> {
 mod tests {
     use super::*;
     use crate::scene::{Physics, Shape};
+
+    /// A platform 6 m wide, with its top at the height 0, and someone one metre away from its middle.
+    struct Ride {
+        s: Scene,
+        rapier: Option<crate::physics_rapier::RapierWorld>,
+        platform: u64,
+        rider: u64,
+    }
+
+    impl Ride {
+        /// One with each physics.
+        fn both() -> [Ride; 2] {
+            [false, true].map(|rapier| {
+                let mut s = Scene::empty();
+                let mut body = |shape, at, scale, kind| {
+                    let id = s.add_mesh(shape);
+                    let e = s.get_mut(id).unwrap();
+                    (e.position, e.scale, e.physics) = (at, scale, Some(Physics::new(kind, ColliderShape::Box)));
+                    id
+                };
+                let platform = body(Shape::Cube, Vec3::new(0.0, -0.25, 0.0), Vec3::new(6.0, 0.5, 6.0), BodyKind::Static);
+                let rider = body(Shape::Capsule, Vec3::new(1.0, 1.0, 0.0), Vec3::ONE, BodyKind::Dynamic);
+                s.get_mut(rider).unwrap().physics.as_mut().unwrap().character = true;
+                let mut r = Ride { s, rapier: rapier.then(Default::default), platform, rider };
+                r.steps(60, |_, _| {});
+                assert!(r.body().grounded && r.body().ground.unwrap().id == platform);
+                r
+            })
+        }
+
+        /// Steps of 1/60 s, before each of which `change` gets the platform and the time.
+        fn steps(&mut self, count: usize, change: impl Fn(&mut Entity, f32)) {
+            for i in 1..=count {
+                change(self.s.get_mut(self.platform).unwrap(), i as f32 / 60.0);
+                match &mut self.rapier {
+                    Some(w) => w.step(&mut self.s, 1.0 / 60.0),
+                    None => step(&mut self.s, 1.0 / 60.0),
+                };
+            }
+        }
+
+        fn body(&mut self) -> &mut Physics {
+            self.s.get_mut(self.rider).unwrap().physics.as_mut().unwrap()
+        }
+
+        /// Where the rider is, seen from the platform.
+        fn place(&self) -> Vec3 {
+            let p = self.s.get(self.platform).unwrap();
+            p.rotation_quat().inverse() * (self.s.get(self.rider).unwrap().position - p.position)
+        }
+    }
+
+    #[test]
+    fn moving_ground_takes_along_what_stands_on_it() {
+        for (i, mut r) in Ride::both().into_iter().enumerate() {
+            let start = r.place();
+            // to the side and back, up and down, around itself, and leaning a little
+            let ways: [fn(&mut Entity, f32); 4] = [
+                |e, t| e.position.x = 4.0 * (1.0 - (t * 2.0).cos()),
+                |e, t| e.position.y = -0.25 + 3.0 * (1.0 - (t * 2.0).cos()),
+                |e, t| e.rotation.y = 90.0 * t,
+                |e, t| e.rotation.z = 10.0 * (t * 2.0).sin(),
+            ];
+            // (in the simple physics, boxes slip down whatever leans)
+            for (w, way) in ways.into_iter().enumerate().take(if i == 0 { 3 } else { 4 }) {
+                let mut worst = 0.0f32;
+                for part in 0..63 {
+                    r.steps(3, |e, t| way(e, t + part as f32 * 0.05));
+                    worst = worst.max(r.place().distance(start));
+                    assert!(r.body().grounded, "physics {i}, way {w}: in the air");
+                }
+                assert!(worst < if w == 3 { 0.2 } else { 0.05 }, "physics {i}, way {w}: {worst} m away from its place");
+                r.steps(1, |e, _| (e.position, e.rotation) = (Vec3::new(0.0, -0.25, 0.0), Vec3::ZERO));
+                r.steps(30, |_, _| {});
+            }
+        }
+    }
+
+    #[test]
+    fn who_jumps_from_a_platform_lands_on_the_same_spot() {
+        for (i, mut r) in Ride::both().into_iter().enumerate() {
+            let start = r.place();
+            r.steps(30, |e, _| e.position.x += 0.05);
+            r.body().velocity.y = 5.0;
+            r.steps(2, |e, _| e.position.x += 0.05);
+            let v = r.body().velocity;
+            assert!(!r.body().grounded && r.body().ground.is_none() && (v.x - 3.0).abs() < 0.05 && v.y < 5.0, "physics {i}: {v}");
+            r.steps(90, |e, _| e.position.x += 0.05);
+            assert!(r.body().grounded && r.body().velocity.x.abs() < 0.05, "physics {i}");
+            assert!(r.place().distance(start) < 0.1, "physics {i}: from {start} to {}", r.place());
+        }
+    }
+
+    #[test]
+    fn a_platform_that_is_put_elsewhere_or_carries_nothing_leaves_its_rider() {
+        for (i, mut r) in Ride::both().into_iter().enumerate() {
+            let at = |r: &Ride| r.s.get(r.rider).unwrap().position;
+            let start = at(&r);
+            r.steps(1, |e, _| e.position.x += 20.0);
+            assert!(level(at(&r) - start).length() < 0.01, "physics {i}: {}", at(&r));
+            r.steps(1, |e, _| e.position.x -= 20.0);
+            r.steps(30, |_, _| {});
+            r.s.get_mut(r.platform).unwrap().physics.as_mut().unwrap().carries = false;
+            r.steps(30, |e, _| e.position.x += 0.03);
+            assert!(level(at(&r) - start).length() < 0.05 && r.body().grounded, "physics {i}: {}", at(&r));
+        }
+    }
+
+    #[test]
+    fn walls_stop_who_is_taken_along_and_push_who_stands_in_their_way() {
+        for (i, mut r) in Ride::both().into_iter().enumerate() {
+            let wall = r.s.add_mesh(Shape::Cube);
+            let e = r.s.get_mut(wall).unwrap();
+            (e.position, e.scale) = (Vec3::new(3.0, 2.0, 0.0), Vec3::new(1.0, 4.0, 8.0));
+            e.physics = Some(Physics::new(BodyKind::Static, ColliderShape::Box));
+            r.steps(60, |e, _| e.position.x += 0.04);
+            let at = r.s.get(r.rider).unwrap().position;
+            assert!((1.9..2.05).contains(&at.x), "physics {i}: carried to {at}");
+            // now the wall comes, two metres in a second
+            for _ in 0..60 {
+                r.s.get_mut(wall).unwrap().position.x -= 2.0 / 60.0;
+                r.steps(1, |_, _| {});
+            }
+            let at = r.s.get(r.rider).unwrap().position;
+            assert!((-0.2..0.1).contains(&at.x), "physics {i}: pushed to {at}");
+        }
+    }
 
     #[test]
     fn cube_falls_and_rests_on_ground() {

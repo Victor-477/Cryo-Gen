@@ -350,7 +350,7 @@ mod tests {
     fn the_code_in_the_documentation_is_right() {
         let mut whole = 0;
         // what the pieces take from the script they would be in
-        let own = ["other", "score", "lives", "my_colour", "head", "yaw", "pitch", "sensitivity", "speed", "model", "hero", "lever", "health", "max_health", "damage", "delta"];
+        let own = ["other", "score", "lives", "my_colour", "head", "yaw", "pitch", "sensitivity", "speed", "model", "hero", "lever", "health", "max_health", "damage"];
         let own = own.map(|n| format!("var {n}: any = nil\n")).concat() + "fn respawn() { }\n";
         for block in ["docs/index.html", "README.md"].iter().flat_map(|p| code_in(p)) {
             let block = block.replace("{ ... }", "{ }");

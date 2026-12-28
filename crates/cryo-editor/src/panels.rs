@@ -763,6 +763,14 @@ impl State {
                     row(ui, tr!("Trigger", "Gatilho"), |ui| {
                         ui.checkbox(&mut p.is_trigger, "").on_hover_text(tr!("Detects contact without blocking", "Detecta contato sem bloquear"))
                     });
+                    if p.kind == BodyKind::Static && !p.is_trigger {
+                        row(ui, tr!("Carries", "Carrega"), |ui| {
+                            ui.checkbox(&mut p.carries, "").on_hover_text(tr!(
+                                "When it moves or turns, who stands on it goes along: platforms, lifts, turning floors.",
+                                "Quando ele se move ou gira, quem está em cima vai junto: plataformas, elevadores, pisos que giram."
+                            ))
+                        });
+                    }
                     if p.kind == BodyKind::Dynamic {
                         row(ui, tr!("Gravity", "Gravidade"), |ui| ui.checkbox(&mut p.use_gravity, ""));
                         row(ui, tr!("Can rotate", "Pode girar"), |ui| {

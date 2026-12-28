@@ -172,6 +172,31 @@ pub struct Func {
     pub line: usize,
 }
 
+impl Func {
+    /// Goes through everything that is done in it, what is inside an `if` or a loop too.
+    pub fn each(&self, visit: &mut dyn FnMut(&Stmt)) {
+        each(&self.body, visit);
+    }
+}
+
+fn each(body: &[Stmt], visit: &mut dyn FnMut(&Stmt)) {
+    for s in body {
+        visit(s);
+        match &s.kind {
+            StmtKind::If { then, otherwise, .. } => {
+                each(then, visit);
+                otherwise.iter().for_each(|b| each(b, visit));
+            }
+            StmtKind::While { body, .. } | StmtKind::ForRange { body, .. } | StmtKind::ForEach { body, .. } => each(body, visit),
+            StmtKind::Match { arms, otherwise, .. } => {
+                arms.iter().for_each(|(_, b)| each(b, visit));
+                otherwise.iter().for_each(|b| each(b, visit));
+            }
+            _ => {}
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct FieldDecl {
     pub name: String,
@@ -220,26 +245,9 @@ pub(crate) type Ready = (Rc<Program>, Vec<CryoError>);
 impl Script {
     /// The lines of this file, in order, where the debugger can stop: where something is done.
     pub fn stops(&self) -> Vec<usize> {
-        fn add(body: &[Stmt], lines: &mut Vec<usize>) {
-            for s in body {
-                lines.push(s.line);
-                match &s.kind {
-                    StmtKind::If { then, otherwise, .. } => {
-                        add(then, lines);
-                        otherwise.iter().for_each(|b| add(b, lines));
-                    }
-                    StmtKind::While { body, .. } | StmtKind::ForRange { body, .. } | StmtKind::ForEach { body, .. } => add(body, lines),
-                    StmtKind::Match { arms, otherwise, .. } => {
-                        arms.iter().for_each(|(_, b)| add(b, lines));
-                        otherwise.iter().for_each(|b| add(b, lines));
-                    }
-                    _ => {}
-                }
-            }
-        }
         let mut lines = vec![];
         let states = self.states.iter().flat_map(|s| s.handlers.values());
-        self.funcs.values().chain(self.handlers.values()).chain(states).for_each(|f| add(&f.body, &mut lines));
+        self.funcs.values().chain(self.handlers.values()).chain(states).for_each(|f| f.each(&mut |s| lines.push(s.line)));
         lines.sort();
         lines.dedup();
         lines
