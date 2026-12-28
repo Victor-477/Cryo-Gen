@@ -107,6 +107,7 @@ footer { margin-top: 70px; color: var(--muted); font-size: .86rem; border-top: 1
   <a class="item" href="#prefabs">Prefabs and levels</a>
   <a class="item" href="#menus">Game menus</a>
   <a class="item" href="#particles">Particles</a>
+  <a class="item" href="#decals">Decals</a>
   <a class="item" href="#hud">Game HUD</a>
   <a class="item" href="#rpg">RPG: inventory, levels, skills, talents</a>
   <a class="item" href="#navigation">Navigation and agents</a>
@@ -225,11 +226,14 @@ footer { margin-top: 70px; color: var(--muted); font-size: .86rem; border-top: 1
 <p>A scene is a tree of <b>entities</b>. Each has a name, a transform (position, rotation in degrees, scale) and any of these components:</p>
 <div class="table-wrap"><table>
 <tr><th>Component</th><th>Settings</th></tr>
-<tr><td><b>Mesh</b></td><td>A primitive (cube, sphere, plane, cylinder, cone, capsule) or an imported model; texture, colour, shininess, unlit, casts shadow.</td></tr>
+<tr><td><b>Mesh</b></td><td>A primitive (cube, sphere, plane, cylinder, cone, capsule) or an imported model; texture, colour, shininess, unlit, casts shadow, takes <a href="#decals">decals</a>.</td></tr>
 <tr><td><b>Light</b></td><td>Directional, point or spot; colour, intensity, range, cone angle, shadows. The first directional light casts the shadows of the sun, up to its <b>Shadow reach</b> (100 m unless you change it): they are fine near the camera and coarser far away, and fade out where they end. Leaves with holes in their texture cast shadows with holes, and see-through things lighter ones.</td></tr>
 <tr><td><b>Camera</b></td><td>Field of view, near and far planes. The first camera in the scene is the game camera.</td></tr>
 <tr><td><b>Physics</b></td><td>Static or dynamic body; box or sphere collider; trigger; gravity, bounciness, friction.</td></tr>
 <tr><td><b>Cryo Script</b></td><td>A <code>.cryo</code> file plus the values of its <code>prop</code> fields.</td></tr>
+<tr><td><b>Particles</b></td><td>Fire, smoke, sparks, snow and the like: see <a href="#particles">Particles</a>.</td></tr>
+<tr><td><b>Decal</b></td><td>A picture projected onto what is around the object: see <a href="#decals">Decals</a>.</td></tr>
+<tr><td><b>Nav Agent</b></td><td>Walks by itself around obstacles: see <a href="#navigation">Navigation and agents</a>.</td></tr>
 </table></div>
 <p>Children follow their parent. Scenes are saved as readable JSON (<code>.cryoscene</code>), which works well with version control. Each file says the version of its format: files of older versions of Cryo are brought up to date when opened, and files of a newer one are refused with a message instead of losing what this version does not know.</p>
 
@@ -612,7 +616,7 @@ fade(<span class="n">1</span>, <span class="n">0.5</span>)   <span class="c">// 
 <tr><td><code>time</code></td><td><code>.dt</code>, <code>.total</code> (seconds since Play), <code>.scale</code> (1 is normal speed, 0.3 is slow motion, 0 freezes the game).</td></tr>
 <tr><td><code>audio</code></td><td><code>.play(file)</code>, <code>.play(file, volume)</code>, <code>.play_at(file, position)</code> (quieter far from the camera), <code>.music(file)</code> (loops), <code>.stop_music()</code>, <code>.stop()</code>, <code>.volume</code>.</td></tr>
 <tr><td><code>log(...)</code></td><td>Print to the Console.</td></tr>
-<tr><td><code>fx</code></td><td><code>.burst(position, "sparks")</code>, <code>.burst(position, preset, count)</code>, <code>(..., count, colour)</code>, <code>(..., count, colour, direction)</code>, <code>.clear()</code>. Presets: sparks, smoke, dust, fire, embers, magic, explosion, blood.</td></tr>
+<tr><td><code>fx</code></td><td><code>.burst(position, "sparks")</code>, <code>.burst(position, preset, count)</code>, <code>(..., count, colour)</code>, <code>(..., count, colour, direction)</code>, <code>.clear()</code>. Presets: sparks, smoke, dust, fire, embers, magic, explosion, blood. <code>.mark("hole", hit)</code> leaves a <a href="#decals">decal</a>, <code>.clear_marks()</code> removes them all.</td></tr>
 <tr><td><code>save</code></td><td><code>.set(key, value)</code>, <code>.get(key, default)</code>, <code>.has(key)</code>, <code>.remove(key)</code>, <code>.clear()</code>. Values survive closing the game.</td></tr>
 <tr><td><code>bar(name, value)</code>, <code>banner(text, seconds)</code></td><td>Meters and large messages on the game screen: see <a href="#ashen">Ashen Keep</a>.</td></tr>
 <tr><td><code>hud(...)</code></td><td>Text on the game screen (use <code>\n</code> for a second line).</td></tr>
@@ -801,6 +805,26 @@ fx.play(<span class="s">"campfire"</span>, vec3(<span class="n">0</span>, <span 
 fx.play(<span class="s">"effects/torch_blue.cryofx"</span>, self.position)
 self.emitting = <span class="k">false</span>                         <span class="c">// stop this object's particles</span></code></pre>
 
+<h2 id="decals">Decals</h2>
+<p>A decal is a picture projected onto what is already there: a stain, cracks, a sign, a bullet hole. The surface keeps its material, and the decal gets the lights, the shadows and the relief of what it is on.</p>
+<figure><img src="img/decals.png" alt="A concrete wall with cracks, a burn, blood and bullet holes. The cracks are selected, inside a box, with their settings in the Inspector">
+<figcaption>Cracks, a burn, bullet holes and blood, all of them ready-made. The box shows how far the selected decal reaches.</figcaption></figure>
+<p><b>Create &gt; Decal</b> lists the ready ones (bullet hole, scorch mark, blood, cracks, puddle, grime, slash), a plain colour, and the pictures of the project. The new decal follows the pointer over the surfaces of the Scene: click to leave it there, <kbd>Shift</kbd>+click to leave it and go on with another one, <kbd>Esc</kbd> to give up. A picture dragged from Content is also left as a decal if <kbd>Shift</kbd> is held when it is dropped.</p>
+<ul>
+  <li>The <b>Scale</b> of the object is the size of the picture in metres. The last number (Z) is how deep it reaches, half of it to each side: more depth also paints what sticks out of a wall. What is seen from its side gets nothing, so a picture never stretches around a corner.</li>
+  <li><b>Picture</b>: the clear parts of a <code>.png</code> show what is behind. If the file has another one beside it with <code>_n</code> at the end of the name (<code>sign.png</code> and <code>sign_n.png</code>), that is its relief, a <a href="#maps">normal map</a>.</li>
+  <li><b>Shininess</b> goes from dull, like dirt, to wet: blood and puddles are smooth over the relief of the ground. <b>Glow</b> is light of its own.</li>
+  <li><b>Place on a surface</b> makes the decal follow the pointer again.</li>
+  <li>A mesh with <b>Takes decals</b> off stays clean. Characters moved by a skeleton never take them: the picture would slide over the body.</li>
+</ul>
+<p>Scripts leave marks where a ray stops. A mark goes along with the thing it is on, and disappears with it. The game keeps 300 of them: past that, the oldest ones fade away. Marks are not saved with the scene.</p>
+<pre><code><span class="k">let</span> hit = scene.raycast(self.position, self.forward, <span class="n">100</span>, self)
+fx.mark(<span class="s">"hole"</span>, hit)                     <span class="c">// hole scorch blood crack puddle grime slash, or a picture of the project</span>
+fx.mark(<span class="s">"scorch"</span>, hit, <span class="n">2.5</span>, <span class="n">30</span>)          <span class="c">// 2.5 m wide, gone after 30 seconds</span>
+fx.mark(<span class="s">"textures/paw.png"</span>, { point: self.position, normal: vec3(<span class="n">0</span>, <span class="n">1</span>, <span class="n">0</span>) }, <span class="n">0.3</span>)
+fx.clear_marks()</code></pre>
+<p>Without a hit (<code>nil</code>) nothing happens, so there is no need to check. After the size and the seconds come the colour and how many degrees the picture is turned; without that, the ready ones that have no up side are each turned differently.</p>
+
 <h2 id="hud">Game HUD</h2>
 <p><b>File &gt; Game HUD…</b> places what is drawn over the game, with a preview where elements are picked with a click and dragged. Saved in <code>hud.json</code>; a project without it uses the classic HUD (script text at the top left, bars under it, boss bars at the bottom, crosshair).</p>
 <ul>
@@ -960,7 +984,8 @@ color = 1 1 1</code></pre>
 <figure><img src="img/outpost.png" alt="First-person view of a yard at night with containers, a rifle in hand and drones ahead">
 <figcaption>The yard. Clear each sector of drones to open the next door, then destroy the reactor's coolant nodes.</figcaption></figure>
 <div class="table-wrap"><table>
-<tr><td><code>scene.raycast(origin, direction, distance, ignore)</code></td><td>The first solid thing along a ray, as a map with <code>entity</code>, <code>point</code>, <code>normal</code> and <code>distance</code>, or <code>nil</code>. Shots and line-of-sight checks use it.</td></tr>
+<tr><td><code>scene.raycast(origin, direction, distance, ignore)</code></td><td>The first solid thing along a ray, as a map with <code>entity</code>, <code>point</code>, <code>normal</code>, <code>distance</code> and <code>direction</code>, or <code>nil</code>. Shots and line-of-sight checks use it.</td></tr>
+<tr><td><code>fx.mark("hole", hit)</code></td><td>Leaves a bullet hole where the ray stopped. The bolts of the drones and the explosions leave burns: see <a href="#decals">Decals</a>.</td></tr>
 <tr><td><code>crosshair(true)</code></td><td>Draws an aiming mark in the middle of the screen.</td></tr>
 <tr><td><b>Scene settings &gt; Bloom, Ambient occlusion, Reflections, Bounced light</b></td><td>Post-processing: glow around lights, shading in creases and corners, glossy surfaces reflecting what is on screen, and light bouncing off lit surfaces onto their surroundings (screen-space global illumination). Reflections need Relief.</td></tr>
 <tr><td><b>Hands</b></td><td>About 118,000 triangles, made by <code>tools/make_hands.py</code>: fingerless gloves, knuckle guard, fingernails, three joints per finger. The fingers are curled automatically to wrap the grip and the handguard; the Idle, Fire and Reload clips bend each joint.</td></tr>

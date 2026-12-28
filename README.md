@@ -57,7 +57,7 @@ If you get a graphics configuration error, run with `CRYO_MSAA=0`.
 | **First person** | One menu item creates a first-person player: mouse look, walk, run, jump. |
 | **Modelling** | Edit Mesh mode: select vertices, edges or faces, move, extrude, inset, subdivide, merge, fill, loop cut, bevel, edge loops and rings, live mirror, booleans (union, subtract, intersect), several materials per mesh and texture projection (box, planar, cylinder, sphere); saved as `.obj` + `.mtl`. |
 | **Audio** | Sound effects, positional sounds and looping music (`.wav`, `.ogg`, `.mp3`). |
-| **Effects** | Particles: sparks, smoke, dust, fire, embers, magic, explosions. |
+| **Effects** | Particles: sparks, smoke, dust, fire, embers, magic, explosions. Decals: pictures projected onto surfaces (bullet holes, blood, cracks, puddles, signs), placed in the editor or left by scripts. |
 | **Gameplay** | Navigation baked from the level (slopes, steps, several floors) with Nav Agents that walk, chase and steer around each other; saving values between sessions. |
 | **Camera tools** | Fly, orbit, pan, zoom, trackpad gestures, orthographic axis views, framing, bookmarks. |
 | **Export** | One menu item (or a command line) produces a standalone game with its own icon, for your system or for another one. |
