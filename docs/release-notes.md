@@ -4,13 +4,41 @@ Cryo Engine is a native 3D game engine with a visual editor, scripted in the Cry
 
 | System | File |
 |---|---|
-| Windows 10/11 (64-bit) | `CryoEngine-v0.27.0-beta-windows-x86_64.zip` |
-| macOS 11+ (Apple Silicon and Intel) | `CryoEngine-v0.27.0-beta-macos-universal.zip` |
-| Linux (x86_64) | `CryoEngine-v0.27.0-beta-linux-x86_64.zip` |
+| Windows 10/11 (64-bit) | `CryoEngine-v0.28.0-beta-windows-x86_64.zip` |
+| macOS 11+ (Apple Silicon and Intel) | `CryoEngine-v0.28.0-beta-macos-universal.zip` |
+| Linux (x86_64) | `CryoEngine-v0.28.0-beta-linux-x86_64.zip` |
 
 Unzip and run. On first launch the editor creates the example game in `~/CryoProjects/FrostpeakIsles` and starts a welcome tour.
 
 **macOS:** the app is not signed. Right-click **Cryo Engine.app** and choose **Open** the first time. If macOS still refuses, run `xattr -dr com.apple.quarantine "Cryo Engine.app"` in a terminal.
+
+## New in 0.28.0-beta
+
+**The picture**
+- **Shadows of the sun are sharp at your feet and still there at 100 m** (up to 300 m, in the Light): four maps instead of one. Leaves and fences cast shadows with their holes, and glass a lighter one.
+- **Up to 256 lamps light a view** (they were the 16 nearest): torches no longer go out as you walk. Each lamp's shadow gets as much detail as it takes of the picture.
+- **Temporal anti-aliasing**: edges, far fences, leaves and small bright things stop flickering, for less than MSAA costs. Graphics settings > Smooth edges has Auto, TAA and MSAA.
+- **Decals**: stains, cracks, puddles, signs and bullet holes projected onto what is already there, with its lights and relief. Create > Decal, or a picture dropped with Shift. Scripts leave marks with `fx.mark("hole", hit)`: the walls of Outpost Kestrel keep the bullet holes, and the Warden of Ashen Keep cracks the floor.
+- **Glass, water, smoke and flames are drawn in the right order**, closed glass shows its inside, and particles fade little by little where they meet a wall instead of being cut in a line.
+- **Every map of a model's materials**: roughness, metal, occlusion and glow of `.gltf`, `.glb`, `.fbx` and `.mtl` files, materials without shading, and pictures moved, turned or scaled over the model. The manual has a section on them.
+- The grid of the Scene is endless, with smooth lines at every 1, 10 and 100 m.
+
+**Faster**
+- **Copies of a mesh are drawn together**, whatever their places, colours and poses: 5,000 copies of a tree take 2 draw calls.
+- Shadows are drawn again only when something in them moves. A picture where nothing moves is only shown again: an editor where nothing moves uses almost no processor. The particles of the scene, which the editor plays, wait while you are in another program.
+- With everything drawn by software, on the same scenes: Outpost Kestrel went from 1.34 to 0.43 seconds a picture and Ashen Keep from 0.74 to 0.55. (A graphics card is hundreds of times faster; what it gains was not measured.)
+
+**Fixed**
+- **The relief of models made in Blender, and of glTF in general, was upside down**: bumps looked like dents lit from below. Relief maps of the DirectX kind are known by their names (`_DX`, `DirectX`). Projects started from the examples keep their look.
+- A mirrored object (negative scale) was black. The outline of what is selected vanished in front of anything farther.
+- Skeletons of more than 64 joints were moved by the processor; now up to 1,024 are moved by the graphics card.
+- The program did not open on computers whose window cannot have several samples in each pixel (some virtual machines and remote desktops), unless `CRYO_MSAA=0` was set. It no longer asks the window for them.
+- Materials without shading that let things show through were invisible with effects on, and solid without them.
+- Far fences vanished and far leaves got dark, also in the `.dds` files made by the editor: compress those textures again.
+
+For who works on the engine: the renderer is in `render/`, and tests draw real pictures without a window (`CRYO_TEST_GL=1` makes a missing OpenGL a failure).
+
+308 tests of the engine and 45 of the language, the code of the manual included.
 
 ## New in 0.27.0-beta
 

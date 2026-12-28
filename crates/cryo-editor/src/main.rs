@@ -285,9 +285,6 @@ fn main() -> eframe::Result {
         None => icon::cryo(),
     };
 
-    // Anti-aliasing (MSAA). If the graphics card does not support it, run with CRYO_MSAA=0.
-    let msaa: u16 = std::env::var("CRYO_MSAA").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
-
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(title)
@@ -295,7 +292,6 @@ fn main() -> eframe::Result {
             .with_inner_size([1440.0, 880.0])
             .with_min_inner_size([900.0, 560.0]),
         depth_buffer: 24,
-        multisampling: msaa,
         // the benchmark measures how fast frames can be made, not the screen's refresh rate
         glow_options: eframe::egui_glow::GlowConfiguration { vsync: app::BENCH_SECONDS.get().is_none() && settings.fps() != 0, ..Default::default() },
         ..Default::default()
@@ -305,9 +301,6 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| Ok(Box::new(app::App::new(cc, project_dir, autoplay, game, settings)))),
     );
-    if result.is_err() && msaa > 0 {
-        eprintln!("{}", tr!("Hint: if this is a graphics configuration error, try again with CRYO_MSAA=0", "Dica: se for um erro de configuração da placa de vídeo, tente de novo com CRYO_MSAA=0"));
-    }
     if result.is_ok() {
         // what `--check` found
         std::process::exit(check::EXIT.load(std::sync::atomic::Ordering::Relaxed));

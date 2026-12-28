@@ -39,8 +39,6 @@ cargo run --release -- MyGame --check   # play it by itself; fails on errors or 
 cargo test                              # language, physics, import and example-game tests
 ```
 
-If you get a graphics configuration error, run with `CRYO_MSAA=0`.
-
 ## What is in the box
 
 | | |
@@ -196,7 +194,7 @@ docs/              documentation site (GitHub Pages)
 
 The example games ship free fonts (Cinzel Decorative, Alegreya Sans, Orbitron, Rajdhani: SIL Open Font License 1.1, from Google Fonts) and sounds by Kenney (UI Audio, RPG Audio, Music Jingles: CC0 1.0). They live in `crates/cryo-editor/template/free/` with their licences, and every example project gets them with a `CREDITS.txt`. The item, skill and talent icons are drawn by `tools/make_rpg_icons.py`.
 
-## Known limits (0.27.0-beta)
+## Known limits (0.28.0-beta)
 
 What comes next is in the [development plan](docs/plano.md) (in Portuguese).
 
@@ -206,6 +204,7 @@ What comes next is in the [development plan](docs/plano.md) (in Portuguese).
 - Terrains blend two textures by slope (ground and rock); no texture painting yet.
 - Shadows: the first directional light, point lights and spotlights; not the other directional lights nor the lights of effects.
 - Lights: 4 directional and 256 lamps (the nearest ones that light something in view), per view.
+- Decals: up to 1,024 in a view, of which 300 left by scripts (then the oldest go away); not on what a skeleton moves.
 - Physics: mesh colliders are for static bodies. The classic physics uses a simplified model for rotating bodies (stacks are not stable); choose Rapier in Scene settings for that. Joints, the character controller and CCD need Rapier.
 - The macOS app is not signed. (`scripts/check-mac.command` builds, tests and measures speed on a Mac.)
 - Video cutscenes: MP4/MOV/WebM need ffmpeg on the computer where the game is made (GIFs and folders of pictures do not); videos are kept at up to 1280 x 720, 24 frames a second.

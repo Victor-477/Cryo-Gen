@@ -264,18 +264,15 @@ impl Renderer {
         let mut clip = [0i32; 4];
         gl.get_parameter_i32_slice(glow::SCISSOR_BOX, &mut clip);
 
-        // with effects the scene goes to an image of its own first. The 3D picture may also be drawn
-        // smaller than the panel and stretched by the last pass: on very dense screens that costs
-        // little sharpness and saves most of the work
+        // the scene goes to an image of its own first: the window has a single sample in each pixel,
+        // and no effects. That image may be smaller than the panel and stretched by the last pass: on
+        // very dense screens that costs little sharpness and saves most of the work
         let scale = f.render_scale.clamp(0.25, 1.0);
         let effects = f.bloom > 0.0 || f.ssao > 0.0 || f.reflections > 0.0 || f.indirect > 0.0;
         let adds = f.edges == Edges::Time && self.post.is_some();
-        // particles go away little by little into what is solid: for that they read how far it is
-        let soft = !f.particles.is_empty() && f.quality != Quality::Low;
         let size = [viewport[2], viewport[3]].map(|v| ((v as f32 * scale).round() as i32).max(1));
-        let apart = effects || soft || adds || scale < 0.999;
         let shape = post::Shape { panel: f.panel, size, smooth: adds };
-        let target = self.post.as_mut().filter(|_| apart).and_then(|p| p.targets(gl, shape, self.frame_no));
+        let target = self.post.as_mut().and_then(|p| p.targets(gl, shape, self.frame_no));
 
         let groups = Groups::new(&f.items, f.cam_pos);
         let mark = batch::mix(batch::picture(f, &groups.marks), size.map(|s| s as u64));
@@ -418,6 +415,8 @@ impl Renderer {
             self.draw_moving(&draw, &moved, join, picture);
         }
         if !veils.steps.is_empty() {
+            // particles go away little by little into what is solid: for that they read how far it is
+            let soft = !f.particles.is_empty() && f.quality != Quality::Low;
             let depth = self.post.as_mut().zip(target).and_then(|(post, target)| post.begin_veils(gl, target, soft));
             // in an image of its own, what is not covered by them keeps on reflecting
             gl.color_mask(true, true, true, target.is_some());

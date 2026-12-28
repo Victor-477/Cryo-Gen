@@ -52,6 +52,10 @@ struct Bot {
     cut: Vec<(String, Rect)>,
     size: egui::Vec2,
     commands: Vec<egui::ViewportCommand>,
+    /// The Shift, Ctrl... that the editor was told about.
+    told: Modifiers,
+    /// For how long nothing has to be drawn again, if no one does anything.
+    rest: std::time::Duration,
     dir: PathBuf,
     /// The project stays when this ends, for another one to open.
     keep: bool,
@@ -113,7 +117,7 @@ impl Bot {
         let ctx = egui::Context::default();
         let settings = Settings { tour_seen: true, ..Default::default() };
         let app = App::with_context(&ctx, None, dir.clone(), false, game, settings);
-        let mut b = Bot { ctx, app, time: 0.0, mods: Modifiers::NONE, texts: vec![], cut: vec![], size: egui::vec2(1500.0, 950.0), commands: vec![], dir, keep: false };
+        let mut b = Bot { ctx, app, time: 0.0, mods: Modifiers::NONE, told: Modifiers::NONE, texts: vec![], cut: vec![], size: egui::vec2(1500.0, 950.0), commands: vec![], rest: Default::default(), dir, keep: false };
         b.frames(3);
         b
     }
@@ -127,9 +131,10 @@ impl Bot {
         let mut input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
             time: Some(self.time),
-            events: std::iter::once(Event::ModifiersChanged(self.mods)).chain(events).collect(),
+            events: (self.mods != self.told).then_some(Event::ModifiersChanged(self.mods)).into_iter().chain(events).collect(),
             ..Default::default()
         };
+        self.told = self.mods;
         change(&mut input);
         // the frame-rate limit must not make the tests wait
         self.app.last_frame = Instant::now() - std::time::Duration::from_secs(1);
@@ -142,6 +147,7 @@ impl Bot {
             collect_cut(&s.shape, s.clip_rect, &mut self.cut);
             collect(&s.shape, s.clip_rect, &mut self.texts);
         }
+        self.rest = out.viewport_output.values().map(|v| v.repaint_delay).min().unwrap();
         self.commands = out.viewport_output.into_values().flat_map(|v| v.commands).collect();
     }
 
@@ -1861,6 +1867,29 @@ fn several_decals_are_left_with_shift_and_escape_gives_up() {
     b.mods = Modifiers::NONE;
     b.frames(1);
     assert!(b.sees("Click where the decal goes"));
+}
+
+#[test]
+fn the_editor_rests_when_nothing_moves_or_no_one_looks() {
+    let mut b = Bot::new("rest");
+    let id = b.st().scene.add_empty("Smoke");
+    b.st().scene.get_mut(id).unwrap().emitter = crate::fx::effect("smoke");
+    let places = |b: &mut Bot| b.st().editor_fx.sprites().iter().map(|p| p.pos).collect::<Vec<_>>();
+    b.frames(30);
+    let before = places(&mut b);
+    b.frames(1);
+    assert!(!before.is_empty() && places(&mut b) != before && b.rest.is_zero(), "{} {:?}", before.len(), b.rest);
+    // the person is in another program: the particles stay where they are
+    let away = |b: &mut Bot| (0..5).for_each(|_| b.frame_with(vec![], |i| i.focused = false));
+    away(&mut b);
+    let left = places(&mut b);
+    away(&mut b);
+    assert!(!left.is_empty() && places(&mut b) == left && b.rest.as_millis() > 100, "{:?}", b.rest);
+    b.frames(1);
+    assert!(places(&mut b) != left && b.rest.is_zero());
+    b.st().preview_fx = false;
+    b.frames(5);
+    assert!(places(&mut b).is_empty() && b.rest.as_millis() > 100, "{:?}", b.rest);
 }
 
 #[test]

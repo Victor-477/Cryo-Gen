@@ -883,12 +883,15 @@ impl State {
         if let Some(play) = &mut self.play {
             play.rt.show_in(&mut frame, &self.scene, &mut self.assets);
         } else if self.preview_fx && self.scene.entities.iter().any(|e| e.emitter.is_some()) {
-            // the scene's particle emitters run in the editor too, so effects can be tuned
-            let dt = ui.ctx().input(|i| i.stable_dt).min(0.1);
-            self.editor_fx.run(&self.scene, dt);
+            // the scene's particle emitters run in the editor too, so effects can be tuned; they
+            // wait while the person is in another program, which would only be made slower
+            let (dt, watched) = ui.ctx().input(|i| (i.stable_dt.min(0.1), i.focused));
+            if watched {
+                self.editor_fx.run(&self.scene, dt);
+                ui.ctx().request_repaint();
+            }
             frame.particles = self.editor_fx.sprites();
             frame.add_fx_lights(&self.editor_fx.lights);
-            ui.ctx().request_repaint();
         } else if !self.editor_fx.list.is_empty() {
             self.editor_fx.clear();
         }

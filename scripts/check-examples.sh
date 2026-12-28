@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.." || exit 1
 CRYO=${1:-target/debug/cryo}; SECS=${2:-16}
 [ -x "$CRYO" ] || { echo "$CRYO does not exist: build it first (cargo build)"; exit 1; }
 OUT=$PWD/target/check; rm -rf "$OUT"; mkdir -p "$OUT/pictures"
-export CRYO_HOME=$OUT/home CRYO_NO_TOUR=1 CRYO_MSAA=${CRYO_MSAA:-0}
+export CRYO_HOME=$OUT/home CRYO_NO_TOUR=1
 SCREEN=()
 [ -z "$DISPLAY" ] && SCREEN=(xvfb-run -a -s "-screen 0 1280x800x24")
 FAILED=0
