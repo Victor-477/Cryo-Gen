@@ -53,6 +53,9 @@ add_physics(kind: text<body>, shape: text<collider>) | Gives it a body, "dynamic
 animate(clip: text<rig>, speed?: num, loop?: bool) | Plays a clip of a rigged model, blending from the current pose; "" goes back to the rest pose | Toca uma animação de um modelo com esqueleto, a partir da pose atual; "" volta à pose de descanso
 blend_with(clip: text<rig>, amount: num) | Mixes a second clip into the one playing, from 0 to 1 | Mistura uma segunda animação na que está tocando, de 0 a 1
 layer(clip: text<rig>, weight: num, bone?: text) | Plays a clip over the main one, on the whole body or from a bone down; weight 0 removes it | Toca uma animação sobre a principal, no corpo todo ou de um osso para baixo; peso 0 remove
+set_morph(name: text<morph>, weight: num|nil, seconds?: num) | How much of one of its model's morphs there is, from 0 to 1: a smile, a blink. With seconds, it gets there little by little; `nil` leaves it to the clips again | Quanto há de um dos morphs do modelo, de 0 a 1: um sorriso, uma piscada. Com segundos, chega lá aos poucos; `nil` o devolve às animações
+morph(name: text<morph>): num | How much of that morph there is now, also from the clip that is playing | Quanto há desse morph agora, também pela animação que está tocando
+morphs(): list<text> | The names of the morphs that its model has | Os nomes dos morphs que o modelo tem
 set_param(name: text, value: num|bool) | Sets a parameter of the model's Animator | Define um parâmetro do Animator do modelo
 trigger(name: text) | Fires a trigger of the model's Animator | Dispara um gatilho do Animator do modelo
 param(name: text): num | Reads a parameter of the model's Animator | Lê um parâmetro do Animator do modelo

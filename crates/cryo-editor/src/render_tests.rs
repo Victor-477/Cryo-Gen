@@ -1,11 +1,12 @@
 //! Pictures drawn by the renderer without a window (see `offscreen.rs`), and what must be seen in them.
 
 use crate::decal::{on_surface, Decal};
-use crate::assets::{finish_map, model_of, Assets, FinishPart, Material, SubMesh, TextureData};
+use crate::assets::{finish_map, model_of, Assets, FinishPart, Material, ModelData, Part, SubMesh, TextureData};
 use crate::fx::Sprite;
+use crate::morph::{measure, turn_normals, Bend, Morph, Stage as MorphStage};
 use crate::offscreen::{camera, Canvas, Picture};
 use crate::render::{Edges, Painted, Quality, RenderFrame};
-use crate::scene::{LightKind, Scene, Shape};
+use crate::scene::{LightKind, MeshRenderer, Scene, Shape};
 use crate::skel::{Channel, SkClip, Skeleton, Skin, SkinData, Target};
 use glam::{Mat4, Quat, Vec2, Vec3};
 use std::sync::Arc;
@@ -86,7 +87,7 @@ impl Stage {
 fn square(half: Vec2, material: Material) -> SubMesh {
     let corner = |x: f32, y: f32| [x * half.x, y * half.y, 0.0, 0.0, 0.0, 1.0, x * 0.5 + 0.5, 0.5 - y * 0.5];
     let vertices = [corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)].concat();
-    SubMesh { vertices, indices: vec![0, 1, 2, 0, 2, 3], skin: None, material }
+    SubMesh { vertices, indices: vec![0, 1, 2, 0, 2, 3], skin: None, bends: vec![], material }
 }
 
 /// A relief map of something that sticks out: its upper half looks up, and the lower one down.
@@ -295,21 +296,14 @@ fn ribbon(skeleton: &mut Skeleton, joints: usize, y: f32, color: [f32; 3]) -> Su
     let inverse_bind = (0..joints).map(|i| Mat4::from_translation(-Vec3::new(i as f32 * STEP, y, 0.0))).collect();
     skeleton.skins.push(Skin { joints: (first..first + joints).collect(), inverse_bind });
     let vertices = skin.positions.iter().flat_map(|p| [p.x, p.y, p.z, 0.0, 0.0, 1.0, 0.0, 0.0]).collect();
-    SubMesh { vertices, indices, skin: Some(Arc::new(skin)), material: Material { color, ..Default::default() } }
+    SubMesh { vertices, indices, skin: Some(Arc::new(skin)), bends: vec![], material: Material { color, ..Default::default() } }
 }
 
 #[test]
 fn the_card_poses_long_skeletons_like_the_processor() {
     let Some(mut s) = Stage::sized(240, 180) else { return };
     s.scene.ambient = [1.0; 3];
-    let mut skeleton = Skeleton {
-        names: vec![],
-        rest: vec![],
-        parents: vec![],
-        order: vec![],
-        skins: vec![],
-        clips: vec![SkClip { name: "Curl".into(), duration: 1.0, channels: vec![] }],
-    };
+    let mut skeleton = Skeleton { clips: vec![SkClip { name: "Curl".into(), duration: 1.0, channels: vec![] }], ..Default::default() };
     let subs = vec![ribbon(&mut skeleton, 100, 0.0, [1.0, 0.2, 0.2]), ribbon(&mut skeleton, 70, -0.6, [0.2, 0.2, 1.0])];
     let mut model = model_of(subs).unwrap();
     model.skeleton = Some(Arc::new(skeleton));
@@ -334,6 +328,158 @@ fn the_card_poses_long_skeletons_like_the_processor() {
     let other = |a: &Picture, b: &Picture| a.rgb.iter().zip(&b.rgb).filter(|(a, b)| (0..3).any(|i| a[i].abs_diff(b[i]) > 8)).count();
     assert!(other(&card, &still) > 1000, "the clip bends them");
     assert!(other(&card, &processor) < 20, "{} pixels are different", other(&card, &processor));
+}
+
+/// A sheet of 48 x 48 small squares facing +Z, 1.2 m wide, with four morphs: "Hill" pulls its middle,
+/// "Ear" only the upper rows, "Door" its right half, slowly at first and then fast; and "Slide" takes all
+/// of it a metre to the right.
+fn sheet(material: Material) -> ModelData {
+    const N: usize = 48;
+    let place = |i: usize| Vec3::new((i % (N + 1)) as f32, (i / (N + 1)) as f32, 0.0) * (1.2 / N as f32) - Vec3::new(0.6, 0.6, 0.0);
+    let places: Vec<Vec3> = (0..(N + 1) * (N + 1)).map(place).collect();
+    let square = |i: usize| {
+        let a = (i % N + i / N * (N + 1)) as u32;
+        let b = a + N as u32 + 1;
+        [a, a + 1, b + 1, a, b + 1, b]
+    };
+    let mut part = Part {
+        normals: vec![Vec3::Z; places.len()],
+        uvs: places.iter().map(|p| Vec2::new(p.x, p.y) * 4.0).collect(),
+        indices: (0..N * N).flat_map(square).collect(),
+        places,
+        ..Default::default()
+    };
+    let moves = |part: &Part, to: &dyn Fn(Vec3) -> Vec3| {
+        let mut moves: Vec<[Vec3; 2]> = part.places.iter().map(|p| [to(*p), Vec3::ZERO]).collect();
+        turn_normals(&part.places, &part.normals, &part.indices, &mut moves);
+        moves
+    };
+    let hill = moves(&part, &|p| Vec3::Z * 0.5 * (-p.length_squared() * 12.0).exp());
+    let ear = moves(&part, &|p| Vec3::new(0.0, 0.3, 0.4) * ((p.y - 0.2) * 2.5).max(0.0));
+    let door = [0.1, 1.0].map(|k| moves(&part, &|p| Vec3::Z * k * p.x.max(0.0)));
+    let slide = moves(&part, &|_| Vec3::X);
+    part.bend(0, MorphStage::ONLY, hill);
+    part.bend(1, MorphStage::ONLY, ear);
+    let rest = door[0].iter().zip(&door[1]).map(|(a, b)| [b[0] - a[0], b[1] - a[1]]).collect();
+    for (stage, moves) in MorphStage::at(&[0.5, 1.0]).into_iter().zip([door[0].clone(), rest]) {
+        part.bend(2, stage, moves);
+    }
+    part.bend(3, MorphStage::ONLY, slide);
+    assert!(part.bends[1].first > 1000 && part.bends.len() == 5, "only a part of the corners move");
+    with_morphs(vec![part.done(&[], material)], Skeleton::default(), &["Hill", "Ear", "Door", "Slide"])
+}
+
+fn with_morphs(subs: Vec<SubMesh>, mut skeleton: Skeleton, names: &[&str]) -> ModelData {
+    skeleton.morphs = names.iter().map(|n| Morph { name: n.to_string(), ..Default::default() }).collect();
+    measure(&mut skeleton, &subs);
+    ModelData { skeleton: Some(Arc::new(skeleton)), ..model_of(subs).unwrap() }
+}
+
+impl Stage {
+    fn put(&mut self, name: &str, model: ModelData, at: Vec3, morphs: &[(&str, f32)]) -> u64 {
+        self.assets.overrides.insert(name.to_string(), Arc::new(model));
+        let id = self.shape(Shape::Cube, at, Vec3::ONE);
+        let mesh = self.scene.get_mut(id).unwrap().mesh.as_mut().unwrap();
+        mesh.model = Some(name.to_string());
+        mesh.morphs = morphs.iter().map(|(name, w)| (name.to_string(), *w)).collect();
+        id
+    }
+
+    /// The same picture, but with these models put in their poses by the processor.
+    fn by_the_processor(&mut self, models: &[u64]) -> Picture {
+        for id in models {
+            let mesh = self.scene.get(*id).unwrap().mesh.clone().unwrap();
+            let base = self.assets.model(mesh.model.as_ref().unwrap()).unwrap();
+            let posed = self.assets.posed(*id, &base, &mesh, None);
+            assert!(posed.subs.iter().all(|s| s.bends.is_empty() && s.skin.is_none()));
+            let name = format!("posed {id}");
+            self.assets.overrides.insert(name.clone(), posed);
+            let mesh = self.scene.get_mut(*id).unwrap().mesh.as_mut().unwrap();
+            *mesh = MeshRenderer { model: Some(name), color: mesh.color, ..MeshRenderer::primitive(Shape::Cube) };
+        }
+        self.draw()
+    }
+}
+
+/// How many pixels are not the same.
+fn unlike(a: &Picture, b: &Picture) -> usize {
+    a.rgb.iter().zip(&b.rgb).filter(|(a, b)| (0..3).any(|i| a[i].abs_diff(b[i]) > 8)).count()
+}
+
+#[test]
+fn the_card_bends_meshes_like_the_processor() {
+    let Some(mut s) = Stage::sized(480, 240) else { return };
+    s.scene.ambient = [0.2; 3];
+    s.sun(Vec3::new(1.0, -0.6, -1.0), 1.0);
+    s.shape(Shape::Cube, Vec3::new(0.0, 0.0, -0.8), Vec3::new(9.0, 6.0, 0.1));
+    let look = || Material { color: [1.0, 0.5, 0.3], ..Default::default() };
+    // three copies of the same model, each with its own weights, and one that nothing bends
+    let weights: [&[(&str, f32)]; 4] = [&[("Hill", 1.0)], &[("Ear", 0.8), ("Hill", -0.5)], &[], &[("Door", 0.75), ("Ear", 0.4)]];
+    let ids: Vec<u64> = weights.iter().enumerate().map(|(i, w)| s.put("sheet", sheet(look()), Vec3::new(i as f32 * 1.3 - 1.95, 0.0, 0.0), w)).collect();
+    s.eye = Vec3::new(0.0, 0.8, 3.4);
+    let frame = s.frame();
+    let sheets: Vec<bool> = frame.items.iter().filter(|i| ids.contains(&i.id)).map(|i| i.morphs.is_some()).collect();
+    assert_eq!(sheets, [true, true, false, true], "bent on the card");
+    let card = s.canvas.draw(&frame);
+    card.keep("morphs");
+    let calls = s.canvas.renderer.stats.calls;
+    let processor = s.by_the_processor(&ids);
+    processor.keep("morphs_by_the_processor");
+    assert!(s.canvas.renderer.stats.calls > calls * 2, "all four in one call for each view");
+    assert!(unlike(&card, &processor) < 30, "{} pixels are different", unlike(&card, &processor));
+    // and it is not that nothing happens
+    ids.iter().for_each(|id| s.scene.get_mut(*id).unwrap().mesh.as_mut().unwrap().model = Some("sheet".into()));
+    let still = s.draw();
+    assert!(unlike(&card, &still) > 3000, "{}", unlike(&card, &still));
+}
+
+#[test]
+fn morphs_go_before_the_bones() {
+    let Some(mut s) = Stage::sized(240, 180) else { return };
+    s.scene.ambient = [1.0; 3];
+    let mut skeleton = Skeleton { clips: vec![SkClip { name: "Curl".into(), duration: 1.0, channels: vec![] }], ..Default::default() };
+    let mut strip = ribbon(&mut skeleton, 60, 0.0, [1.0, 0.2, 0.2]);
+    let corners = strip.vertices.len() / 8;
+    // its last half gets wider
+    let wider = (0..corners).map(|i| [if i % 2 == 0 && i > corners / 2 { Vec3::NEG_Y * 0.3 } else { Vec3::ZERO }, Vec3::ZERO]).collect();
+    strip.bends.extend(Bend::new(0, MorphStage::ONLY, wider, 1e-5));
+    let mut model = with_morphs(vec![strip], skeleton, &["Wide"]);
+    assert!((model.skeleton.as_ref().unwrap().morphs[0].reach - 0.3).abs() < 1e-4);
+    model.half = Vec3::splat(1.0);
+    let id = s.put("strip", model, Vec3::new(-0.5, -0.4, 0.0), &[("Wide", 1.0)]);
+    s.scene.get_mut(id).unwrap().mesh.as_mut().unwrap().play_animation("Curl", false);
+    let card = s.draw();
+    card.keep("morphs_and_bones");
+    s.scene.get_mut(id).unwrap().mesh.as_mut().unwrap().morphs.clear();
+    let thin = s.draw();
+    s.scene.get_mut(id).unwrap().mesh.as_mut().unwrap().morphs = [("Wide".to_string(), 1.0)].into();
+    let processor = s.by_the_processor(&[id]);
+    assert!(unlike(&card, &thin) > 500, "{}", unlike(&card, &thin));
+    assert!(unlike(&card, &processor) < 20, "{} pixels are different", unlike(&card, &processor));
+}
+
+#[test]
+fn what_bends_leaves_no_trail() {
+    let Some(mut s) = Stage::sized(240, 160) else { return };
+    s.scene.ambient = [1.0; 3];
+    let tiles = |a, b| Material { texture: Some(halves(a, b)), ..Default::default() };
+    s.model("wall", vec![tiled(Vec2::new(5.0, 3.0), 20.0, tiles([60, 70, 60], [90, 80, 100]))], Vec3::new(0.0, 0.0, -1.0));
+    let id = s.put("sheet", sheet(tiles([250, 250, 250], [200, 60, 40])), Vec3::ZERO, &[]);
+    // the same way, once with the whole thing and once with a morph
+    let last = |s: &mut Stage, by_morph: bool| {
+        let mut picture = None;
+        for i in 0..24 {
+            let x = i as f32 * 0.05 - 0.6;
+            let e = s.scene.get_mut(id).unwrap();
+            e.position.x = if by_morph { -0.6 } else { x };
+            e.mesh.as_mut().unwrap().morphs = [("Slide".to_string(), if by_morph { x + 0.6 } else { 0.0 })].into();
+            picture = Some(s.next(by_morph as u64 + 1));
+        }
+        picture.unwrap()
+    };
+    let (whole, bent) = (last(&mut s, false), last(&mut s, true));
+    bent.keep("morph_trail");
+    assert!(off(&whole, &bent) < 1.0, "{}", off(&whole, &bent));
 }
 
 /// A wide floor under a sun that comes from the left, seen from a person's height.

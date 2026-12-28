@@ -789,6 +789,9 @@ fn the_inspector_fits_a_small_window() {
     crate::outpost::create(&dir).unwrap();
     let mut b = Bot::on(dir, None);
     b.size = egui::vec2(1280.0, 800.0);
+    b.st().add_face_example();
+    let face = b.st().selected.and_then(|id| b.st().scene.get_mut(id)).and_then(|e| e.mesh.as_mut()).unwrap();
+    face.morphs = [("Open".to_string(), 0.5), ("Blink".to_string(), 1.0)].into();
     b.frames(2);
     let mut wrong = std::collections::BTreeSet::new();
     for lang in crate::i18n::Lang::ALL {
@@ -2089,4 +2092,154 @@ fn every_symbol_of_the_editor_can_be_drawn() {
         }
     }
     assert!(missing.is_empty(), "{missing:#?}");
+}
+
+#[test]
+fn a_face_of_the_example_speaks_in_the_timeline() {
+    let mut b = Bot::new("face");
+    b.st().add_face_example();
+    b.frames(4);
+    let id = b.st().selected.unwrap();
+    assert_eq!(b.errors(), Vec::<String>::new());
+    let open = |b: &mut Bot| b.st().morphs_now(id).iter().find(|m| m.0.text() == "Open").unwrap().1;
+    let own = |b: &mut Bot| b.st().scene.get(id).unwrap().mesh.as_ref().unwrap().morphs.clone();
+    assert!(b.sees("☺ Open") && b.sees("+ Morph…") && open(&mut b) == 0.0);
+    // the preview says it aloud and moves the mouth, and gives the scene back
+    b.click("▶ Preview");
+    let mut most = 0.0f32;
+    for _ in 0..60 {
+        b.frame(vec![]);
+        most = most.max(open(&mut b));
+    }
+    assert!(most > 0.5, "{most}");
+    assert!(b.st().timeline.sound.as_ref().is_some_and(|a| a.played == 1));
+    assert!(b.sees("“Hello!”") || b.sees("“I am a face made of morphs.”"));
+    b.click("◀ Leave the preview");
+    assert!(own(&mut b).is_empty() && b.st().timeline.sound.is_none());
+    // from the middle of a sentence it is heard too
+    b.st().timeline_seek(2.0);
+    b.frame(vec![]);
+    b.click("▶ Preview");
+    b.frame(vec![]);
+    assert!(b.st().timeline.sound.as_ref().is_some_and(|a| a.played == 1));
+    b.click("◀ Leave the preview");
+    // another one says nothing new: it is the same speech
+    b.st().add_face_example();
+    b.frames(2);
+    assert_eq!(b.st().scene.animations.iter().filter(|c| c.name == "Speech").count(), 1);
+    // and when who said it is gone, the speech goes to the new one
+    let other = b.st().selected.unwrap();
+    b.st().scene.remove(id);
+    b.st().scene.remove(other);
+    b.st().add_face_example();
+    let new = b.st().selected.unwrap();
+    let st = b.st();
+    assert!(st.scene.animations[st.timeline.clip].name == "Speech" && st.scene.animations[st.timeline.clip].tracks.iter().all(|t| t.entity == new));
+    b.frames(2);
+    assert_eq!(b.errors(), Vec::<String>::new());
+}
+
+#[test]
+fn expressions_set_by_hand_become_keys() {
+    let mut b = Bot::new("face_keys");
+    b.st().add_face_example();
+    let id = b.st().selected.unwrap();
+    let mut clip = crate::anim::Clip::new("Mood");
+    clip.duration = 2.0;
+    let st = b.st();
+    st.scene.animations = vec![clip];
+    st.timeline.clip = 0;
+    b.frames(3);
+    let set = |b: &mut Bot, name: &str, weight: f32| _ = b.st().scene.get_mut(id).unwrap().mesh.as_mut().unwrap().morphs.insert(name.into(), weight);
+    let keys = |b: &mut Bot, name: &str| -> Vec<(f32, f32)> {
+        let tracks = &b.st().scene.animations[0].tracks;
+        tracks.iter().filter(|t| t.property == crate::anim::Property::morph(name)).flat_map(|t| &t.keys).map(|k| (k.t, k.value[0])).collect()
+    };
+    // two that were set in the Inspector, at once
+    set(&mut b, "Smile", 0.7);
+    set(&mut b, "Angry", 0.2);
+    b.frame(vec![]);
+    b.click("+ Morph…");
+    b.frame(vec![]);
+    b.click("The 2 set by hand");
+    b.frame(vec![]);
+    assert_eq!((keys(&mut b, "Smile"), keys(&mut b, "Angry")), (vec![(0.0, 0.7)], vec![(0.0, 0.2)]));
+    assert!(!b.sees("The 2 set by hand"), "the menu closed");
+    // one by its name, at another instant: how much there is of it now, also from the clip of the model
+    b.st().timeline_seek(1.0);
+    b.frame(vec![]);
+    let m = b.st().scene.get_mut(id).unwrap().mesh.as_mut().unwrap();
+    (m.animation, m.anim_loop, m.anim.time) = ("Laugh".into(), false, 0.15);
+    b.frame(vec![]);
+    b.click("+ Morph…");
+    b.frame(vec![]);
+    b.click("Open");
+    b.frame(vec![]);
+    let open = keys(&mut b, "Open");
+    assert!(open.len() == 1 && open[0].0 == 1.0 && open[0].1 > 0.5, "{open:?}");
+    // a slider moved in the preview has a key to be recorded, like anything else
+    set(&mut b, "Smile", 0.1);
+    b.frame(vec![]);
+    b.click("◆ Record key");
+    b.frame(vec![]);
+    assert_eq!(keys(&mut b, "Smile"), vec![(0.0, 0.7), (1.0, 0.1)]);
+    b.click("◀ Leave the preview");
+    assert_eq!(b.st().scene.get(id).unwrap().mesh.as_ref().unwrap().morphs.get("Smile"), Some(&0.7));
+    // and all of it is kept in the file
+    let scene = &b.st().scene;
+    let again = Scene::from_json(&scene.to_json()).unwrap();
+    assert!(again.animations == scene.animations && again.get(id).unwrap().mesh.as_ref().unwrap().morphs == scene.get(id).unwrap().mesh.as_ref().unwrap().morphs);
+}
+
+#[test]
+fn the_inspector_gives_a_morph_back_to_the_clips() {
+    let mut b = Bot::new("face_rows");
+    b.size = egui::vec2(1280.0, 800.0);
+    b.st().add_face_example();
+    let id = b.st().selected.unwrap();
+    let morphs = |b: &mut Bot| b.st().scene.get(id).unwrap().mesh.as_ref().unwrap().morphs.clone();
+    b.st().scene.get_mut(id).unwrap().mesh.as_mut().unwrap().morphs = [("Open".to_string(), 0.5), ("Blink".to_string(), 1.0)].into();
+    b.frames(3);
+    // what egui leaves outside of the panel is not even drawn
+    let at = |b: &Bot, text: &str, y: f32| b.texts.iter().find(|(t, r)| t == text && r.left() > 1000.0 && (y == 0.0 || (r.center().y - y).abs() < 8.0)).map(|(_, r)| *r);
+    let row = at(&b, "Blink", 0.0).expect("a row for each morph");
+    assert!(at(&b, "1.00", row.center().y).is_some(), "how much there is of it");
+    let back = at(&b, "✖", row.center().y).expect("the button of the row fits in the panel");
+    b.click_at(back.center());
+    b.frame(vec![]);
+    assert_eq!(morphs(&mut b).into_keys().collect::<Vec<_>>(), ["Open"]);
+    // its slider, from there to its end
+    let row = at(&b, "Open", 0.0).unwrap();
+    b.click_at(egui::pos2(at(&b, "0.50", row.center().y).unwrap().left() - 14.0, row.center().y));
+    b.frame(vec![]);
+    assert!(morphs(&mut b)["Open"] > 0.9, "{:?}", morphs(&mut b));
+}
+
+#[test]
+fn a_mouth_follows_a_recording() {
+    let mut b = Bot::new("face_voice");
+    b.st().add_face_example();
+    let id = b.st().selected.unwrap();
+    let mut clip = crate::anim::Clip::new("Line");
+    clip.duration = 1.0;
+    clip.markers.push(crate::anim::Marker { t: 0.5, action: crate::anim::Action::Sound { file: "sounds/Speech.wav".into(), volume: 1.0 } });
+    // a key before the voice stays, and the ones under it go away
+    let track = clip.track_mut(id, crate::anim::Property::morph("Open"));
+    track.set_key(0.1, [0.9, 0.0, 0.0]);
+    track.set_key(0.8, [0.123, 0.0, 0.0]);
+    let st = b.st();
+    st.scene.animations = vec![clip];
+    (st.timeline.clip, st.timeline.selected_marker, st.selected) = (0, Some(0), None);
+    b.frames(3);
+    b.click("☺ Mouth…");
+    b.frame(vec![]);
+    assert!(b.sees("Talking Face"), "the only one that has a mouth");
+    b.click("Open");
+    b.frames(2);
+    let clip = &b.st().scene.animations[0];
+    let keys = &clip.tracks[0].keys;
+    assert!(clip.tracks.len() == 1 && keys.len() > 20 && keys[0].t == 0.1 && keys[1].t == 0.5, "{keys:?}");
+    assert!(keys.iter().all(|k| k.value[0] != 0.123) && keys.windows(2).all(|k| k[0].t < k[1].t));
+    assert!(clip.duration > 6.0, "it is as long as the voice: {}", clip.duration);
+    assert_eq!(b.errors(), Vec::<String>::new());
 }

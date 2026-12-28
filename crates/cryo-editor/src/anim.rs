@@ -7,6 +7,8 @@
 use crate::scene::Scene;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::sync::Mutex;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Property {
@@ -16,11 +18,55 @@ pub enum Property {
     Color,
     /// Camera field of view (uses the first component).
     Fov,
+    /// How much of a morph of its model there is (the first component). The second one is 1 when
+    /// nothing was set by hand, and the clips of the model move it.
+    Morph(Name),
 }
 
 impl Property {
+    /// What objects have, whatever their model is.
     pub const ALL: [Property; 5] =
         [Property::Position, Property::Rotation, Property::Scale, Property::Color, Property::Fov];
+
+    pub fn morph(name: &str) -> Property {
+        Property::Morph(Name::new(name))
+    }
+
+    /// What each of its numbers is called.
+    pub fn parts(self) -> &'static [&'static str] {
+        match self {
+            Property::Color => &["R", "G", "B"],
+            Property::Fov | Property::Morph(_) => &[""],
+            _ => &["X", "Y", "Z"],
+        }
+    }
+}
+
+/// A name that the program keeps only once, and passes around as easily as a number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+pub struct Name(&'static str);
+
+impl Name {
+    pub fn new(text: &str) -> Name {
+        static ALL: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+        let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(name) = all.get(text) {
+            return Name(name);
+        }
+        let name: &'static str = Box::leak(text.into());
+        all.insert(name);
+        Name(name)
+    }
+
+    pub fn text(self) -> &'static str {
+        self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for Name {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Name, D::Error> {
+        Ok(Name::new(&String::deserialize(d)?))
+    }
 }
 
 /// How the value moves from one key to the next.
@@ -345,6 +391,10 @@ pub fn read_property(scene: &Scene, entity: u64, property: Property) -> Option<[
         Property::Scale => e.scale.to_array(),
         Property::Color => e.mesh.as_ref()?.color,
         Property::Fov => [e.camera.as_ref()?.fov, 0.0, 0.0],
+        Property::Morph(name) => match e.mesh.as_ref().filter(|m| m.model.is_some())?.morphs.get(name.text()) {
+            Some(weight) => [*weight, 0.0, 0.0],
+            None => [0.0, 1.0, 0.0],
+        },
     })
 }
 
@@ -363,6 +413,14 @@ pub fn write_property(scene: &mut Scene, entity: u64, property: Property, v: [f3
         Property::Fov => {
             if let Some(c) = &mut e.camera {
                 c.fov = v[0].clamp(5.0, 170.0);
+            }
+        }
+        Property::Morph(name) => {
+            let Some(m) = &mut e.mesh else { return };
+            match m.morphs.get_mut(name.text()) {
+                _ if v[1] > 0.5 => _ = m.morphs.remove(name.text()),
+                Some(weight) => *weight = v[0],
+                None => _ = m.morphs.insert(name.text().into(), v[0]),
             }
         }
     }

@@ -4,6 +4,7 @@ use glam::{Mat3, Mat4, Vec2, Vec3};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use crate::morph::{self, Bend, Morph, Stage};
 use crate::skel::{Channel, SkClip, Skeleton, Skin, SkinData, Target};
 use crate::texcomp::HOLE;
 use std::sync::Arc;
@@ -59,6 +60,8 @@ pub struct SubMesh {
     pub indices: Vec<u32>,
     /// Joints and weights, when the sub-mesh follows a skeleton.
     pub skin: Option<Arc<SkinData>>,
+    /// What each morph does to it, before the skeleton moves it.
+    pub bends: Vec<Bend>,
     pub material: Material,
 }
 
@@ -129,7 +132,7 @@ pub struct ModelData {
     pub id: u64,
     /// Changes when the vertices change (animated models keep their id).
     pub version: u64,
-    /// Joints and animation clips of a rigged glTF model.
+    /// Joints, morphs and animation clips.
     pub skeleton: Option<Arc<Skeleton>>,
     pub subs: Vec<SubMesh>,
     pub center: Vec3,
@@ -139,6 +142,13 @@ pub struct ModelData {
     pub lods: Vec<Arc<ModelData>>,
     /// Height field of a terrain (`.terrain` models), for its collider.
     pub terrain: Option<Arc<crate::terrain::Heightfield>>,
+}
+
+impl ModelData {
+    /// Whether bones move some of it.
+    pub fn has_bones(&self) -> bool {
+        self.skeleton.as_ref().is_some_and(|sk| !sk.skins.is_empty())
+    }
 }
 
 /// Cache of assets loaded from disk (CPU side; the GPU side is filled by the renderer).
@@ -154,10 +164,20 @@ pub struct Assets {
     pub errors: Vec<String>,
     /// Animated models in their current pose, per entity.
     posed: HashMap<u64, (PoseKey, Arc<ModelData>)>,
-    joint_mats: HashMap<u64, (PoseKey, Arc<Vec<Vec<Mat4>>>)>,
+    card_poses: HashMap<u64, (PoseKey, CardPose)>,
 }
 
 type PoseKey = u64;
+
+/// What the graphics card poses a model with.
+#[derive(Clone)]
+pub struct CardPose {
+    /// The matrices of its joints, by skin.
+    pub joints: Arc<Vec<Vec<Mat4>>>,
+    /// The weights of its morphs, if any of them does something.
+    pub morphs: Option<Arc<Vec<f32>>>,
+}
+
 /// The picture of a decal and its relief.
 type DecalPictures = (Option<Arc<TextureData>>, Option<Arc<TextureData>>);
 
@@ -242,7 +262,7 @@ impl Assets {
         if let Some(c) = cache {
             crate::texcomp::set_cache_dir(c);
         }
-        Assets { project_dir, models: HashMap::new(), textures: HashMap::new(), decals: HashMap::new(), overrides: HashMap::new(), errors: vec![], posed: HashMap::new(), joint_mats: HashMap::new() }
+        Assets { project_dir, models: HashMap::new(), textures: HashMap::new(), decals: HashMap::new(), overrides: HashMap::new(), errors: vec![], posed: HashMap::new(), card_poses: HashMap::new() }
     }
 
     /// A model already loaded (never loads anything).
@@ -262,6 +282,7 @@ impl Assets {
                 register_clips(rel, &m);
                 let m = Arc::new(m);
                 crate::ragdoll::remember(&self.project_dir.join(rel), &m);
+                crate::skel::remember(&self.project_dir.join(rel), m.skeleton.clone());
                 Some(m)
             }
             Err(e) => {
@@ -318,32 +339,40 @@ impl Assets {
             .unwrap_or_default()
     }
 
-    /// The joint matrices of the entity's current pose, for skinning on the graphics card.
+    /// Names of the morphs of a model.
+    pub fn morph_names(&mut self, rel: &str) -> Vec<String> {
+        let model = self.model(rel);
+        model.iter().filter_map(|m| m.skeleton.as_ref()).flat_map(|sk| &sk.morphs).map(|m| m.name.clone()).collect()
+    }
+
+    /// The entity's current pose, for the graphics card to put the model in it.
     /// `None` for models without a skeleton, or with more joints than the shader takes.
     /// `world` lets inverse kinematics look at the scene (feet on the ground).
-    pub fn pose_matrices(
+    pub fn card_pose(
         &mut self,
         entity: u64,
         base: &Arc<ModelData>,
         m: &crate::scene::MeshRenderer,
         world: Option<&crate::pose::World>,
-    ) -> Option<Arc<Vec<Vec<Mat4>>>> {
+    ) -> Option<CardPose> {
         let sk = base.skeleton.as_ref()?;
         if sk.skins.iter().any(|s| s.joints.len() > crate::render::MAX_JOINTS) {
             return None;
         }
         let key = crate::pose::key(base.id, m, world);
-        if let Some((k, mats)) = self.joint_mats.get(&entity) {
-            if *k == key {
-                return Some(mats.clone());
-            }
+        if let Some((_, pose)) = self.card_poses.get(&entity).filter(|(k, _)| *k == key) {
+            return Some(pose.clone());
         }
-        let mats = Arc::new(sk.skin_matrices(&crate::pose::globals(sk, m, world)));
-        if self.joint_mats.len() > 2048 {
-            self.joint_mats.clear();
+        let weights = crate::pose::morphs(sk, m);
+        let pose = CardPose {
+            joints: Arc::new(sk.skin_matrices(&crate::pose::globals(sk, m, world))),
+            morphs: weights.iter().any(|w| *w != 0.0).then(|| Arc::new(weights)),
+        };
+        if self.card_poses.len() > 2048 {
+            self.card_poses.clear();
         }
-        self.joint_mats.insert(entity, (key, mats.clone()));
-        Some(mats)
+        self.card_poses.insert(entity, (key, pose.clone()));
+        Some(pose)
     }
 
     /// The model in the pose asked by the entity's mesh component (skeletal animation).
@@ -357,16 +386,24 @@ impl Assets {
             None => (next_id(), 0),
         };
         let mats = sk.skin_matrices(&crate::pose::globals(sk, m, world));
+        let weights = crate::pose::morphs(sk, m);
         let subs = base
             .subs
             .iter()
             .map(|s| {
                 let mut vertices = s.vertices.clone();
-                if let Some(skin) = &s.skin {
-                    skin.apply(&mats, &mut vertices);
+                match (&s.skin, morph::sum(&s.bends, &weights, vertices.len() / 8)) {
+                    (Some(skin), Some(moves)) => skin.bent(&moves).apply(&mats, &mut vertices),
+                    (Some(skin), None) => skin.apply(&mats, &mut vertices),
+                    (None, Some(moves)) => {
+                        for (v, m) in vertices.chunks_exact_mut(8).zip(moves) {
+                            v.iter_mut().zip(m[0].to_array().into_iter().chain(m[1].to_array())).for_each(|(v, by)| *v += by);
+                        }
+                    }
+                    (None, None) => {}
                 }
                 // already in its pose: drawn like any static mesh
-                SubMesh { vertices, indices: s.indices.clone(), skin: None, material: s.material.clone() }
+                SubMesh { vertices, indices: s.indices.clone(), skin: None, bends: vec![], material: s.material.clone() }
             })
             .collect();
         let model = Arc::new(ModelData {
@@ -492,8 +529,11 @@ pub fn load_model(path: &Path) -> Result<ModelData, String> {
         model.terrain = terrain;
         return Ok(model);
     }
-    if model.subs.iter().any(|s| s.skin.is_some()) {
-        model.skeleton = skeleton.map(Arc::new);
+    if model.subs.iter().any(|s| s.skin.is_some() || !s.bends.is_empty()) {
+        model.skeleton = skeleton.map(|mut sk| {
+            morph::measure(&mut sk, &model.subs);
+            Arc::new(sk)
+        });
     }
     if model.triangles > 2500 {
         // detailed models get two simpler versions for when they are far away; animated ones keep
@@ -591,96 +631,181 @@ pub fn simplify(model: &ModelData, cells: f32) -> Option<ModelData> {
                 indices.extend_from_slice(&[a, b, c]);
             }
         }
-        subs.push(SubMesh { vertices, indices, skin, material: s.material.clone() });
+        let of: Vec<f32> = acc.iter().map(|(_, n)| *n).collect();
+        let bends = s.bends.iter().filter_map(|b| b.merged(&remap, &of)).collect();
+        subs.push(SubMesh { vertices, indices, skin, bends, material: s.material.clone() });
     }
     let mut lod = model_of(subs).ok()?;
     lod.skeleton = model.skeleton.clone();
     Some(lod)
 }
 
-/// Reads the node tree, the skins and the animation clips of a glTF document.
-fn load_skeleton(doc: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Option<Skeleton> {
-    if doc.skins().count() == 0 {
-        return None;
+/// What moves in a glTF file.
+#[derive(Default)]
+struct Movers {
+    skeleton: Skeleton,
+    /// Of each mesh, which morph each of its targets is.
+    targets: Vec<Vec<usize>>,
+    /// The nodes that take their mesh along as it is, like eyes that hang from the head: the skin made
+    /// for them, and which of its joints each one is.
+    whole: HashMap<usize, (usize, u16)>,
+}
+
+/// The names that a program gave to the morphs of a mesh.
+fn target_names(mesh: &gltf::Mesh) -> Vec<String> {
+    let of = |extras: &gltf::json::Extras| {
+        let notes: serde_json::Value = serde_json::from_str(extras.as_ref()?.get()).ok()?;
+        Some(notes.get("targetNames")?.as_array()?.iter().map(|n| n.as_str().unwrap_or_default().trim().to_string()).collect())
+    };
+    of(mesh.extras()).or_else(|| mesh.primitives().find_map(|p| of(p.extras()))).unwrap_or_default()
+}
+
+/// The morphs of a glTF file, and which one each target of each mesh is. Targets with the same name in
+/// different meshes are the same morph: the teeth go along with the mouth.
+fn read_morphs(doc: &gltf::Document) -> (Vec<Morph>, Vec<Vec<usize>>) {
+    let count = |mesh: &gltf::Mesh| mesh.primitives().map(|p| p.morph_targets().len()).max().unwrap_or(0);
+    let several = doc.meshes().filter(|m| count(m) > 0).count() > 1;
+    let mut all: Vec<Morph> = vec![];
+    let mut targets: Vec<Vec<usize>> = vec![];
+    for mesh in doc.meshes() {
+        let names = target_names(&mesh);
+        let mut own: Vec<usize> = vec![];
+        for i in 0..count(&mesh) {
+            let name = names.get(i).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| match mesh.name() {
+                Some(name) if several => format!("{name} {}", i + 1),
+                None if several => format!("Mesh {} {}", mesh.index() + 1, i + 1),
+                _ => format!("Morph {}", i + 1),
+            });
+            own.push(morph_named(&mut all, name, &own));
+        }
+        targets.push(own);
     }
+    let on_nodes = doc.nodes().filter_map(|n| Some((n.mesh()?.index(), n.weights()?)));
+    for (mesh, weights) in doc.meshes().filter_map(|m| Some((m.index(), m.weights()?))).chain(on_nodes) {
+        targets[mesh].iter().zip(weights).for_each(|(k, w)| all[*k].rest = *w);
+    }
+    (all, targets)
+}
+
+/// The place in the list of the morph with this name, put there if it is new. `own` are the ones that
+/// the same mesh already has: two of them do not share a name.
+pub fn morph_named(all: &mut Vec<Morph>, name: String, own: &[usize]) -> usize {
+    let mut free = name.clone();
+    for n in 2.. {
+        match all.iter().position(|m| m.name == free) {
+            Some(i) if own.contains(&i) => free = format!("{name} {n}"),
+            Some(i) => return i,
+            None => break,
+        }
+    }
+    all.push(Morph { name: free, ..Default::default() });
+    all.len() - 1
+}
+
+/// Reads the node tree, the skins, the morphs and the animation clips of a glTF document.
+fn read_movers(doc: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Movers {
     let count = doc.nodes().count();
-    let mut rest = vec![(Vec3::ZERO, glam::Quat::IDENTITY, Vec3::ONE); count];
-    let mut parents = vec![None; count];
-    let mut names = vec![String::new(); count];
+    let mut sk = Skeleton {
+        names: vec![String::new(); count],
+        rest: vec![(Vec3::ZERO, glam::Quat::IDENTITY, Vec3::ONE); count],
+        parents: vec![None; count],
+        ..Default::default()
+    };
     for node in doc.nodes() {
-        names[node.index()] = node.name().unwrap_or_default().to_string();
+        sk.names[node.index()] = node.name().unwrap_or_default().to_string();
         let (t, r, s) = node.transform().decomposed();
-        rest[node.index()] = (Vec3::from_array(t), glam::Quat::from_array(r).normalize(), Vec3::from_array(s));
+        sk.rest[node.index()] = (Vec3::from_array(t), glam::Quat::from_array(r).normalize(), Vec3::from_array(s));
         for child in node.children() {
-            parents[child.index()] = Some(node.index());
+            sk.parents[child.index()] = Some(node.index());
         }
     }
     // parents before children; a malformed file with a cycle simply leaves nodes out
-    let mut order = vec![];
     let mut placed = vec![false; count];
     for _ in 0..count {
-        let before = order.len();
+        let before = sk.order.len();
         for i in 0..count {
-            if !placed[i] && parents[i].map(|p| placed[p]).unwrap_or(true) {
+            if !placed[i] && sk.parents[i].is_none_or(|p| placed[p]) {
                 placed[i] = true;
-                order.push(i);
+                sk.order.push(i);
             }
         }
-        if order.len() == before {
+        if sk.order.len() == before {
             break;
         }
     }
-    let skins = doc
-        .skins()
-        .map(|skin| {
-            let joints: Vec<usize> = skin.joints().map(|j| j.index()).collect();
-            let reader = skin.reader(|b| buffers.get(b.index()).map(|d| &d.0[..]));
-            let mut inverse_bind: Vec<Mat4> = reader
-                .read_inverse_bind_matrices()
-                .map(|it| it.map(|m| Mat4::from_cols_array_2d(&m)).collect())
-                .unwrap_or_default();
-            inverse_bind.resize(joints.len(), Mat4::IDENTITY);
-            Skin { joints, inverse_bind }
-        })
-        .collect();
-    let mut clips = vec![];
+    for skin in doc.skins() {
+        let joints: Vec<usize> = skin.joints().map(|j| j.index()).collect();
+        let reader = skin.reader(|b| buffers.get(b.index()).map(|d| &d.0[..]));
+        let inverse_bind = reader.read_inverse_bind_matrices().map(|it| it.map(|m| Mat4::from_cols_array_2d(&m)).collect());
+        let mut inverse_bind: Vec<Mat4> = inverse_bind.unwrap_or_default();
+        inverse_bind.resize(joints.len(), Mat4::IDENTITY);
+        sk.skins.push(Skin { joints, inverse_bind });
+    }
+    let (morphs, targets) = read_morphs(doc);
+    sk.morphs = morphs;
     for (i, anim) in doc.animations().enumerate() {
-        let mut channels = vec![];
-        let mut duration: f32 = 0.0;
-        for ch in anim.channels() {
-            use gltf::animation::util::ReadOutputs;
-            let reader = ch.reader(|b| buffers.get(b.index()).map(|d| &d.0[..]));
-            let Some(times) = reader.read_inputs() else { continue };
-            let times: Vec<f32> = times.collect();
-            let (target, mut values): (Target, Vec<[f32; 4]>) = match reader.read_outputs() {
-                Some(ReadOutputs::Translations(it)) => (Target::Translation, it.map(|v| [v[0], v[1], v[2], 0.0]).collect()),
-                Some(ReadOutputs::Scales(it)) => (Target::Scale, it.map(|v| [v[0], v[1], v[2], 0.0]).collect()),
-                Some(ReadOutputs::Rotations(it)) => (Target::Rotation, it.into_f32().collect()),
-                _ => continue,
-            };
-            let interpolation = ch.sampler().interpolation();
-            if interpolation == gltf::animation::Interpolation::CubicSpline {
-                // (in-tangent, value, out-tangent) per key: keep the values
-                values = values.chunks_exact(3).map(|c| c[1]).collect();
-            }
-            if times.is_empty() || values.len() < times.len() || times.iter().any(|t| !t.is_finite()) {
-                continue;
-            }
-            duration = duration.max(*times.last().unwrap());
-            channels.push(Channel {
-                node: ch.target().node().index(),
-                target,
-                times,
-                values,
-                step: interpolation == gltf::animation::Interpolation::Step,
-            });
-        }
+        let channels: Vec<Channel> = anim.channels().flat_map(|ch| read_channel(&ch, buffers, &targets)).collect();
         if !channels.is_empty() {
             let name = anim.name().map(|n| n.to_string()).unwrap_or_else(|| format!("Animation {}", i + 1));
-            clips.push(SkClip { name, duration, channels });
+            let duration = channels.iter().filter_map(|c| c.times.last().copied()).fold(0.0, f32::max);
+            sk.clips.push(SkClip { name, duration, channels });
         }
     }
-    Some(Skeleton { names, rest, parents, order, skins, clips })
+    let on_nodes = doc.nodes().filter(|n| n.mesh().is_some() && n.skin().is_none());
+    let whole = carry_whole(&mut sk, on_nodes.map(|n| (n.index(), Mat4::IDENTITY)).collect());
+    Movers { skeleton: sk, targets, whole }
+}
+
+/// What a channel of a glTF animation moves: a node, or each of the morphs of its mesh.
+fn read_channel(ch: &gltf::animation::Channel, buffers: &[gltf::buffer::Data], targets: &[Vec<usize>]) -> Vec<Channel> {
+    use gltf::animation::{util::ReadOutputs, Interpolation};
+    let reader = ch.reader(|b| buffers.get(b.index()).map(|d| &d.0[..]));
+    let (Some(times), Some(outputs)) = (reader.read_inputs(), reader.read_outputs()) else { return vec![] };
+    let times: Vec<f32> = times.collect();
+    let node = ch.target().node();
+    let interpolation = ch.sampler().interpolation();
+    let cubic = interpolation == Interpolation::CubicSpline;
+    let flat = |v: [f32; 3]| [v[0], v[1], v[2], 0.0];
+    let (target, movers, values): (Target, Vec<usize>, Vec<[f32; 4]>) = match outputs {
+        ReadOutputs::Translations(it) => (Target::Translation, vec![node.index()], it.map(flat).collect()),
+        ReadOutputs::Scales(it) => (Target::Scale, vec![node.index()], it.map(flat).collect()),
+        ReadOutputs::Rotations(it) => (Target::Rotation, vec![node.index()], it.into_f32().collect()),
+        ReadOutputs::MorphTargetWeights(it) => {
+            let own = node.mesh().map(|m| targets[m.index()].clone()).unwrap_or_default();
+            (Target::Morph, own, it.into_f32().map(|w| [w, 0.0, 0.0, 0.0]).collect())
+        }
+    };
+    // for each key, the values of all that it moves, and with curves what comes before and after them
+    // (in-tangent, value, out-tangent): only the values are kept
+    let n = movers.len();
+    let per_key = if cubic { n * 3 } else { n };
+    if times.is_empty() || n == 0 || values.len() < times.len() * per_key || times.iter().any(|t| !t.is_finite()) {
+        return vec![];
+    }
+    let at = |i: usize| values.chunks_exact(per_key).map(|key| key[if cubic { n + i } else { i }]).collect();
+    let step = interpolation == Interpolation::Step;
+    movers.iter().enumerate().map(|(i, node)| Channel { node: *node, target, times: times.clone(), values: at(i), step }).collect()
+}
+
+/// Meshes that no skin holds, but that hang from a node that moves (a sword from a hand, eyes from a
+/// head), go along with it as if it were a bone. `nodes`: the ones with such meshes, and where the mesh
+/// is in the space of each. Says which joint of which skin each one that moves is.
+pub fn carry_whole(sk: &mut Skeleton, nodes: Vec<(usize, Mat4)>) -> HashMap<usize, (usize, u16)> {
+    let mut moves = vec![false; sk.names.len()];
+    let bones = sk.skins.iter().flat_map(|s| s.joints.iter().copied());
+    let animated = sk.clips.iter().flat_map(|c| &c.channels).filter(|c| sk.moves(c)).map(|c| c.node);
+    bones.chain(animated).for_each(|i| if let Some(m) = moves.get_mut(i) { *m = true });
+    for i in &sk.order {
+        moves[*i] |= sk.parents[*i].is_some_and(|p| moves[p]);
+    }
+    let nodes: Vec<(usize, Mat4)> = nodes.into_iter().filter(|(i, _)| moves[*i]).collect();
+    let mut out = HashMap::new();
+    for some in nodes.chunks(crate::render::MAX_JOINTS) {
+        out.extend(some.iter().enumerate().map(|(joint, (node, _))| (*node, (sk.skins.len(), joint as u16))));
+        let (joints, inverse_bind) = some.iter().copied().unzip();
+        sk.skins.push(Skin { joints, inverse_bind });
+    }
+    out
 }
 
 /// A model with these parts.
@@ -1027,7 +1152,7 @@ fn load_obj(path: &Path) -> Result<Vec<SubMesh>, String> {
                 .entry(g.material.clone())
                 .or_insert_with(|| materials.get(&g.material).map(|m| m.loaded(&mut picture)).unwrap_or_default())
                 .clone();
-            SubMesh { vertices: g.vertices, indices: g.indices, skin: None, material }
+            SubMesh { vertices: g.vertices, indices: g.indices, skin: None, bends: vec![], material }
         })
         .collect())
 }
@@ -1201,11 +1326,26 @@ impl GltfLooks<'_> {
     }
 }
 
+/// Opens a glTF with its buffers and pictures. Corners without data are all zeros, as morphs that do
+/// not touch a part of the mesh: the standard lets them be, and the library does not.
+fn open_gltf(path: &Path) -> Result<(gltf::Document, Vec<gltf::buffer::Data>, Vec<gltf::image::Data>), gltf::Error> {
+    use gltf::json::validation::{Error, Validate};
+    let gltf::Gltf { document, blob } = gltf::Gltf::from_slice_without_validation(&std::fs::read(path)?)?;
+    let (root, mut wrong) = (document.as_json(), vec![]);
+    root.validate(root, gltf::json::Path::new, &mut |path, error| wrong.push((path(), error)));
+    wrong.retain(|(path, error)| *error != Error::Missing || !(path.0.starts_with("accessors[") && path.0.ends_with("].bufferView")));
+    if !wrong.is_empty() {
+        return Err(gltf::Error::Validation(wrong));
+    }
+    let buffers = gltf::import_buffers(&document, path.parent(), blob)?;
+    let images = gltf::import_images(&document, path.parent(), &buffers)?;
+    Ok((document, buffers, images))
+}
+
 fn load_gltf(path: &Path) -> Result<(Vec<SubMesh>, Option<Skeleton>), String> {
-    let (doc, buffers, images) = gltf::import(path).map_err(|e| tr!("invalid glTF ({e})", "glTF inválido ({e})"))?;
-    let skeleton = load_skeleton(&doc, &buffers);
-    let rest_mats: Vec<Vec<Mat4>> =
-        skeleton.as_ref().map(|s| s.skin_matrices(&s.globals(&s.rest))).unwrap_or_default();
+    let (doc, buffers, images) = open_gltf(path).map_err(|e| tr!("invalid glTF ({e})", "glTF inválido ({e})"))?;
+    let movers = read_movers(&doc, &buffers);
+    let rest_mats = movers.skeleton.skin_matrices(&movers.skeleton.globals(&movers.skeleton.rest));
     let old_relief = doc.images().map(|image| match image.source() {
         gltf::image::Source::Uri { uri, .. } => path.parent().is_some_and(|dir| of_old_examples(&dir.join(uri))),
         _ => false,
@@ -1235,96 +1375,136 @@ fn load_gltf(path: &Path) -> Result<(Vec<SubMesh>, Option<Skeleton>), String> {
             stack.push((child, world));
         }
         let Some(mesh) = node.mesh() else { continue };
-        let normal_mat = Mat3::from_mat4(world).inverse().transpose();
         for prim in mesh.primitives() {
             if prim.mode() != gltf::mesh::Mode::Triangles {
                 continue;
             }
             let reader = prim.reader(|b| buffers.get(b.index()).map(|d| &d.0[..]));
-            let Some(positions) = reader.read_positions() else { continue };
-            let positions: Vec<Vec3> = positions.map(|p| world.transform_point3(Vec3::from_array(p))).collect();
-            let normals: Option<Vec<Vec3>> = reader
-                .read_normals()
-                .map(|it| it.map(|n| (normal_mat * Vec3::from_array(n)).normalize_or_zero()).collect());
+            let Some(places) = reader.read_positions() else { continue };
+            let places: Vec<Vec3> = places.map(Vec3::from_array).collect();
             let GltfLook { material, uv_set, uv } = looks.of(&prim.material());
-            let uvs: Option<Vec<Vec2>> =
-                reader.read_tex_coords(uv_set).map(|t| t.into_f32().map(|p| uv.transform_point2(p.into())).collect());
+            let mut uvs: Vec<Vec2> =
+                reader.read_tex_coords(uv_set).map(|t| t.into_f32().map(|p| uv.transform_point2(p.into())).collect()).unwrap_or_default();
+            uvs.resize(places.len(), Vec2::ZERO);
             let indices: Vec<u32> = match reader.read_indices() {
                 Some(i) => i.into_u32().collect(),
-                None => (0..positions.len() as u32).collect(),
+                None => (0..places.len() as u32).collect(),
             };
-            if indices.iter().any(|i| *i as usize >= positions.len()) {
+            if indices.iter().any(|i| *i as usize >= places.len()) {
                 return Err(tr!("indices out of range in the model", "o modelo usa vértices que não existem"));
             }
-
+            let normals: Vec<Vec3> = reader.read_normals().map(|it| it.map(Vec3::from_array).collect()).unwrap_or_default();
+            let mut part = Part { places, normals, uvs, indices, ..Default::default() };
             // a skinned primitive follows its joints, not its own node
-            if let (Some(skin), Some(joints), Some(weights)) =
-                (node.skin(), reader.read_joints(0), reader.read_weights(0))
-            {
-                let raw: Vec<Vec3> = reader.read_positions().unwrap().map(Vec3::from_array).collect();
-                let joints: Vec<[u16; 4]> = joints.into_u16().collect();
-                let weights: Vec<[f32; 4]> = weights.into_f32().collect();
-                if joints.len() == raw.len() && weights.len() == raw.len() && skin.index() < rest_mats.len() {
-                    let mut raw_normals: Vec<Vec3> =
-                        reader.read_normals().map(|it| it.map(Vec3::from_array).collect()).unwrap_or_default();
-                    if raw_normals.len() != raw.len() {
-                        raw_normals = vec![Vec3::ZERO; raw.len()];
-                        for tri in indices.chunks_exact(3) {
-                            let [a, b, c] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
-                            let n = (raw[b] - raw[a]).cross(raw[c] - raw[a]);
-                            for i in [a, b, c] {
-                                raw_normals[i] += n;
-                            }
-                        }
-                        for n in &mut raw_normals {
-                            *n = n.normalize_or_zero();
-                        }
-                    }
-                    let mut vertices = Vec::with_capacity(raw.len() * 8);
-                    for (i, p) in raw.iter().enumerate() {
-                        let uv = uvs.as_ref().and_then(|u| u.get(i)).copied().unwrap_or(Vec2::ZERO);
-                        push_vertex(&mut vertices, *p, raw_normals[i], uv);
-                    }
-                    let data = SkinData { skin: skin.index(), positions: raw, normals: raw_normals, joints, weights };
-                    data.apply(&rest_mats, &mut vertices);
-                    subs.push(SubMesh { vertices, indices, skin: Some(Arc::new(data)), material });
-                    continue;
-                }
+            let held = node.skin().zip(reader.read_joints(0)).zip(reader.read_weights(0)).map(|((skin, joints), weights)| {
+                (skin.index(), joints.into_u16().collect::<Vec<_>>(), weights.into_f32().collect::<Vec<_>>())
+            });
+            let count = part.places.len();
+            part.held = held.filter(|(_, joints, weights)| joints.len() == count && weights.len() == count);
+            // without normals, each face is flat
+            let made_up = part.normals.len() != count;
+            let split = (made_up && part.held.is_none()).then(|| part.split());
+            if made_up {
+                part.make_normals();
             }
-
-            let mut vertices = Vec::with_capacity(indices.len() * 8);
-            let mut out_idx = Vec::with_capacity(indices.len());
-            match &normals {
-                Some(normals) if normals.len() == positions.len() => {
-                    for (i, p) in positions.iter().enumerate() {
-                        let uv = uvs.as_ref().and_then(|u| u.get(i)).copied().unwrap_or(Vec2::ZERO);
-                        push_vertex(&mut vertices, *p, normals[i], uv);
-                    }
-                    out_idx = indices;
+            for ((to, turned, _), morph) in reader.read_morph_targets().zip(&movers.targets[mesh.index()]) {
+                let mut moves = vec![[Vec3::ZERO; 2]; count];
+                for (k, all) in [to, turned].into_iter().enumerate() {
+                    moves.iter_mut().zip(all.into_iter().flatten()).for_each(|(m, by)| m[k] = by.into());
                 }
-                _ => {
-                    // no normals: compute one per face
-                    for tri in indices.chunks_exact(3) {
-                        let [a, b, c] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
-                        let n = (positions[b] - positions[a]).cross(positions[c] - positions[a]).normalize_or_zero();
-                        for i in [a, b, c] {
-                            let uv = uvs.as_ref().and_then(|u| u.get(i)).copied().unwrap_or(Vec2::ZERO);
-                            out_idx.push((vertices.len() / 8) as u32);
-                            push_vertex(&mut vertices, positions[i], n, uv);
-                        }
-                    }
+                if let Some(from) = &split {
+                    moves = from.iter().map(|i| moves[*i as usize]).collect();
                 }
+                if made_up {
+                    morph::turn_normals(&part.places, &part.normals, &part.indices, &mut moves);
+                }
+                part.bend(*morph, Stage::ONLY, moves);
             }
-            // negative scale on the node flips triangle winding
-            if world.determinant() < 0.0 {
-                for tri in out_idx.chunks_exact_mut(3) {
-                    tri.swap(1, 2);
-                }
+            if part.held.is_none() {
+                part.place(&world, movers.whole.get(&node.index()));
             }
-            subs.push(SubMesh { vertices, indices: out_idx, skin: None, material });
+            subs.push(part.done(&rest_mats, material));
         }
     }
-    Ok((subs, skeleton))
+    Ok((subs, Some(movers.skeleton)))
+}
+
+/// A part of a model while it is being read.
+#[derive(Default)]
+pub struct Part {
+    pub places: Vec<Vec3>,
+    pub normals: Vec<Vec3>,
+    pub uvs: Vec<Vec2>,
+    pub indices: Vec<u32>,
+    pub bends: Vec<Bend>,
+    /// The skin that moves it, with the joints and the weights of each corner.
+    pub held: Option<(usize, Vec<[u16; 4]>, Vec<[f32; 4]>)>,
+}
+
+impl Part {
+    /// Gives each face corners of its own; says which one each of them was.
+    fn split(&mut self) -> Vec<u32> {
+        let from = std::mem::take(&mut self.indices);
+        self.places = from.iter().map(|i| self.places[*i as usize]).collect();
+        self.uvs = from.iter().map(|i| self.uvs[*i as usize]).collect();
+        self.indices = (0..from.len() as u32).collect();
+        from
+    }
+
+    /// Works out the normals from the faces.
+    fn make_normals(&mut self) {
+        self.normals = vec![Vec3::ZERO; self.places.len()];
+        for t in self.indices.chunks_exact(3) {
+            let [a, b, c] = [t[0] as usize, t[1] as usize, t[2] as usize];
+            let n = (self.places[b] - self.places[a]).cross(self.places[c] - self.places[a]);
+            [a, b, c].into_iter().for_each(|i| self.normals[i] += n);
+        }
+        self.normals.iter_mut().for_each(|n| *n = n.normalize_or_zero());
+    }
+
+    /// Adds what a morph, or a stage of it, does to each corner.
+    pub fn bend(&mut self, morph: usize, stage: Stage, moves: Vec<[Vec3; 2]>) {
+        let (min, max) = self.places.iter().fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(a, b), p| (a.min(*p), b.max(*p)));
+        self.bends.extend(Bend::new(morph, stage, moves, (max - min).max_element() * 1e-5));
+    }
+
+    /// Puts it where its node is: for good, or held by it, if it is one that moves (then `joint` is
+    /// the skin made for it and the joint in it).
+    pub fn place(&mut self, world: &Mat4, joint: Option<&(usize, u16)>) {
+        if world.determinant() < 0.0 {
+            // a mirror turns the faces inside out
+            self.indices.chunks_exact_mut(3).for_each(|t| t.swap(1, 2));
+        }
+        if let Some((skin, joint)) = joint {
+            let count = self.places.len();
+            self.held = Some((*skin, vec![[*joint, 0, 0, 0]; count], vec![[1.0, 0.0, 0.0, 0.0]; count]));
+            return;
+        }
+        let turn = Mat3::from_mat4(*world);
+        let of_normals = turn.inverse().transpose();
+        let turned = |n: Vec3| (of_normals * n).normalize_or_zero();
+        for b in &mut self.bends {
+            for (m, n) in b.moves.iter_mut().zip(&self.normals[b.first..]) {
+                *m = [turn * m[0], turned(*n + m[1]) - turned(*n)];
+            }
+        }
+        self.places.iter_mut().for_each(|p| *p = world.transform_point3(*p));
+        self.normals.iter_mut().for_each(|n| *n = turned(*n));
+    }
+
+    /// `rest`: the matrices of the joints of each skin when no clip plays.
+    pub fn done(self, rest: &[Vec<Mat4>], material: Material) -> SubMesh {
+        let mut vertices = Vec::with_capacity(self.places.len() * 8);
+        for ((p, n), uv) in self.places.iter().zip(&self.normals).zip(&self.uvs) {
+            push_vertex(&mut vertices, *p, *n, *uv);
+        }
+        let skin = self.held.map(|(skin, joints, weights)| {
+            let data = SkinData { skin, positions: self.places, normals: self.normals, joints, weights };
+            data.apply(rest, &mut vertices);
+            Arc::new(data)
+        });
+        SubMesh { vertices, indices: self.indices, skin, bends: self.bends, material }
+    }
 }
 
 #[cfg(test)]
@@ -1435,7 +1615,7 @@ mod tests {
     #[test]
     fn rigged_gltf_bends_with_its_clips() {
         let path = tmp("rig").join("rig.gltf");
-        std::fs::write(&path, crate::skel::demo_rig_gltf()).unwrap();
+        std::fs::write(&path, crate::made::stalk()).unwrap();
         let base = Arc::new(load_model(&path).unwrap());
         let sk = base.skeleton.clone().expect("the model has a skeleton");
         let names: Vec<&str> = sk.clips.iter().map(|c| c.name.as_str()).collect();
@@ -1503,9 +1683,9 @@ mod tests {
         let mut mesh = crate::scene::MeshRenderer::primitive(crate::scene::Shape::Cube);
         mesh.animation = "Fire".into();
         mesh.anim.time = 0.035;
-        let full = assets.pose_matrices(1, &base, &mesh, None).expect("posed on the graphics card");
+        let full = assets.card_pose(1, &base, &mesh, None).expect("posed on the graphics card").joints;
         let lod = base.lods[0].clone();
-        let low = assets.pose_matrices(2, &lod, &mesh, None).unwrap();
+        let low = assets.card_pose(2, &lod, &mesh, None).unwrap().joints;
         assert_eq!(full[0].len(), low[0].len());
         assert!(full[0].iter().zip(low[0].iter()).all(|(a, b)| a.abs_diff_eq(*b, 1e-5)));
     }
@@ -1564,7 +1744,7 @@ mod tests {
     #[test]
     fn a_gltf_keeps_every_map_of_its_materials() {
         let d = tmp("maps");
-        let uri = |mime: &str, data: &[u8]| format!("data:{mime};base64,{}", crate::skel::base64(data));
+        let uri = |mime: &str, data: &[u8]| format!("data:{mime};base64,{}", crate::made::base64(data));
         // a triangle: positions, then two sets of texture coordinates
         let numbers = [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5];
         let bytes: Vec<u8> = numbers.iter().flat_map(|n| n.to_le_bytes()).collect();

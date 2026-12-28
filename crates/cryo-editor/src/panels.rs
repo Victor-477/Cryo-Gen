@@ -543,6 +543,9 @@ impl State {
                     if !clips.is_empty() && crate::anim_ui::rig_rows(ui, m, &clips, &bones) {
                         open_graph = true;
                     }
+                    if let Some(sk) = model_info.as_ref().and_then(|md| md.skeleton.as_ref()).filter(|sk| !sk.morphs.is_empty()) {
+                        crate::anim_ui::morph_rows(ui, m, sk);
+                    }
                     row(ui, tr!("Texture", "Textura"), |ui| {
                         let shown = m.texture.as_deref().map(file_name).unwrap_or_else(|| tr!("(none)", "(nenhuma)").into());
                         egui::ComboBox::from_id_salt("texture").selected_text(shown).show_ui(ui, |ui| {

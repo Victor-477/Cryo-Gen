@@ -1,8 +1,10 @@
-//! Skeletal animation for imported glTF models: joints, skin weights and animation clips.
-//!
-//! Vertices are skinned on the CPU, so the renderer draws an animated model like any other.
+//! What moves in an imported model: its bones, what each one holds, its morphs, and the clips.
 
+use crate::morph::Morph;
 use glam::{Mat3, Mat4, Quat, Vec3};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub type Trs = (Vec3, Quat, Vec3);
 
@@ -11,13 +13,16 @@ pub enum Target {
     Translation,
     Rotation,
     Scale,
+    /// The weight of a morph.
+    Morph,
 }
 
 pub struct Channel {
+    /// The node that it moves, or the morph.
     pub node: usize,
     pub target: Target,
     pub times: Vec<f32>,
-    /// xyz for translation and scale, xyzw for rotation.
+    /// xyz for translation and scale, xyzw for rotation, x for a weight.
     pub values: Vec<[f32; 4]>,
     pub step: bool,
 }
@@ -56,13 +61,21 @@ pub struct SkClip {
     pub channels: Vec<Channel>,
 }
 
+impl SkClip {
+    /// The morphs that it moves.
+    pub fn morphs(&self) -> impl Iterator<Item = usize> + '_ {
+        self.channels.iter().filter(|c| c.target == Target::Morph).map(|c| c.node)
+    }
+}
+
 pub struct Skin {
     /// Node index of each joint.
     pub joints: Vec<usize>,
     pub inverse_bind: Vec<Mat4>,
 }
 
-/// The node tree of a glTF file with its skins and animation clips.
+/// What moves in a model: the tree of its nodes with the skins, its morphs, and the clips.
+#[derive(Default)]
 pub struct Skeleton {
     /// Name of every node (may be empty).
     pub names: Vec<String>,
@@ -71,8 +84,30 @@ pub struct Skeleton {
     pub parents: Vec<Option<usize>>,
     /// Node indices with parents always before their children.
     pub order: Vec<usize>,
+    /// Empty when all that moves are the morphs.
     pub skins: Vec<Skin>,
+    pub morphs: Vec<Morph>,
     pub clips: Vec<SkClip>,
+}
+
+/// What moves in each model seen so far, by its file: for scripts, which have no `Assets` at hand.
+static KNOWN: OnceLock<Mutex<HashMap<PathBuf, Option<Arc<Skeleton>>>>> = OnceLock::new();
+
+/// Remembers what moves in the model of a file (done by `Assets::model`).
+pub fn remember(file: &Path, skeleton: Option<Arc<Skeleton>>) {
+    if let Ok(mut known) = KNOWN.get_or_init(Default::default).lock() {
+        known.insert(file.to_path_buf(), skeleton);
+    }
+}
+
+/// What moves in the model of a file, read if no one did it yet.
+pub fn of_file(file: &Path) -> Option<Arc<Skeleton>> {
+    if let Some(known) = KNOWN.get_or_init(Default::default).lock().ok()?.get(file) {
+        return known.clone();
+    }
+    let skeleton = crate::assets::load_model(file).ok().and_then(|m| m.skeleton);
+    remember(file, skeleton.clone());
+    skeleton
 }
 
 impl Skeleton {
@@ -100,6 +135,28 @@ impl Skeleton {
         self.names.iter().position(|n| n == name).or_else(|| self.names.iter().position(|n| n.eq_ignore_ascii_case(name)))
     }
 
+    /// The morph with this name (exact first, then ignoring case).
+    pub fn morph(&self, name: &str) -> Option<usize> {
+        let find = |same: &dyn Fn(&str) -> bool| self.morphs.iter().position(|m| same(&m.name));
+        find(&|n| n == name).or_else(|| find(&|n| n.eq_ignore_ascii_case(name)))
+    }
+
+    /// Whether a channel takes its node away from where it rests. (Many programs write keys for
+    /// everything in the file, also for what stands still.)
+    pub fn moves(&self, channel: &Channel) -> bool {
+        let Some((t, r, s)) = self.rest.get(channel.node).filter(|_| channel.target != Target::Morph) else { return false };
+        channel.values.iter().any(|v| match channel.target {
+            Target::Rotation => Quat::from_array(*v).normalize().dot(*r).abs() < 1.0 - 1e-6,
+            Target::Scale => (Vec3::new(v[0], v[1], v[2]) - *s).abs().max_element() > 1e-4,
+            _ => (Vec3::new(v[0], v[1], v[2]) - *t).abs().max_element() > 1e-4,
+        })
+    }
+
+    /// How far its morphs may take a corner when they have these weights.
+    pub fn reach(&self, weights: &[f32]) -> f32 {
+        self.morphs.iter().zip(weights).map(|(m, w)| m.reach * w.abs()).sum()
+    }
+
     /// Whether `node` is `root` or hangs below it.
     pub fn is_under(&self, mut node: usize, root: usize) -> bool {
         loop {
@@ -117,13 +174,27 @@ impl Skeleton {
     pub fn locals(&self, clip: Option<usize>, t: f32) -> Vec<Trs> {
         let mut out = self.rest.clone();
         if let Some(clip) = clip.and_then(|c| self.clips.get(c)) {
-            for ch in &clip.channels {
+            for ch in clip.channels.iter().filter(|c| c.target != Target::Morph) {
                 let Some(node) = out.get_mut(ch.node) else { continue };
                 let v = ch.sample(t);
                 match ch.target {
                     Target::Translation => node.0 = Vec3::new(v[0], v[1], v[2]),
                     Target::Rotation => node.1 = Quat::from_array(v).normalize(),
                     Target::Scale => node.2 = Vec3::new(v[0], v[1], v[2]),
+                    Target::Morph => {}
+                }
+            }
+        }
+        out
+    }
+
+    /// Weight of every morph at time `t` of a clip (`None` gives the ones at rest).
+    pub fn weights(&self, clip: Option<usize>, t: f32) -> Vec<f32> {
+        let mut out: Vec<f32> = self.morphs.iter().map(|m| m.rest).collect();
+        if let Some(clip) = clip.and_then(|c| self.clips.get(c)).filter(|_| !out.is_empty()) {
+            for ch in clip.channels.iter().filter(|c| c.target == Target::Morph) {
+                if let Some(weight) = out.get_mut(ch.node) {
+                    *weight = ch.sample(t)[0];
                 }
             }
         }
@@ -177,6 +248,7 @@ impl Skeleton {
 }
 
 /// Skin data of one sub-mesh, one entry per vertex.
+#[derive(Clone)]
 pub struct SkinData {
     pub skin: usize,
     pub positions: Vec<Vec3>,
@@ -186,196 +258,51 @@ pub struct SkinData {
 }
 
 impl SkinData {
+    /// What the joints that hold vertex `i` do to it.
+    fn held(&self, mats: &[Mat4], i: usize) -> Mat4 {
+        let (j, w) = (self.joints[i], self.weights[i]);
+        let mut m = Mat4::ZERO;
+        let mut total = 0.0;
+        for k in 0..4 {
+            if w[k] > 0.0 {
+                if let Some(jm) = mats.get(j[k] as usize) {
+                    m += *jm * w[k];
+                    total += w[k];
+                }
+            }
+        }
+        if total < 1e-6 {
+            m = Mat4::IDENTITY;
+        } else if (total - 1.0).abs() > 1e-4 {
+            m *= 1.0 / total;
+        }
+        m
+    }
+
+    /// Where the joints of vertex `i` take a point.
+    pub fn place(&self, mats: &[Vec<Mat4>], i: usize, p: Vec3) -> Vec3 {
+        mats.get(self.skin).map_or(p, |mats| self.held(mats, i).transform_point3(p))
+    }
+
     /// Writes the skinned positions and normals into interleaved vertices (8 floats each).
     pub fn apply(&self, mats: &[Vec<Mat4>], vertices: &mut [f32]) {
         let Some(mats) = mats.get(self.skin) else { return };
         for (i, v) in vertices.chunks_exact_mut(8).enumerate().take(self.positions.len()) {
-            let (j, w) = (self.joints[i], self.weights[i]);
-            let mut m = Mat4::ZERO;
-            let mut total = 0.0;
-            for k in 0..4 {
-                if w[k] > 0.0 {
-                    if let Some(jm) = mats.get(j[k] as usize) {
-                        m += *jm * w[k];
-                        total += w[k];
-                    }
-                }
-            }
-            if total < 1e-6 {
-                m = Mat4::IDENTITY;
-            } else if (total - 1.0).abs() > 1e-4 {
-                m *= 1.0 / total;
-            }
+            let m = self.held(mats, i);
             let p = m.transform_point3(self.positions[i]);
             let n = (Mat3::from_mat4(m) * self.normals[i]).normalize_or_zero();
             v[0..3].copy_from_slice(&p.to_array());
             v[3..6].copy_from_slice(&n.to_array());
         }
     }
-}
 
-// ----------------------------------------------------------------------
-// A small rigged model made in code: the example for skeletal animation
-// ----------------------------------------------------------------------
-
-pub fn base64(data: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(data.len() * 4 / 3 + 4);
-    for c in data.chunks(3) {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
-        out.push(T[(n >> 18) as usize & 63] as char);
-        out.push(T[(n >> 12) as usize & 63] as char);
-        out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
-    }
-    out
-}
-
-/// A glTF file (text, self-contained) with a bendy stalk: 5 joints, smooth skin weights
-/// and three clips: "Wave", "Curl" and "Nod".
-pub fn demo_rig_gltf() -> String {
-    const JOINTS: usize = 5;
-    const RINGS: usize = 17;
-    const SIDES: usize = 10;
-    const HEIGHT: f32 = 3.0;
-    let seg = HEIGHT / JOINTS as f32;
-
-    let mut pos: Vec<[f32; 3]> = vec![];
-    let mut nor: Vec<[f32; 3]> = vec![];
-    let mut jnt: Vec<[u16; 4]> = vec![];
-    let mut wgt: Vec<[f32; 4]> = vec![];
-    let mut idx: Vec<u16> = vec![];
-    for r in 0..RINGS {
-        let y = HEIGHT * r as f32 / (RINGS - 1) as f32;
-        // thinner towards the tip, with a bulb at the end
-        let k = r as f32 / (RINGS - 1) as f32;
-        let radius = 0.32 - 0.2 * k + if k > 0.86 { 0.22 * ((k - 0.86) / 0.14 * std::f32::consts::PI).sin() } else { 0.0 };
-        // each ring follows the joint below it, easing into the next one
-        let f = (y / seg - 0.5).clamp(0.0, (JOINTS - 1) as f32);
-        let j0 = f.floor() as usize;
-        let j1 = (j0 + 1).min(JOINTS - 1);
-        let w1 = if j1 == j0 { 0.0 } else { f - j0 as f32 };
-        for s in 0..SIDES {
-            let a = s as f32 / SIDES as f32 * std::f32::consts::TAU;
-            pos.push([a.cos() * radius, y, a.sin() * radius]);
-            nor.push([a.cos(), 0.0, a.sin()]);
-            jnt.push([j0 as u16, j1 as u16, 0, 0]);
-            wgt.push([1.0 - w1, w1, 0.0, 0.0]);
-        }
-    }
-    for r in 0..RINGS - 1 {
-        for s in 0..SIDES {
-            let a = (r * SIDES + s) as u16;
-            let b = (r * SIDES + (s + 1) % SIDES) as u16;
-            let c = a + SIDES as u16;
-            let d = b + SIDES as u16;
-            idx.extend_from_slice(&[a, c, b, b, c, d]);
-        }
-    }
-    // caps
-    for (ring, y, up) in [(0usize, 0.0f32, false), (RINGS - 1, HEIGHT, true)] {
-        let centre = pos.len() as u16;
-        pos.push([0.0, y, 0.0]);
-        nor.push([0.0, if up { 1.0 } else { -1.0 }, 0.0]);
-        let j = if up { (JOINTS - 1) as u16 } else { 0 };
-        jnt.push([j, 0, 0, 0]);
-        wgt.push([1.0, 0.0, 0.0, 0.0]);
-        for s in 0..SIDES {
-            let a = (ring * SIDES + s) as u16;
-            let b = (ring * SIDES + (s + 1) % SIDES) as u16;
-            idx.extend_from_slice(&if up { [centre, b, a] } else { [centre, a, b] });
-        }
-    }
-
-    // animation: rotations of every joint at 9 instants of a 2-second loop
-    const FRAMES: usize = 9;
-    let times: Vec<f32> = (0..FRAMES).map(|i| i as f32 * 0.25).collect();
-    let clip = |f: &dyn Fn(usize, f32) -> Quat| -> Vec<[f32; 4]> {
-        let mut out = vec![];
-        for j in 0..JOINTS {
-            for t in &times {
-                out.push(f(j, *t / 2.0).to_array());
-            }
+    /// The same after its morphs moved it.
+    pub fn bent(&self, moves: &[[Vec3; 2]]) -> SkinData {
+        let mut out = self.clone();
+        for (i, m) in moves.iter().enumerate().take(out.positions.len()) {
+            out.positions[i] += m[0];
+            out.normals[i] += m[1];
         }
         out
-    };
-    let tau = std::f32::consts::TAU;
-    let wave = clip(&|j, k| Quat::from_rotation_z(0.35 * (k * tau - j as f32 * 0.9).sin()));
-    let curl = clip(&|j, k| Quat::from_rotation_x(if j == 0 { 0.0 } else { 0.55 * (0.5 - 0.5 * (k * tau).cos()) }));
-    let nod = clip(&|j, k| if j == JOINTS - 1 { Quat::from_rotation_x(0.7 * (k * tau * 2.0).sin()) } else { Quat::IDENTITY });
-
-    // one binary buffer; every block is a multiple of 4 bytes
-    let mut bin: Vec<u8> = vec![];
-    let mut views: Vec<(usize, usize)> = vec![];
-    let mut block = |bytes: Vec<u8>, bin: &mut Vec<u8>| {
-        while bin.len() % 4 != 0 {
-            bin.push(0);
-        }
-        views.push((bin.len(), bytes.len()));
-        bin.extend(bytes);
-        views.len() - 1
-    };
-    let f32s = |v: &[f32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
-    let v_pos = block(f32s(&pos.concat()), &mut bin);
-    let v_nor = block(f32s(&nor.concat()), &mut bin);
-    let v_jnt = block(jnt.concat().iter().flat_map(|x| x.to_le_bytes()).collect(), &mut bin);
-    let v_wgt = block(f32s(&wgt.concat()), &mut bin);
-    let v_idx = block(idx.iter().flat_map(|x| x.to_le_bytes()).collect(), &mut bin);
-    let ibm: Vec<f32> =
-        (0..JOINTS).flat_map(|j| Mat4::from_translation(Vec3::new(0.0, -(j as f32) * seg, 0.0)).to_cols_array()).collect();
-    let v_ibm = block(f32s(&ibm), &mut bin);
-    let v_time = block(f32s(&times), &mut bin);
-    let v_clips: Vec<usize> = [&wave, &curl, &nod].iter().map(|c| block(f32s(&c.concat()), &mut bin)).collect();
-
-    let n = pos.len();
-    let max_r = pos.iter().fold(0.0f32, |m, p| m.max(p[0].abs()).max(p[2].abs()));
-    let mut accessors = vec![
-        serde_json::json!({"bufferView": v_pos, "componentType": 5126, "count": n, "type": "VEC3",
-            "min": [-max_r, 0.0, -max_r], "max": [max_r, HEIGHT, max_r]}),
-        serde_json::json!({"bufferView": v_nor, "componentType": 5126, "count": n, "type": "VEC3"}),
-        serde_json::json!({"bufferView": v_jnt, "componentType": 5123, "count": n, "type": "VEC4"}),
-        serde_json::json!({"bufferView": v_wgt, "componentType": 5126, "count": n, "type": "VEC4"}),
-        serde_json::json!({"bufferView": v_idx, "componentType": 5123, "count": idx.len(), "type": "SCALAR"}),
-        serde_json::json!({"bufferView": v_ibm, "componentType": 5126, "count": JOINTS, "type": "MAT4"}),
-        serde_json::json!({"bufferView": v_time, "componentType": 5126, "count": FRAMES, "type": "SCALAR",
-            "min": [0.0], "max": [2.0]}),
-    ];
-    let mut animations = vec![];
-    for (ci, name) in ["Wave", "Curl", "Nod"].iter().enumerate() {
-        let mut samplers = vec![];
-        let mut channels = vec![];
-        for j in 0..JOINTS {
-            accessors.push(serde_json::json!({"bufferView": v_clips[ci], "byteOffset": j * FRAMES * 16,
-                "componentType": 5126, "count": FRAMES, "type": "VEC4"}));
-            samplers.push(serde_json::json!({"input": 6, "output": accessors.len() - 1, "interpolation": "LINEAR"}));
-            channels.push(serde_json::json!({"sampler": j, "target": {"node": j + 1, "path": "rotation"}}));
-        }
-        animations.push(serde_json::json!({"name": name, "samplers": samplers, "channels": channels}));
     }
-    // node 0 holds the mesh; nodes 1.. are the joints, each the child of the one before
-    let mut nodes = vec![serde_json::json!({"name": "Stalk", "mesh": 0, "skin": 0})];
-    for j in 0..JOINTS {
-        let mut node = serde_json::json!({"name": format!("Joint{j}"), "translation": [0.0, if j == 0 { 0.0 } else { seg }, 0.0]});
-        if j + 1 < JOINTS {
-            node["children"] = serde_json::json!([j + 2]);
-        }
-        nodes.push(node);
-    }
-    let doc = serde_json::json!({
-        "asset": {"version": "2.0", "generator": "Cryo Engine"},
-        "scene": 0,
-        "scenes": [{"nodes": [0, 1]}],
-        "nodes": nodes,
-        "meshes": [{"primitives": [{
-            "attributes": {"POSITION": 0, "NORMAL": 1, "JOINTS_0": 2, "WEIGHTS_0": 3},
-            "indices": 4, "material": 0
-        }]}],
-        "materials": [{"pbrMetallicRoughness": {"baseColorFactor": [0.099, 0.612, 0.268, 1.0], "roughnessFactor": 0.6, "metallicFactor": 0.0}}],
-        "skins": [{"joints": (1..=JOINTS).collect::<Vec<usize>>(), "inverseBindMatrices": 5}],
-        "animations": animations,
-        "accessors": accessors,
-        "bufferViews": views.iter().map(|(o, l)| serde_json::json!({"buffer": 0, "byteOffset": o, "byteLength": l})).collect::<Vec<_>>(),
-        "buffers": [{"byteLength": bin.len(), "uri": format!("data:application/octet-stream;base64,{}", base64(&bin))}],
-    });
-    serde_json::to_string(&doc).unwrap()
 }

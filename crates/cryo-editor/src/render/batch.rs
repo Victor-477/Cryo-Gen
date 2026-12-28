@@ -2,6 +2,7 @@
 //! frame shows is sorted into groups, and each view (the camera, the sun, a lamp) gets the list of
 //! the copies it sees.
 
+use super::gpu::MOST_MOVES;
 use super::smooth::Thing;
 use super::{DrawItem, MeshRef, RenderFrame};
 use crate::scene::Shape;
@@ -89,6 +90,7 @@ fn mark(item: &DrawItem) -> u64 {
         MeshRef::Model(m) => (m.id << 20) ^ m.version.rotate_left(40) ^ (1 << 63),
     };
     let mark = mix(mesh, [item.texture.as_ref().map_or(0, |t| t.id)]);
+    let mark = mix(mark, item.morphs.iter().flat_map(|all| all.iter().map(|w| w.to_bits() as u64)));
     let joints = item.joints.iter().flat_map(|skins| skins.iter().flatten());
     [&item.model].into_iter().chain(joints).fold(mark, |mark, m| mix(mark, m.to_cols_array().map(|n| n.to_bits() as u64)))
 }
@@ -139,32 +141,70 @@ pub fn mix(mark: u64, numbers: impl IntoIterator<Item = u64>) -> u64 {
 const COPY: usize = 8;
 
 /// The numbers that the shaders read about each copy, in the order of the frame's list, followed by
-/// the joints of the ones that a skeleton moves. `before`: of the ones that moved, how they were in
-/// the last picture (or nothing at all, if no one asks for that).
+/// the joints of the ones that a skeleton moves and what bends the ones with morphs. `before`: of the
+/// ones that moved, how they were in the last picture (or nothing at all, if no one asks for that).
 pub fn describe(f: &RenderFrame, before: &[Option<Thing>]) -> Vec<[f32; 4]> {
     let items = &f.items;
-    let mut out = Vec::with_capacity(items.len() * COPY);
-    let mut joints: Vec<[f32; 4]> = vec![];
-    let mut put = |skins: &Vec<Vec<Mat4>>| {
-        let place = items.len() * COPY + joints.len();
-        skins.iter().flatten().for_each(|m| joints.extend(rows(m)));
+    let start = items.len() * COPY;
+    let mut out = Vec::with_capacity(start);
+    let mut after: Vec<[f32; 4]> = vec![];
+    let put = |skins: &Vec<Vec<Mat4>>, after: &mut Vec<[f32; 4]>| {
+        let place = start + after.len();
+        skins.iter().flatten().for_each(|m| after.extend(rows(m)));
         place as f32
     };
     for (i, item) in items.iter().enumerate() {
         let was = before.get(i).and_then(|b| b.as_ref());
-        let place = item.joints.as_ref().map_or(-1.0, |now| put(now));
+        let place = item.joints.as_ref().map_or(-1.0, |now| put(now, &mut after));
         // (another model has other joints)
         let alike = |old: &&Arc<Vec<Vec<Mat4>>>| item.joints.as_ref().is_some_and(|now| now.iter().map(Vec::len).eq(old.iter().map(Vec::len)));
-        let old_place = was.and_then(|was| was.joints.as_ref()).filter(alike).map_or(place, |old| put(old));
+        let same_model = was.and_then(|was| was.joints.as_ref()).filter(alike);
+        let old_place = same_model.map_or(place, |old| put(old, &mut after));
+        let morphs = match same_model {
+            Some(_) => [&item.morphs, &was.expect("just looked at").morphs],
+            None => [&item.morphs; 2],
+        };
+        let table = bends(&item.mesh, morphs, start, &mut after);
         out.extend(rows(&item.model));
         let c = item.color;
         // (which one it is, from 1, for the decals painted only on it; 0: it takes none)
-        out.push([place, old_place, if item.decals { i as f32 + 1.0 } else { 0.0 }, 0.0]);
+        out.push([place, old_place, if item.decals { i as f32 + 1.0 } else { 0.0 }, table]);
         out.push([c[0], c[1], c[2], item.shininess.clamp(0.0, 1.0)]);
         out.extend(rows(&was.map_or(item.model, |was| was.model)));
     }
-    out.append(&mut joints);
+    out.append(&mut after);
     out
+}
+
+/// Says what bends a copy of a model with morphs of these weights, now and in the last picture. First,
+/// for each part, where its bends begin and how many they are, for now and for then; and after that the
+/// bends: where their moves are among the ones of the part, the first corner, how many, and how much
+/// they count. Returns where it is (see `bend` in the shaders), or -1 if nothing bends it.
+fn bends(mesh: &MeshRef, morphs: [&Option<Arc<Vec<f32>>>; 2], start: usize, out: &mut Vec<[f32; 4]>) -> f32 {
+    let MeshRef::Model(m) = mesh else { return -1.0 };
+    if morphs == [&None; 2] {
+        return -1.0;
+    }
+    let table = out.len();
+    out.resize(table + m.subs.len(), [0.0; 4]);
+    for (part, s) in m.subs.iter().enumerate() {
+        for (when, weights) in morphs.iter().enumerate() {
+            let first = out.len();
+            let mut moves = 0;
+            for b in &s.bends {
+                let place = moves;
+                moves += b.moves.len();
+                let share = weights.as_ref().and_then(|w| w.get(b.morph)).map_or(0.0, |w| b.stage.share(*w));
+                // (less than this no one sees)
+                if share.abs() > 5e-4 && moves <= MOST_MOVES {
+                    out.push([place as f32 * 2.0, b.first as f32, b.moves.len() as f32, share]);
+                }
+            }
+            out[table + part][when * 2] = (start + first) as f32;
+            out[table + part][when * 2 + 1] = (out.len() - first) as f32;
+        }
+    }
+    (start + table) as f32
 }
 
 /// The three rows that say something in the matrix of a movement.

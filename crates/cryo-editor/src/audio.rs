@@ -1,7 +1,7 @@
 //! Audio: sound effects and music (.wav, .ogg, .mp3) through rodio.
 
 use rodio::mixer::Mixer;
-use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player};
+use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, Source};
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::PathBuf;
@@ -164,11 +164,17 @@ impl Audio {
 
     /// Plays a sound effect with equal-power stereo panning (`pan` in `-1.0` left .. `+1.0` right).
     pub fn play_panned(&mut self, rel: &str, volume: f32, pan: f32) -> Result<Option<String>, String> {
+        self.play_from(rel, volume, pan, 0.0)
+    }
+
+    /// The same, without its first seconds: as when it began that long ago.
+    pub fn play_from(&mut self, rel: &str, volume: f32, pan: f32, skip: f32) -> Result<Option<String>, String> {
         let data = self.bytes(rel)?;
         self.played += 1;
         let warn = self.open().err();
         let Some(sink) = &self.sink else { return Ok(warn) };
         let source = Decoder::new(Cursor::new(data)).map_err(|e| tr!("invalid sound `{rel}` ({e})", "som inválido `{rel}` ({e})"))?;
+        let source = source.skip_duration(std::time::Duration::from_secs_f32(skip.clamp(0.0, 3600.0)));
         let (player, queue_rx) = Player::new();
         player.set_volume((volume * self.volume * self.mix[0] * self.mix[2]).clamp(0.0, 4.0));
         if pan.abs() > 1e-3 {
@@ -485,6 +491,15 @@ mod tests {
         a.play("sounds/tone.wav", 1.0).unwrap();
         let half = rms(&mut out, 8820);
         assert!(half < loud * 0.7 && half > loud * 0.3, "half volume: {half} vs {loud}");
+        // from the middle of it on, and after its end
+        a.set_mix(1.0, 1.0, 1.0);
+        std::fs::write(dir.join("sounds/late.wav"), synth_wav(2.0, |t| if t < 1.0 { 0.0 } else { (t * 440.0 * std::f32::consts::TAU).sin() * 0.5 })).unwrap();
+        for (skip, heard) in [(0.0, false), (1.1, true), (2.5, false)] {
+            a.stop_all();
+            let _ = rms(&mut out, 2205);
+            a.play_from("sounds/late.wav", 1.0, 0.0, skip).unwrap();
+            assert_eq!(rms(&mut out, 8820) > 0.2, heard, "{skip}");
+        }
         // a missing file is an error, not a crash
         assert!(a.play("sounds/none.wav", 1.0).is_err());
         std::fs::remove_dir_all(dir).ok();

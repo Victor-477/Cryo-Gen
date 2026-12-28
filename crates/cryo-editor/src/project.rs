@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 pub const SCENE_EXT: &str = "cryoscene";
 pub const SCRIPT_EXT: &str = "cryo";
 pub const FIRST_PERSON: &str = include_str!("../template/scripts/FirstPerson.cryo");
+pub const TALKING_FACE: &str = include_str!("../template/scripts/TalkingFace.cryo");
 pub const NEW_SCRIPT: &str = include_str!("../template/NewScript.cryo");
 
 const TEMPLATE_SCRIPTS: &[(&str, &str)] = &[

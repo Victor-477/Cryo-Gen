@@ -93,8 +93,10 @@ pub struct DrawItem {
     pub cast_shadow: bool,
     /// Decals are painted on it.
     pub decals: bool,
-    /// Joint matrices per skin, when the model is animated by its skeleton.
+    /// Joint matrices per skin, when the graphics card puts the model in its pose.
     pub joints: Option<Arc<Vec<Vec<Mat4>>>>,
+    /// The weights of its morphs, if any of them does something.
+    pub morphs: Option<Arc<Vec<f32>>>,
     /// Bounding sphere in world space, used to skip what the camera cannot see.
     pub center: Vec3,
     pub radius: f32,
@@ -263,7 +265,7 @@ impl RenderFrame {
             }
             let world = scene.world_matrix(e.id);
             if let Some(m) = &e.mesh {
-                let mut joints = None;
+                let mut pose: Option<crate::assets::CardPose> = None;
                 let mesh = match &m.model {
                     Some(path) => assets.model(path).map(|base| {
                         let ik = base.skeleton.is_some() && crate::pose::uses_ik(m);
@@ -279,8 +281,8 @@ impl RenderFrame {
                         };
                         let w = crate::pose::World { world, ground: &ground };
                         let w = if ik { Some(&w) } else { None };
-                        joints = assets.pose_matrices(e.id, &base, m, w);
-                        if joints.is_some() {
+                        pose = assets.card_pose(e.id, &base, m, w);
+                        if pose.is_some() {
                             MeshRef::Model(base)
                         } else {
                             MeshRef::Model(assets.posed(e.id, &base, m, w))
@@ -293,16 +295,23 @@ impl RenderFrame {
                     Some(mesh) => (mesh, m.color),
                     None => (MeshRef::Shape(Shape::Cube), [1.0, 0.0, 1.0]),
                 };
-                let moves = matches!(&mesh, MeshRef::Model(md) if md.skeleton.is_some());
+                let skeleton = match &mesh {
+                    MeshRef::Model(md) => md.skeleton.as_ref(),
+                    MeshRef::Shape(_) => None,
+                };
+                let moves = matches!(&mesh, MeshRef::Model(md) if md.has_bones());
+                let (joints, morphs) = pose.map_or((None, None), |p| (Some(p.joints), p.morphs));
+                let farther = skeleton.zip(morphs.as_ref()).map_or(0.0, |(sk, weights)| sk.reach(weights));
                 let (local_center, local_radius) = match &mesh {
                     // an animated model reaches beyond its rest pose
-                    MeshRef::Model(md) => (md.center, md.half.length() * if md.skeleton.is_some() { 1.6 } else { 1.0 }),
+                    MeshRef::Model(md) => (md.center, md.half.length() * if moves { 1.6 } else { 1.0 } + farther),
                     MeshRef::Shape(shape) => (Vec3::ZERO, shape.half_extents().length()),
                 };
                 let stretch = world.x_axis.truncate().length().max(world.y_axis.truncate().length()).max(world.z_axis.truncate().length());
                 items.push(DrawItem {
                     id: e.id,
                     joints,
+                    morphs,
                     center: world.transform_point3(local_center),
                     radius: local_radius * stretch,
                     in_view: true,

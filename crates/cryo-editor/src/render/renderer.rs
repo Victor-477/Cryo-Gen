@@ -151,6 +151,10 @@ impl Drawing<'_> {
         let skin = joints.map_or(-1, |(skin, all)| all.iter().take(skin).map(|s| s.len() as i32 * 3).sum());
         p.int(self.gl, "u_skin", skin);
         p.int(self.gl, "u_first", run.first);
+        p.int(self.gl, "u_part", part.moves.as_ref().map_or(-1, |_| part.place as i32));
+        if let Some(moves) = &part.moves {
+            p.picture(self.gl, "u_moves", 12, Some(moves.0));
+        }
         self.gl.bind_vertex_array(Some(part.vao));
         self.gl.draw_elements_instanced(glow::TRIANGLES, part.count, glow::UNSIGNED_INT, 0, run.count);
         let mut stats = self.stats.get();
@@ -326,6 +330,7 @@ impl Renderer {
             p.choose(gl);
             p.picture(gl, "u_numbers", 9, numbers);
             p.picture(gl, "u_lists", 10, lists);
+            p.picture(gl, "u_moves", 12, Some(self.store.white));
         };
 
         // --- shadows ---
@@ -429,7 +434,7 @@ impl Renderer {
         gl.disable(glow::BLEND);
         panel.stats = draw.stats.get();
         self.stats += panel.stats;
-        for unit in (0..12).rev() {
+        for unit in (0..13).rev() {
             gl.active_texture(glow::TEXTURE0 + unit);
             gl.bind_texture(glow::TEXTURE_2D, None);
             gl.bind_texture(glow::TEXTURE_2D_ARRAY, None);
@@ -458,7 +463,7 @@ impl Renderer {
         for (item, thing) in f.items.iter().enumerate().filter(|(_, item)| item.in_view) {
             let all = self.store.parts(&thing.mesh);
             for (i, part) in all.iter().enumerate().filter(|(_, part)| part.material.see_through()) {
-                blocks.push(if thing.joints.is_some() {
+                blocks.push(if thing.joints.is_some() && part.skin.is_some() {
                     // moved by a skeleton: anywhere around the whole
                     let r = Vec3::splat(thing.radius);
                     Block::new(&Mat4::from_translation(thing.center), [-r, r], &view_proj)

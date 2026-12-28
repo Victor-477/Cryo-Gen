@@ -103,6 +103,10 @@ pub struct MeshRenderer {
     /// pose and applied to the entity (or to the first parent with a physics body).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub root_motion: bool,
+    /// Weights of its morphs (a smile, closed eyes) that do not come from the clips, by name: set in the
+    /// Inspector, by a script or by the Timeline.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub morphs: BTreeMap<String, f32>,
     /// Several clips mixed by weight, playing in step (a 2D blend of the Animator); when not
     /// empty it replaces `animation` + `blend_clip` in the pose.
     #[serde(skip)]
@@ -228,6 +232,17 @@ pub struct AnimState {
     pub limp: Option<crate::ragdoll::Limp>,
     /// The pose it gets up from, instead of the clip before, until the fade is over.
     pub lying: Option<std::sync::Arc<Vec<crate::skel::Trs>>>,
+    /// Morphs on their way to another weight.
+    pub turns: Vec<Turn>,
+}
+
+/// A morph that goes little by little from a weight to the one it should have.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Turn {
+    pub morph: String,
+    pub from: f32,
+    pub time: f32,
+    pub seconds: f32,
 }
 
 fn one() -> f32 {
@@ -266,6 +281,20 @@ impl MeshRenderer {
         self.anim.time = 0.0;
     }
 
+    /// Gives one of its morphs this weight, in so many seconds. `None` leaves it to the clips again.
+    pub fn set_morph(&mut self, sk: &crate::skel::Skeleton, morph: usize, weight: Option<f32>, seconds: f32) {
+        let from = crate::pose::morphs(sk, self)[morph];
+        let name = &sk.morphs[morph].name;
+        self.anim.turns.retain(|t| t.morph != *name);
+        match weight.filter(|w| w.is_finite()) {
+            Some(w) => _ = self.morphs.insert(name.clone(), w.clamp(-10.0, 10.0)),
+            None => _ = self.morphs.remove(name),
+        }
+        if seconds > 0.0 {
+            self.anim.turns.push(Turn { morph: name.clone(), from, time: 0.0, seconds });
+        }
+    }
+
     /// Adds a layer playing `clip`, or changes the one already playing it; the weight fades
     /// over 0.2 s, and a layer faded to 0 is removed.
     pub fn set_layer(&mut self, clip: &str, weight: f32, mask: Option<&str>) {
@@ -291,6 +320,8 @@ impl MeshRenderer {
     /// Advances the animation clock (and the state machine, the layers and their fades).
     /// Returns how far root motion moved the model this step, in model space (zero without it).
     pub fn advance_animation(&mut self, dt: f32) -> Vec3 {
+        self.anim.turns.iter_mut().for_each(|t| t.time += dt);
+        self.anim.turns.retain(|t| t.time < t.seconds);
         if self.animator.is_some() {
             crate::animator::step(self, dt);
         }
@@ -340,7 +371,8 @@ impl MeshRenderer {
 
     /// Whether the pose changes over time or depends on more than one clip.
     pub fn is_animated(&self) -> bool {
-        !self.animation.is_empty() || !self.mix.is_empty() || !self.layers.is_empty() || self.animator.is_some() || self.anim.fade > 0.0
+        let clips = !self.animation.is_empty() || !self.mix.is_empty() || !self.layers.is_empty();
+        clips || self.animator.is_some() || self.anim.fade > 0.0 || !self.anim.turns.is_empty()
     }
 
     pub fn primitive(shape: Shape) -> Self {
@@ -363,6 +395,7 @@ impl MeshRenderer {
             animator: None,
             ik: IkSettings::default(),
             root_motion: false,
+            morphs: BTreeMap::new(),
             mix: vec![],
             anim: AnimState::default(),
         }

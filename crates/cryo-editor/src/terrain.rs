@@ -249,7 +249,7 @@ fn mesh(f: &Heightfield, look: &Look) -> Vec<SubMesh> {
         blend,
         ..Default::default()
     };
-    vec![SubMesh { vertices, indices, skin: None, material }]
+    vec![SubMesh { vertices, indices, skin: None, bends: vec![], material }]
 }
 
 /// A starting terrain for a new project: rolling hills around a flat middle.

@@ -579,7 +579,7 @@ impl EditMesh {
                 emissive: mat.emissive,
                 ..Default::default()
             });
-            subs.push(SubMesh { vertices, indices, skin: None, material });
+            subs.push(SubMesh { vertices, indices, skin: None, bends: vec![], material });
         }
         ModelData {
             id,

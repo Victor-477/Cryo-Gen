@@ -19,11 +19,20 @@ pub struct World<'a> {
 pub fn key(model_id: u64, m: &MeshRenderer, world: Option<&World>) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     model_id.hash(&mut h);
+    let f = |h: &mut std::collections::hash_map::DefaultHasher, x: f32| x.to_bits().hash(h);
+    for (name, weight) in &m.morphs {
+        name.hash(&mut h);
+        f(&mut h, *weight);
+    }
+    for turn in &m.anim.turns {
+        turn.morph.hash(&mut h);
+        f(&mut h, turn.from);
+        f(&mut h, turn.time);
+    }
     if let Some(limp) = &m.anim.limp {
         limp.mark.hash(&mut h);
         return h.finish();
     }
-    let f = |h: &mut std::collections::hash_map::DefaultHasher, x: f32| x.to_bits().hash(h);
     m.animation.hash(&mut h);
     f(&mut h, m.anim.time);
     m.anim_loop.hash(&mut h);
@@ -64,36 +73,111 @@ pub fn uses_ik(m: &MeshRenderer) -> bool {
     m.anim.limp.is_none() && m.ik.weight > 0.0 && (m.ik.feet || (m.ik.look && m.anim.look.is_some()) || m.anim.hands.iter().any(|h| h.is_some()))
 }
 
+/// What a clip says at a moment: where the nodes are (each measured from its parent), or how much of
+/// each morph there is.
+trait Say: Sized {
+    fn at(sk: &Skeleton, clip: Option<usize>, t: f32) -> Self;
+    /// 0 is all this, 1 all the other.
+    fn mixed(&self, other: &Self, w: f32) -> Self;
+}
+
+impl Say for Vec<Trs> {
+    fn at(sk: &Skeleton, clip: Option<usize>, t: f32) -> Self {
+        sk.locals(clip, t)
+    }
+    fn mixed(&self, other: &Self, w: f32) -> Self {
+        Skeleton::blend(self, other, w)
+    }
+}
+
+impl Say for Vec<f32> {
+    fn at(sk: &Skeleton, clip: Option<usize>, t: f32) -> Self {
+        sk.weights(clip, t)
+    }
+    fn mixed(&self, other: &Self, w: f32) -> Self {
+        self.iter().zip(other).map(|(a, b)| a + (b - a) * w).collect()
+    }
+}
+
 /// A clip at a time, mixed with a second clip that plays in step with it.
-fn sample(sk: &Skeleton, clip: &str, t: f32, looping: bool, blend: (&str, f32)) -> Vec<Trs> {
+fn sample<S: Say>(sk: &Skeleton, clip: &str, t: f32, looping: bool, blend: (&str, f32)) -> S {
     let c = sk.clip_index(clip);
     let tt = sk.clip_time(c, t, looping);
-    let pose = sk.locals(c, tt);
+    let pose = S::at(sk, c, tt);
     let b = sk.clip_index(blend.0);
     if blend.1 <= 0.0 || b.is_none() {
         return pose;
     }
     let (da, db) = (sk.duration(c), sk.duration(b));
     let tb = if da > 0.0 && db > 0.0 { tt / da * db } else { sk.clip_time(b, t, looping) };
-    Skeleton::blend(&pose, &sk.locals(b, tb), blend.1.min(1.0))
+    pose.mixed(&S::at(sk, b, tb), blend.1.min(1.0))
 }
 
-/// Local transform of every node for the entity's animation state.
 /// Several clips mixed by weight, all in step with the first (its clock is `t`).
-fn sample_mix(sk: &Skeleton, mix: &[(String, f32)], t: f32, looping: bool) -> Vec<Trs> {
+fn sample_mix<S: Say>(sk: &Skeleton, mix: &[(String, f32)], t: f32, looping: bool) -> S {
     let clips: Vec<(usize, f32)> = mix.iter().filter_map(|(c, w)| sk.clip_index(c).map(|i| (i, w.max(0.0)))).filter(|c| c.1 > 0.0).collect();
-    let Some(&(first, _)) = clips.first() else { return sk.rest.clone() };
+    let mut pose = S::at(sk, None, 0.0);
+    let Some(&(first, _)) = clips.first() else { return pose };
     let d0 = sk.duration(Some(first));
     let phase = if d0 > 0.0 { sk.clip_time(Some(first), t, looping) / d0 } else { 0.0 };
     // a running weighted average: each new clip pulls the pose by its share so far
-    let mut pose = sk.rest.clone();
     let mut total = 0.0;
     for (c, w) in clips {
-        let local = sk.locals(Some(c), phase * sk.duration(Some(c)));
         total += w;
-        pose = Skeleton::blend(&pose, &local, w / total);
+        pose = pose.mixed(&S::at(sk, Some(c), phase * sk.duration(Some(c))), w / total);
     }
     pose
+}
+
+/// What the main clip says, with the ones mixed into it.
+fn main_clip<S: Say>(sk: &Skeleton, m: &MeshRenderer) -> S {
+    if m.mix.is_empty() {
+        sample(sk, &m.animation, m.anim.time, m.anim_loop, (&m.blend_clip, m.blend))
+    } else {
+        sample_mix(sk, &m.mix, m.anim.time, m.anim_loop)
+    }
+}
+
+/// What the clip before it said, while the two are being mixed.
+fn last_clip<S: Say>(sk: &Skeleton, m: &MeshRenderer) -> S {
+    sample(sk, &m.anim.prev, m.anim.prev_time, m.anim.prev_loop, (&m.anim.prev_blend.0, m.anim.prev_blend.1))
+}
+
+/// How much of each morph there is now. What was set by hand counts more than the clips.
+pub fn morphs(sk: &Skeleton, m: &MeshRenderer) -> Vec<f32> {
+    if sk.morphs.is_empty() {
+        return vec![];
+    }
+    let mut now: Vec<f32> = main_clip(sk, m);
+    let fade = m.anim.fade.clamp(0.0, 1.0);
+    if fade > 0.0 {
+        now = now.mixed(&last_clip(sk, m), fade);
+    }
+    for l in &m.layers {
+        let (w, clip) = (l.weight.clamp(0.0, 1.0), sk.clip_index(&l.clip));
+        let Some(c) = clip.filter(|_| w > 0.0) else { continue };
+        let layer = sk.weights(clip, sk.clip_time(clip, l.time, l.looping));
+        let mask = sk.node(&l.mask);
+        // only the ones that its clip moves, and that go along with the bones it is for
+        for i in sk.clips[c].morphs() {
+            let Some(morph) = sk.morphs.get(i) else { continue };
+            if l.mask.is_empty() || mask.zip(morph.bone).is_some_and(|(root, bone)| sk.is_under(bone, root)) {
+                now[i] += (layer[i] - if l.additive { morph.rest } else { now[i] }) * w;
+            }
+        }
+    }
+    for (name, weight) in &m.morphs {
+        if let Some(i) = sk.morph(name) {
+            now[i] = *weight;
+        }
+    }
+    for turn in &m.anim.turns {
+        if let Some(i) = sk.morph(&turn.morph) {
+            let k = (turn.time / turn.seconds).clamp(0.0, 1.0);
+            now[i] = turn.from + (now[i] - turn.from) * k * k * (3.0 - 2.0 * k);
+        }
+    }
+    now
 }
 
 /// Where every node is now, in the space of the model.
@@ -118,18 +202,15 @@ pub fn locals_of(sk: &Skeleton, globals: &[Mat4]) -> Vec<Trs> {
         .collect()
 }
 
+/// Local transform of every node for the entity's animation state.
 pub fn locals(sk: &Skeleton, m: &MeshRenderer, world: Option<&World>) -> Vec<Trs> {
-    let mut pose = if m.mix.is_empty() {
-        sample(sk, &m.animation, m.anim.time, m.anim_loop, (&m.blend_clip, m.blend))
-    } else {
-        sample_mix(sk, &m.mix, m.anim.time, m.anim_loop)
-    };
+    let mut pose: Vec<Trs> = main_clip(sk, m);
     let fade = m.anim.fade.clamp(0.0, 1.0);
     if fade > 0.0 {
         // cross-fade from the pose the model was in when the clip changed
         let prev = match m.anim.lying.as_ref().filter(|l| l.len() == pose.len()) {
             Some(lying) => lying.to_vec(),
-            None => sample(sk, &m.anim.prev, m.anim.prev_time, m.anim.prev_loop, (&m.anim.prev_blend.0, m.anim.prev_blend.1)),
+            None => last_clip(sk, m),
         };
         pose = Skeleton::blend(&pose, &prev, fade);
     }

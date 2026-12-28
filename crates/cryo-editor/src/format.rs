@@ -8,10 +8,10 @@ use serde_json::Value;
 /// One change of format: makes a file of a version into one of the next.
 pub type Step = fn(&mut Value);
 
-/// Scenes. 0: until 0.25, when they did not say; 1: until 0.27.
-pub const SCENE: &[Step] = &[|_| {}, farther_shadows];
-/// Prefabs. 1: until 0.19, without links to other prefabs; 2: until 0.27.
-pub const PREFAB: &[Step] = &[|_| {}, |_| {}, farther_shadows];
+/// Scenes. 0: until 0.25, when they did not say; 1: until 0.27; 2: until 0.28, without morphs.
+pub const SCENE: &[Step] = &[|_| {}, farther_shadows, |_| {}];
+/// Prefabs. 1: until 0.19, without links to other prefabs; 2: until 0.27; 3: until 0.28.
+pub const PREFAB: &[Step] = &[|_| {}, |_| {}, farther_shadows, |_| {}];
 /// What `save.set` keeps.
 pub const SAVE: &[Step] = &[|_| {}];
 /// `project.json`.

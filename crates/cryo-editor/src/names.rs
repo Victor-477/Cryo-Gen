@@ -84,7 +84,7 @@ impl State {
                     add(&mut out, &c.name, tr!("Timeline, {:.1} s", "Linha do tempo, {:.1} s", c.duration));
                 }
             }
-            "rig" => {
+            "rig" | "morph" => {
                 // the models of the objects with this script first
                 let file = self.editor.path.clone();
                 let has = |e: &crate::scene::Entity| e.script.as_ref().is_some_and(|s| Some(&s.path) == file.as_ref());
@@ -92,9 +92,8 @@ impl State {
                 models.sort();
                 models.dedup_by(|a, b| a.1 == b.1);
                 for (_, model) in &models {
-                    for clip in self.assets.clip_names(model) {
-                        add(&mut out, &clip, model.as_str());
-                    }
+                    let names = if kind == "rig" { self.assets.clip_names(model) } else { self.assets.morph_names(model) };
+                    names.iter().for_each(|n| add(&mut out, n, model.as_str()));
                 }
             }
             "option" => crate::menus::Menus::load(&dir).options.iter().for_each(|o| add(&mut out, &o.id, o.label.as_str())),

@@ -212,7 +212,7 @@ impl Mark {
 
 /// Whether decals are painted on an object. They would slide over what a skeleton moves.
 pub fn takes(e: &Entity, assets: &mut Assets) -> bool {
-    e.mesh.as_ref().is_some_and(|m| m.decals && m.model.as_ref().and_then(|path| assets.model(path)).is_none_or(|m| m.skeleton.is_none()))
+    e.mesh.as_ref().is_some_and(|m| m.decals && m.model.as_ref().and_then(|path| assets.model(path)).is_none_or(|m| !m.has_bones()))
 }
 
 /// Where a ray meets what is seen of some objects: which one it is, how far away it is, and where

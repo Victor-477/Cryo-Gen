@@ -1,6 +1,6 @@
 //! Timeline panel: create animation clips, set keyframes, place timed events and preview them.
 
-use crate::anim::{read_property, Action, Clip, CopiedKey, Ease, Marker, Property};
+use crate::anim::{read_property, Action, Clip, CopiedKey, Ease, Marker, Name, Property};
 use crate::app::{State, ACCENT};
 use crate::assets::SOUND_EXTS;
 use crate::project;
@@ -26,6 +26,8 @@ pub struct TimelineState {
     pub hide_path: bool,
     /// What the preview changed in the scene, while it shows there.
     pub pose: Option<crate::preview::Pose>,
+    /// The sounds of the clip, while the preview plays it.
+    pub sound: Option<crate::audio::Audio>,
     /// The preview waits for the Timeline to be on the screen again.
     pub waiting: bool,
     /// The Timeline was drawn in this frame.
@@ -50,6 +52,7 @@ pub fn property_name(p: Property) -> String {
         Property::Scale => tr!("Scale", "Escala"),
         Property::Color => tr!("Colour", "Cor"),
         Property::Fov => tr!("Field of view", "Campo de visão"),
+        Property::Morph(name) => format!("☺ {}", name.text()),
     }
 }
 
@@ -158,7 +161,8 @@ impl State {
             return;
         };
         let (duration, looping) = (clip.duration.max(0.01), clip.looping);
-        let mut t = self.timeline.time + dt;
+        let before = self.timeline.time;
+        let mut t = before + dt;
         if t >= duration {
             if looping {
                 t %= duration;
@@ -168,6 +172,29 @@ impl State {
             }
         }
         self.timeline_seek(t);
+        self.sound_preview(before, t);
+    }
+
+    /// Plays the sounds that the preview went by; when it begins, also the ones that would be playing.
+    fn sound_preview(&mut self, from: f32, to: f32) {
+        let Some(clip) = self.scene.animations.get(self.timeline.clip) else { return };
+        let began = if self.timeline.sound.is_none() { -1.0 } else { from };
+        // (a clip that repeats went by its end)
+        let mut passed = clip.markers_between(began, if to < from { f32::MAX } else { to }, false);
+        if to < from {
+            passed.extend(clip.markers_between(-1.0, to, false));
+        }
+        let audio = self.timeline.sound.get_or_insert_with(|| crate::audio::Audio::new(self.project_dir.clone()));
+        for m in passed {
+            if let Action::Sound { file, volume } = &m.action {
+                let skip = if to < from { 0.0 } else { from - m.t };
+                match audio.play_from(file, *volume, 0.0, skip) {
+                    Ok(None) => {}
+                    Ok(Some(warning)) => crate::runtime::log(&mut self.logs, crate::runtime::LogLevel::Warn, warning),
+                    Err(e) => crate::runtime::log(&mut self.logs, crate::runtime::LogLevel::Error, e),
+                }
+            }
+        }
     }
 
     pub fn timeline_panel(&mut self, ui: &mut egui::Ui) {
@@ -258,7 +285,7 @@ impl State {
         // ------------------------------------------------------------ transport and keying
         let selected = self.selected.filter(|id| self.scene.get(*id).is_some());
         let mut seek: Option<f32> = None;
-        let mut add_key: Option<Property> = None;
+        let mut add_keys: Vec<Property> = vec![];
         let mut add_marker: Option<Action> = None;
         let mut key_all = false;
         let mut copy_keys = false;
@@ -289,6 +316,7 @@ impl State {
                         seek = Some(0.0);
                     }
                     self.timeline.previewing = !self.timeline.previewing;
+                    self.timeline.sound = None;
                 }
                 let shown = self.timeline.pose.is_some();
                 let tip = tr!(
@@ -339,8 +367,20 @@ impl State {
                                 ))
                                 .clicked()
                         {
-                            add_key = Some(p);
+                            add_keys.push(p);
                         }
+                    }
+                    let morphs = self.morphs_now(id);
+                    if !morphs.is_empty() {
+                        let by_hand = self.morphs_without_key(id);
+                        let button = ui.add_enabled(free, egui::Button::new(tr!("+ Morph…", "+ Morph…")));
+                        let button = button.on_hover_text(tr!(
+                            "Records how much there is now of a shape that the model turns into: a smile, a blink",
+                            "Grava quanto há agora de uma forma em que o modelo se transforma: um sorriso, uma piscada"
+                        ));
+                        egui::Popup::menu(&button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                            add_keys.extend(crate::anim_ui::morph_menu(ui, &morphs, &by_hand).into_iter().map(Property::Morph));
+                        });
                     }
                 }
                 None => {
@@ -384,10 +424,12 @@ impl State {
                 }
             });
         });
-        if let (Some(p), Some(id)) = (add_key, selected) {
-            if let Some(key) = self.record_key(id, p) {
-                self.timeline.selected_key = Some(key);
-                self.timeline.selected_marker = None;
+        if let Some(id) = selected {
+            for p in add_keys {
+                if let Some(key) = self.record_key(id, p) {
+                    self.timeline.selected_key = Some(key);
+                    self.timeline.selected_marker = None;
+                }
             }
         }
         if let (true, Some(id)) = (key_all, selected) {
@@ -598,6 +640,7 @@ impl State {
         if let Some(t) = seek {
             self.tell_lost_changes();
             self.timeline_seek(t);
+            self.timeline.sound = None;
         }
 
         // ------------------------------------------------------------ details of the selection
@@ -618,9 +661,9 @@ impl State {
                             if property == Property::Color {
                                 crate::panels::color_edit(ui, &mut key.value);
                             } else {
-                                let n = if property == Property::Fov { 1 } else { 3 };
-                                for i in 0..n {
-                                    ui.add(crate::panels::num(&mut key.value[i]).speed(0.05).max_decimals(3));
+                                let speed = if matches!(property, Property::Morph(_)) { 0.01 } else { 0.05 };
+                                for value in key.value.iter_mut().take(property.parts().len()) {
+                                    ui.add(crate::panels::num(value).speed(speed).max_decimals(3));
                                 }
                             }
                             ui.label(tr!("Then", "Depois"));
@@ -655,6 +698,7 @@ impl State {
             let mut delete = false;
             let clip_names: Vec<String> =
                 self.scene.animations.iter().enumerate().filter(|(i, _)| *i != ci).map(|(_, c)| c.name.clone()).collect();
+            let mut mouth: Option<(u64, Name)> = None;
             let mut clip = std::mem::replace(&mut self.scene.animations[ci], Clip::new(""));
             if let Some(marker) = clip.markers.get_mut(mi) {
                 ui.add_enabled_ui(!playing_game, |ui| {
@@ -681,6 +725,14 @@ impl State {
                                 });
                                 ui.label(tr!("Volume", "Volume"));
                                 ui.add(crate::panels::num(volume).speed(0.02).range(0.0..=2.0));
+                                let button = ui.add_enabled(!file.is_empty(), egui::Button::new(tr!("☺ Mouth…", "☺ Boca…")));
+                                let button = button.on_hover_text(tr!(
+                                    "A mouth that follows this voice: gives keys to the morph that opens it, from how loud the recording is",
+                                    "Uma boca que acompanha esta voz: dá chaves ao morph que a abre, pelo volume da gravação"
+                                ));
+                                egui::Popup::menu(&button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                                    mouth = self.mouth_menu(ui);
+                                });
                             }
                             Action::Camera { entity } => {
                                 ui.label(tr!("Switch to", "Trocar para"));
@@ -791,6 +843,9 @@ impl State {
                     });
                 });
             }
+            if let (Some((id, morph)), Some(Marker { t, action: Action::Sound { file, .. } })) = (mouth, clip.markers.get(mi).cloned()) {
+                self.follow_voice(&mut clip, t, &file, id, morph);
+            }
             if delete && mi < clip.markers.len() {
                 clip.markers.remove(mi);
                 self.timeline.selected_marker = None;
@@ -834,10 +889,8 @@ impl State {
                         }
                     }
                 });
-            let n = if clip.tracks[ti].property == Property::Fov { 1 } else { 3 };
-            let names = if clip.tracks[ti].property == Property::Color { ["R", "G", "B"] } else { ["X", "Y", "Z"] };
-            for c in 0..n {
-                ui.label(RichText::new(names[c]).color(COMPONENT_COLORS[c]).strong());
+            for (name, color) in clip.tracks[ti].property.parts().iter().zip(COMPONENT_COLORS).filter(|(name, _)| !name.is_empty()) {
+                ui.label(RichText::new(*name).color(color).strong());
             }
             ui.label(RichText::new(tr!("Drag keys · the round handles shape a Curve key", "Arraste as chaves · as alças redondas moldam uma chave Curva")).weak().small());
         });
@@ -846,7 +899,7 @@ impl State {
             self.timeline.extra_keys.clear();
         }
         let track = clip.tracks[ti].clone();
-        let n = if track.property == Property::Fov { 1 } else { 3 };
+        let n = track.property.parts().len();
 
         let size = egui::vec2(ui.available_width(), (ui.available_height() - 34.0).max(90.0));
         let (rect, bg) = ui.allocate_exact_size(size, Sense::click_and_drag());

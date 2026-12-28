@@ -371,6 +371,20 @@ fn needs_rig(what: &str) -> String {
     tr!("`{what}` needs an object with a rigged model", "`{what}` precisa de um objeto com um modelo com esqueleto")
 }
 
+/// The place of a morph in a model, by its name. The error says which ones there are.
+fn find_morph(sk: Option<&crate::skel::Skeleton>, name: &str) -> Result<usize, String> {
+    let all: Vec<&str> = sk.map(|sk| sk.morphs.iter().map(|m| m.name.as_str()).collect()).unwrap_or_default();
+    if let Some(i) = sk.and_then(|sk| sk.morph(name)) {
+        return Ok(i);
+    }
+    if all.is_empty() {
+        return Err(tr!("this object has no model with morphs (the shape keys of Blender)", "este objeto não tem um modelo com morphs (as shape keys do Blender)"));
+    }
+    let maybe = api::did_you_mean(name, all.iter().copied());
+    let some = all.iter().take(12).map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", ") + if all.len() > 12 { "…" } else { "" };
+    Err(tr!("the model has no morph `{name}`{maybe}. It has {some}", "o modelo não tem o morph `{name}`{maybe}. Ele tem {some}"))
+}
+
 fn only_cameras() -> String {
     tr!("only objects with a Camera component have `fov`", "só objetos com o componente Câmera têm `fov`")
 }
@@ -426,6 +440,12 @@ fn ignore_and_mask(rest: &[Value]) -> Option<(Option<u64>, u32)> {
 impl EngineHost<'_> {
     fn entity(&mut self, id: u64) -> Result<&mut crate::scene::Entity, String> {
         self.scene.get_mut(id).ok_or_else(|| tr!("the object no longer exists (it was destroyed)", "o objeto não existe mais (foi destruído)"))
+    }
+
+    /// What moves in the model of an object.
+    fn skeleton_of(&mut self, id: u64) -> Result<Option<std::sync::Arc<crate::skel::Skeleton>>, String> {
+        let model = self.entity(id)?.mesh.as_ref().and_then(|m| m.model.clone());
+        Ok(model.and_then(|file| crate::skel::of_file(&self.project_dir.join(file))))
     }
 }
 
@@ -865,6 +885,31 @@ impl Host for EngineHost<'_> {
                                 l.time = 0.0;
                             }
                         }
+                    }
+                    // set_morph("Smile", 1, 0.3): how much of a morph there is, reached in so many seconds;
+                    // `nil` leaves it to the clips again
+                    ("set_morph", [Value::Text(morph), weight, rest @ ..]) => {
+                        let (weight, seconds) = match (weight, rest) {
+                            (Value::Nil, []) => (None, 0.0),
+                            (Value::Nil, [Value::Num(s)]) => (None, *s),
+                            (Value::Num(w), []) => (Some(*w), 0.0),
+                            (Value::Num(w), [Value::Num(s)]) => (Some(*w), *s),
+                            _ => return Err(api::wrong_call("entity", name, args)),
+                        };
+                        let sk = self.skeleton_of(id)?;
+                        let i = find_morph(sk.as_deref(), morph)?;
+                        let (Some(sk), Some(m)) = (sk, &mut self.entity(id)?.mesh) else { return Err(needs_rig(name)) };
+                        m.set_morph(&sk, i, weight.map(|w| w as f32), seconds as f32);
+                    }
+                    ("morph", [Value::Text(morph)]) => {
+                        let sk = self.skeleton_of(id)?;
+                        let i = find_morph(sk.as_deref(), morph)?;
+                        let weight = sk.zip(self.entity(id)?.mesh.as_ref()).map(|(sk, m)| crate::pose::morphs(&sk, m)[i]);
+                        return Ok(Value::Num(weight.unwrap_or(0.0) as f64));
+                    }
+                    ("morphs", []) => {
+                        let sk = self.skeleton_of(id)?;
+                        return Ok(Value::list(sk.iter().flat_map(|sk| &sk.morphs).map(|m| Value::text(&m.name)).collect()));
                     }
                     // ragdoll(true) lets it fall from the pose it is in, ragdoll(true, vec3(0, 3, 6)) throws
                     // it, and ragdoll(false) gets it up again
@@ -3886,6 +3931,96 @@ mod tests {
         let mut logs = vec![];
         Runtime::start(&mut scene, &dir, &mut logs).update(&mut scene, &InputState::default(), 0.05, &mut logs);
         assert!(errors(&logs).iter().any(|e| e.contains(&needs_rig("ragdoll"))), "{:?}", errors(&logs));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// The object of `one_script` becomes the puppet of "+ Create".
+    fn a_face(dir: &Path, scene: &mut Scene, id: u64) {
+        std::fs::write(dir.join("face.gltf"), crate::puppet::model()).unwrap();
+        let m = scene.get_mut(id).unwrap().mesh.as_mut().unwrap();
+        (m.model, m.animation) = (Some("face.gltf".into()), "Idle".into());
+    }
+
+    #[test]
+    fn scripts_move_the_morphs_of_a_model() {
+        let (dir, mut scene, cube) = one_script(
+            "morphs",
+            "script T {\n var n = 0\n var seen = []\n\
+             on start() {\n self.set_morph(\"smile\", 1)\n self.set_morph(\"Open\", 0.8, 0.5) }\n\
+             on update(dt) {\n n += 1\n\
+             if n == 15 { self.set_morph(\"Smile\", nil) }\n\
+             hud(str(len(self.morphs())) + \" \" + self.morphs()[0] + \" \" + round(self.morph(\"Open\") * 100) + \" \" + self.morph(\"Smile\")) }\n}",
+        );
+        a_face(&dir, &mut scene, cube);
+        let (mut logs, input) = (vec![], InputState::default());
+        let mut rt = Runtime::start(&mut scene, &dir, &mut logs);
+        let mut frames = |scene: &mut Scene, n: usize, logs: &mut Vec<LogLine>| {
+            (0..n).for_each(|_| rt.update(scene, &input, 0.05, logs));
+            rt.hud.clone()
+        };
+        assert_eq!(frames(&mut scene, 1, &mut logs), "8 Open 0 1", "a name that is not written quite like it is found too");
+        assert_eq!(frames(&mut scene, 5, &mut logs), "8 Open 40 1", "half of the time, half of the way");
+        assert_eq!(frames(&mut scene, 8, &mut logs), "8 Open 80 1");
+        assert_eq!(frames(&mut scene, 1, &mut logs), "8 Open 80 0", "the clip has no smile");
+        // the clip that plays goes on blinking
+        let blinks = (0..60).any(|_| {
+            frames(&mut scene, 1, &mut logs);
+            let sk = crate::skel::of_file(&dir.join("face.gltf")).unwrap();
+            crate::pose::morphs(&sk, scene.get(cube).unwrap().mesh.as_ref().unwrap())[5] > 0.4
+        });
+        assert!(blinks);
+        assert_eq!(errors(&logs), Vec::<String>::new());
+        std::fs::remove_dir_all(dir).ok();
+
+        // what there is not, says what there is
+        for (call, model, wanted) in [
+            ("self.set_morph(\"Smlie\", 1)", true, "the model has no morph `Smlie` (did you mean `Smile`?). It has \"Open\", \"Wide\", \"Round\""),
+            ("self.morph(\"Smile\")", false, "this object has no model with morphs"),
+            ("self.set_morph(\"Smile\", \"much\")", true, "`set_morph` expects (name: text, weight: num|nil, seconds?: num), not (text, text)"),
+        ] {
+            let (dir, mut scene, cube) = one_script("morphs_wrong", &format!("script T {{\n on start() {{ {call} }}\n}}"));
+            if model {
+                a_face(&dir, &mut scene, cube);
+            }
+            let mut logs = vec![];
+            Runtime::start(&mut scene, &dir, &mut logs).update(&mut scene, &InputState::default(), 0.05, &mut logs);
+            assert!(errors(&logs).iter().any(|e| e.contains(wanted)), "{call}: {:?}", errors(&logs));
+            std::fs::remove_dir_all(dir).ok();
+        }
+    }
+
+    #[test]
+    fn the_example_face_speaks_when_the_player_comes_near() {
+        let (dir, mut scene, cube) = one_script("face_speech", crate::project::TALKING_FACE);
+        a_face(&dir, &mut scene, cube);
+        std::fs::create_dir_all(dir.join("sounds")).unwrap();
+        std::fs::write(dir.join("sounds/Speech.wav"), crate::puppet::voice()).unwrap();
+        scene.animations.push(crate::puppet::speech("Speech", cube, "sounds/Speech.wav"));
+        let player = scene.add_empty("Someone");
+        let e = scene.get_mut(player).unwrap();
+        (e.tag, e.position) = ("player".into(), Vec3::new(3.0, 0.0, -20.0));
+        let (mut logs, input) = (vec![], InputState::default());
+        let mut rt = Runtime::start(&mut scene, &dir, &mut logs);
+        let sk = crate::skel::of_file(&dir.join("face.gltf")).unwrap();
+        let open = |scene: &Scene| crate::pose::morphs(&sk, scene.get(cube).unwrap().mesh.as_ref().unwrap())[0];
+        for _ in 0..40 {
+            rt.update(&mut scene, &input, 0.05, &mut logs);
+            assert!(open(&scene) == 0.0 && rt.playing.is_empty(), "too far to say anything");
+        }
+        assert!(scene.get(cube).unwrap().mesh.as_ref().unwrap().anim.look.is_some(), "but it looks");
+        scene.get_mut(player).unwrap().position.z = -6.0;
+        let (mut most, mut subtitles) = (0.0f32, vec![]);
+        let length = scene.animations.last().unwrap().duration;
+        for _ in 0..(length / 0.05) as usize + 20 {
+            rt.update(&mut scene, &input, 0.05, &mut logs);
+            most = most.max(open(&scene));
+            if let Some(line) = rt.subtitle().map(String::from).filter(|line| subtitles.last() != Some(line)) {
+                subtitles.push(line);
+            }
+        }
+        assert!(most > 0.8 && subtitles.len() == 3 && rt.audio.played == 1, "{most} {subtitles:?} {}", rt.audio.played);
+        assert!(rt.playing.is_empty() && scene.get(cube).unwrap().mesh.as_ref().unwrap().morphs.is_empty(), "the clips have it again");
+        assert_eq!(errors(&logs), Vec::<String>::new());
         std::fs::remove_dir_all(dir).ok();
     }
 

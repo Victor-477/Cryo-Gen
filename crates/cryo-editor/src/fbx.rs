@@ -1,12 +1,13 @@
 //! FBX models (binary and text, 6.x and 7.x) through the ufbx library: meshes with their
-//! materials and textures, skeletons with skin weights and every animation take.
+//! materials and textures, skeletons with skin weights, morphs, and every animation take.
 //!
 //! The file is converted to the engine's space when loaded (Y up, right-handed, metres), so a
 //! model from Blender, Maya, 3ds Max or Mixamo comes in standing up and at its real size.
 
-use crate::assets::{finish_map, FinishPart, Material, SubMesh, TextureData};
-use crate::skel::{Channel, SkClip, Skeleton, Skin, SkinData, Target};
-use glam::{Mat3, Mat4, Quat, Vec2, Vec3};
+use crate::assets::{carry_whole, finish_map, morph_named, FinishPart, Material, Part, SubMesh, TextureData};
+use crate::morph::{self, Morph, Stage};
+use crate::skel::{Channel, SkClip, Skeleton, Skin, Target};
+use glam::{Mat4, Quat, Vec2, Vec3};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -28,13 +29,14 @@ fn mat(m: &ufbx::Matrix) -> Mat4 {
     ])
 }
 
-/// Loads the sub-meshes and, when the model is rigged, its skeleton and clips.
-pub fn load(path: &Path) -> Result<(Vec<SubMesh>, Option<Skeleton>), String> {
+fn read(path: &Path) -> Result<ufbx::SceneRoot, String> {
     let opts = ufbx::LoadOpts {
         target_axes: ufbx::CoordinateAxes::right_handed_y_up(),
         target_unit_meters: 1.0,
         space_conversion: ufbx::SpaceConversion::AdjustTransforms,
-        geometry_transform_handling: ufbx::GeometryTransformHandling::ModifyGeometry,
+        // of files where Z points the other way, everything is turned around, and not only the nodes at
+        // the top: a mirror there would leave the faces inside out
+        handedness_conversion_axis: ufbx::MirrorAxis::X,
         generate_missing_normals: true,
         load_external_files: true,
         ignore_missing_external_files: true,
@@ -44,121 +46,174 @@ pub fn load(path: &Path) -> Result<(Vec<SubMesh>, Option<Skeleton>), String> {
         ..Default::default()
     };
     let name = path.to_str().ok_or_else(|| tr!("invalid file name", "nome de arquivo inválido"))?;
-    let scene = ufbx::load_file(name, opts).map_err(|e| tr!("invalid FBX ({})", "FBX inválido ({})", e.description.as_ref() as &str))?;
-    let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
-    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Animation").to_string();
+    ufbx::load_file(name, opts).map_err(|e| tr!("invalid FBX ({})", "FBX inválido ({})", e.description.as_ref() as &str))
+}
 
-    let rigged = !scene.skin_deformers.is_empty();
-    let mut skeleton = rigged.then(|| skeleton_of(&scene, &stem));
-    let rest_mats: Vec<Vec<Mat4>> = Vec::new();
+/// Loads the sub-meshes, and what moves in the model.
+pub fn load(path: &Path) -> Result<(Vec<SubMesh>, Option<Skeleton>), String> {
+    let scene = read(path)?;
+    let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+    // (hidden helper objects, like collision proxies and the widgets of rigs, stay out)
+    let shown: Vec<(&ufbx::Node, &ufbx::Mesh)> =
+        scene.nodes.iter().filter(|n| n.visible || n.parent.is_none()).filter_map(|n| Some((&**n, &**n.mesh.as_ref()?))).collect();
+    if shown.is_empty() {
+        return Err(tr!("the FBX file has no meshes (animation-only files are not supported yet)", "o arquivo FBX não tem malhas (arquivos só com animação ainda não são aceitos)"));
+    }
+
+    let mut morphs: Vec<Morph> = vec![];
+    let mut channels: HashMap<u32, usize> = HashMap::new();
+    for (_, mesh) in &shown {
+        name_morphs(mesh, &mut morphs, &mut channels);
+    }
+    let mut skeleton = skeleton_of(&scene, &clip_name(path), &channels);
+    skeleton.morphs = morphs;
+    let mut skins: Vec<Option<usize>> = vec![];
+    for (_, mesh) in &shown {
+        skins.push(mesh.skin_deformers.first().map(|s| {
+            let joints = s.clusters.iter().map(|c| c.bone_node.as_ref().map(|b| b.element.typed_id as usize).unwrap_or(0)).collect();
+            let inverse_bind = s.clusters.iter().map(|c| mat(&c.geometry_to_bone)).collect();
+            skeleton.skins.push(Skin { joints, inverse_bind });
+            skeleton.skins.len() - 1
+        }));
+    }
+    let on_nodes = shown.iter().zip(&skins).filter(|(_, skin)| skin.is_none());
+    let whole = carry_whole(&mut skeleton, on_nodes.map(|((node, _), _)| (node.element.typed_id as usize, mat(&node.geometry_to_node))).collect());
+    let rest = skeleton.skin_matrices(&skeleton.globals(&skeleton.rest));
+
     let mut textures = TextureCache { dir, loaded: HashMap::new() };
     let mut looks: HashMap<Option<u32>, Material> = HashMap::new();
     let mut subs = vec![];
-    let mut skins: Vec<Skin> = vec![];
-
-    for node in scene.nodes.iter() {
-        let Some(mesh) = node.mesh.as_ref() else { continue };
-        if !node.visible && node.parent.is_some() {
-            // hidden helper objects (collision proxies, rigs' widgets) stay out
-            continue;
+    for ((node, mesh), skin) in shown.into_iter().zip(skins) {
+        for (index, mut part) in parts_of(mesh, skin, &channels) {
+            if skin.is_none() {
+                part.place(&mat(&node.geometry_to_world), whole.get(&(node.element.typed_id as usize)));
+            }
+            let material = node.materials.get(index).or_else(|| mesh.materials.get(index)).map(|m| &**m);
+            let look = looks.entry(material.map(|m| m.element.element_id)).or_insert_with(|| material_of(material, &mut textures));
+            subs.push(part.done(&rest, look.clone()));
         }
-        let skin = mesh.skin_deformers.first().filter(|_| skeleton.is_some());
-        let skin_index = skin.map(|s| {
-            let joints = s.clusters.iter().map(|c| c.bone_node.as_ref().map(|b| b.element.typed_id as usize).unwrap_or(0)).collect();
-            let inverse_bind = s.clusters.iter().map(|c| mat(&c.geometry_to_bone)).collect();
-            skins.push(Skin { joints, inverse_bind });
-            skins.len() - 1
-        });
-        let world = mat(&node.geometry_to_world);
-        let normal_mat = Mat3::from_mat4(world).inverse().transpose();
+    }
+    Ok((subs, Some(skeleton)))
+}
 
-        // one sub-mesh per material used by the mesh
-        let mut tri = vec![0u32; mesh.max_face_triangles * 3];
-        for part in mesh.material_parts.iter() {
-            if part.num_triangles == 0 {
+/// The name of a clip that has none of its own.
+fn clip_name(path: &Path) -> String {
+    path.file_stem().and_then(|s| s.to_str()).unwrap_or("Animation").to_string()
+}
+
+/// Puts the morphs of a mesh in the list. `channels`: which one each of the channels of the file is.
+fn name_morphs(mesh: &ufbx::Mesh, all: &mut Vec<Morph>, channels: &mut HashMap<u32, usize>) {
+    let mut own = vec![];
+    for deformer in mesh.blend_deformers.iter() {
+        let family = deformer.element.name.as_ref() as &str;
+        for (i, channel) in deformer.channels.iter().enumerate() {
+            let id = channel.element.element_id;
+            if let Some(known) = channels.get(&id) {
+                own.push(*known);
                 continue;
             }
-            let material = node
-                .materials
-                .get(part.index as usize)
-                .or_else(|| mesh.materials.get(part.index as usize))
-                .map(|m| &**m);
-            let mut map: HashMap<(u32, u32, u32), u32> = HashMap::new();
-            let mut vertices: Vec<f32> = vec![];
-            let mut indices: Vec<u32> = vec![];
-            let mut raw_pos: Vec<Vec3> = vec![];
-            let mut raw_nrm: Vec<Vec3> = vec![];
-            let mut joints: Vec<[u16; 4]> = vec![];
-            let mut weights: Vec<[f32; 4]> = vec![];
-            for &face_index in part.face_indices.iter() {
-                let face = mesh.faces[face_index as usize];
-                let n = ufbx::triangulate_face(&mut tri, mesh, face) as usize;
-                for &corner in &tri[..n * 3] {
-                    let c = corner as usize;
-                    let vid = mesh.vertex_indices[c];
-                    let ni = if mesh.vertex_normal.exists { mesh.vertex_normal.indices[c] } else { u32::MAX };
-                    let ui = if mesh.vertex_uv.exists { mesh.vertex_uv.indices[c] } else { u32::MAX };
-                    let key = (vid, ni, ui);
-                    let idx = match map.get(&key) {
-                        Some(i) => *i,
-                        None => {
-                            let p = v3(mesh.vertex_position[c]);
-                            let nr = if mesh.vertex_normal.exists { v3(mesh.vertex_normal[c]) } else { Vec3::Y };
-                            let uv = if mesh.vertex_uv.exists {
-                                let t = mesh.vertex_uv[c];
-                                Vec2::new(t.x as f32, 1.0 - t.y as f32)
-                            } else {
-                                Vec2::ZERO
-                            };
-                            let i = (vertices.len() / 8) as u32;
-                            let (wp, wn) = if skin.is_some() {
-                                raw_pos.push(p);
-                                raw_nrm.push(nr.normalize_or_zero());
-                                (p, nr)
-                            } else {
-                                (world.transform_point3(p), (normal_mat * nr).normalize_or_zero())
-                            };
-                            vertices.extend_from_slice(&[wp.x, wp.y, wp.z, wn.x, wn.y, wn.z, uv.x, uv.y]);
-                            if let Some(s) = skin {
-                                let (j, w) = weights_of(s, vid as usize);
-                                joints.push(j);
-                                weights.push(w);
-                            }
-                            map.insert(key, i);
-                            i
-                        }
-                    };
-                    indices.push(idx);
-                }
-            }
-            if mesh.reversed_winding {
-                for t in indices.chunks_exact_mut(3) {
-                    t.swap(1, 2);
-                }
-            }
-            let skin = skin_index.map(|skin| Arc::new(SkinData { skin, positions: raw_pos, normals: raw_nrm, joints, weights }));
-            let material = looks
-                .entry(material.map(|m| m.element.element_id))
-                .or_insert_with(|| material_of(material, &mut textures))
-                .clone();
-            subs.push(SubMesh { vertices, indices, skin, material });
+            // (Maya puts the name of the whole set before the one of each: "face.smile")
+            let name = (channel.element.name.as_ref() as &str).trim();
+            let name = name.strip_prefix(family).and_then(|n| n.strip_prefix('.')).unwrap_or(name);
+            let name = if name.is_empty() { format!("Morph {}", i + 1) } else { name.to_string() };
+            let morph = morph_named(all, name, &own);
+            all[morph].rest = channel.weight as f32;
+            channels.insert(id, morph);
+            own.push(morph);
         }
     }
-    drop(rest_mats);
-    if let Some(sk) = skeleton.as_mut() {
-        sk.skins = skins;
-        // vertices start in the rest pose, like glTF models
-        let mats = sk.skin_matrices(&sk.globals(&sk.rest));
-        for s in &mut subs {
-            if let Some(data) = s.skin.clone() {
-                data.apply(&mats, &mut s.vertices);
+}
+
+/// The parts of a mesh, each with the number of its material.
+fn parts_of(mesh: &ufbx::Mesh, skin: Option<usize>, channels: &HashMap<u32, usize>) -> Vec<(usize, Part)> {
+    let deformer = mesh.skin_deformers.first();
+    // the corners of the whole mesh: in the same place, another normal or another place in the picture
+    // make another corner
+    let mut all = Part::default();
+    let mut points: Vec<u32> = vec![];
+    let mut known: HashMap<(u32, u32, u32), u32> = HashMap::new();
+    let mut parts: Vec<(usize, Vec<u32>)> = vec![];
+    let mut tri = vec![0u32; mesh.max_face_triangles * 3];
+    for part in mesh.material_parts.iter().filter(|p| p.num_triangles > 0) {
+        let first = all.indices.len();
+        for &face in part.face_indices.iter() {
+            let n = ufbx::triangulate_face(&mut tri, mesh, mesh.faces[face as usize]) as usize;
+            for c in tri[..n * 3].iter().map(|c| *c as usize) {
+                let index = |exists: bool, all: &[u32]| if exists { all[c] } else { u32::MAX };
+                let point = mesh.vertex_indices[c];
+                let key = (point, index(mesh.vertex_normal.exists, &mesh.vertex_normal.indices), index(mesh.vertex_uv.exists, &mesh.vertex_uv.indices));
+                all.indices.push(*known.entry(key).or_insert_with(|| {
+                    all.places.push(v3(mesh.vertex_position[c]));
+                    all.normals.push(if mesh.vertex_normal.exists { v3(mesh.vertex_normal[c]).normalize_or_zero() } else { Vec3::Y });
+                    let uv = if mesh.vertex_uv.exists { mesh.vertex_uv[c] } else { ufbx::Vec2 { x: 0.0, y: 1.0 } };
+                    all.uvs.push(Vec2::new(uv.x as f32, 1.0 - uv.y as f32));
+                    points.push(point);
+                    points.len() as u32 - 1
+                }));
             }
         }
+        parts.push((part.index as usize, all.indices[first..].to_vec()));
     }
-    if subs.is_empty() {
-        return Err(tr!("the FBX file has no meshes (animation-only files are not supported yet)", "o arquivo FBX não tem malhas (arquivos só com animação ainda não são aceitos)"));
+
+    // each part keeps the corners that it uses
+    let mut out: Vec<(usize, Part, Vec<usize>)> = vec![];
+    for (material, mut indices) in parts {
+        let mut now = vec![u32::MAX; points.len()];
+        let mut used: Vec<usize> = vec![];
+        for i in &mut indices {
+            let old = *i as usize;
+            if now[old] == u32::MAX {
+                now[old] = used.len() as u32;
+                used.push(old);
+            }
+            *i = now[old];
+        }
+        let held = skin.zip(deformer).map(|(skin, d)| {
+            let (joints, weights) = used.iter().map(|i| weights_of(d, points[*i] as usize)).unzip();
+            (skin, joints, weights)
+        });
+        let part = Part {
+            places: used.iter().map(|i| all.places[*i]).collect(),
+            normals: used.iter().map(|i| all.normals[*i]).collect(),
+            uvs: used.iter().map(|i| all.uvs[*i]).collect(),
+            indices,
+            bends: vec![],
+            held,
+        };
+        out.push((material, part, used));
     }
-    Ok((subs, skeleton))
+    for channel in mesh.blend_deformers.iter().flat_map(|d| d.channels.iter()) {
+        let Some(morph) = channels.get(&channel.element.element_id) else { continue };
+        let mut stages: Vec<(f32, &ufbx::BlendShape)> = channel.keyframes.iter().map(|k| (k.target_weight as f32, &*k.shape)).collect();
+        stages.retain(|s| s.0 > 1e-4);
+        stages.dedup_by(|b, a| b.0 - a.0 < 1e-4);
+        let weights: Vec<f32> = stages.iter().map(|s| s.0).collect();
+        let mut before = vec![[Vec3::ZERO; 2]; points.len()];
+        for (stage, (_, shape)) in Stage::at(&weights).into_iter().zip(stages) {
+            let moves = moves_of(shape, &all, &points);
+            for (_, part, used) in &mut out {
+                part.bend(*morph, stage, used.iter().map(|i| [0, 1].map(|k| moves[*i][k] - before[*i][k])).collect());
+            }
+            before = moves;
+        }
+    }
+    out.into_iter().map(|(material, part, _)| (material, part)).collect()
+}
+
+/// What a shape does to each corner of a mesh. `points`: the point of the mesh where each corner is.
+fn moves_of(shape: &ufbx::BlendShape, mesh: &Part, points: &[u32]) -> Vec<[Vec3; 2]> {
+    let mut of_points: HashMap<u32, [Vec3; 2]> = HashMap::new();
+    for (i, (point, to)) in shape.offset_vertices.iter().zip(shape.position_offsets.iter()).enumerate() {
+        let much = shape.offset_weights.get(i).map_or(1.0, |w| *w as f32);
+        let turned = shape.normal_offsets.get(i).map_or(Vec3::ZERO, |n| v3(*n));
+        of_points.insert(*point, [v3(*to) * much, turned * much]);
+    }
+    let mut moves: Vec<[Vec3; 2]> = points.iter().map(|p| of_points.get(p).copied().unwrap_or_default()).collect();
+    // (Blender writes nothing but zeros for the normals)
+    if of_points.values().all(|m| m[1].length() < 1e-6) {
+        morph::turn_normals(&mesh.places, &mesh.normals, &mesh.indices, &mut moves);
+    }
+    moves
 }
 
 /// Up to four strongest joints of a vertex, weights adding up to 1.
@@ -195,8 +250,9 @@ pub fn texture_files(path: &Path) -> Vec<String> {
     out
 }
 
-/// Every node of the file as a joint (most are bones), and every animation take as a clip.
-fn skeleton_of(scene: &ufbx::Scene, stem: &str) -> Skeleton {
+/// Every node of the file as a joint (most are bones), and every animation take as a clip. `morphs`:
+/// which morph each channel of the file is.
+fn skeleton_of(scene: &ufbx::Scene, stem: &str, morphs: &HashMap<u32, usize>) -> Skeleton {
     let count = scene.nodes.len();
     let mut names = vec![String::new(); count];
     let mut rest = vec![(Vec3::ZERO, Quat::IDENTITY, Vec3::ONE); count];
@@ -263,6 +319,16 @@ fn skeleton_of(scene: &ufbx::Scene, stem: &str) -> Skeleton {
                 bn.scale_keys.iter().map(|k| { let v = v3(k.value); [v.x, v.y, v.z, 0.0] }).collect(),
             );
         }
+        for element in baked.elements.iter() {
+            let Some(morph) = morphs.get(&element.element_id) else { continue };
+            for prop in element.props.iter().filter(|p| p.name.as_ref() as &str == "DeformPercent") {
+                let times: Vec<f32> = prop.keys.iter().map(|k| k.time as f32).collect();
+                let values = prop.keys.iter().map(|k| [k.value.x as f32 / 100.0, 0.0, 0.0, 0.0]).collect();
+                if !times.is_empty() && times.iter().all(|t| t.is_finite()) {
+                    channels.push(Channel { node: *morph, target: Target::Morph, times, values, step: false });
+                }
+            }
+        }
         if channels.is_empty() {
             continue;
         }
@@ -280,7 +346,7 @@ fn skeleton_of(scene: &ufbx::Scene, stem: &str) -> Skeleton {
         let duration = (baked.playback_duration as f32).max(channels.iter().filter_map(|c| c.times.last().copied()).fold(0.0, f32::max));
         clips.push(SkClip { name, duration, channels });
     }
-    Skeleton { names, rest, parents, order, skins: vec![], clips }
+    Skeleton { names, rest, parents, order, clips, ..Default::default() }
 }
 
 struct TextureCache {
@@ -598,6 +664,101 @@ Connections:  {{
         assert_eq!((look.rough, look.metal), (1.0, 1.0), "the pictures take the place of the numbers");
         assert_eq!((pixel(&look.glow), look.emissive), (Some([90; 3]), [2.0; 3]));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The bar with a morph "Bulge" that takes the four corners at the top a metre away along X, half of
+    /// it already half way, and a take "Swell" that goes from nothing to all of it. As Maya writes it.
+    fn morphing_bar() -> String {
+        let shape = |id: usize, name: &str, x: f32, points: &str| {
+            let to = vec![format!("{x},0,0"); 4].join(",");
+            format!(
+                "\tGeometry: {id}, \"Geometry::{name}\", \"Shape\" {{\n\t\tVersion: 100\n\t\tIndexes: *4 {{\n\t\t\ta: {points}\n\t\t}}\n\
+                 \t\tVertices: *12 {{\n\t\t\ta: {to}\n\t\t}}\n\t}}\n"
+            )
+        };
+        let sec = 46186158000i64;
+        let objects = shape(8000, "Half", 0.1, "8,9,10,11")
+            + &shape(8001, "Whole", 1.0, "8,9,10,11")
+            + &format!(
+                "\tDeformer: 8002, \"Deformer::face\", \"BlendShape\" {{\n\t\tVersion: 100\n\t}}\n\
+                 \tDeformer: 8003, \"SubDeformer::face.Bulge\", \"BlendShapeChannel\" {{\n\t\tVersion: 100\n\t\tDeformPercent: 0\n\
+                 \t\tFullWeights: *2 {{\n\t\t\ta: 50,100\n\t\t}}\n\t\tProperties70:  {{\n\t\t\tP: \"DeformPercent\", \"Number\", \"\", \"A\",25\n\t\t}}\n\t}}\n\
+                 \tAnimationStack: 8010, \"AnimStack::Swell\", \"\" {{\n\t\tProperties70:  {{\n\t\t\tP: \"LocalStop\", \"KTime\", \"Time\", \"\",{sec}\n\t\t}}\n\t}}\n\
+                 \tAnimationLayer: 8011, \"AnimLayer::Base\", \"\" {{\n\t}}\n\
+                 \tAnimationCurveNode: 8012, \"AnimCurveNode::DeformPercent\", \"\" {{\n\t\tProperties70:  {{\n\t\t\tP: \"d|DeformPercent\", \"Number\", \"\", \"A\",0\n\t\t}}\n\t}}\n\
+                 \tAnimationCurve: 8013, \"AnimCurve::\", \"\" {{\n\t\tDefault: 0\n\t\tKeyVer: 4009\n\t\tKeyTime: *2 {{\n\t\t\ta: 0,{sec}\n\t\t}}\n\
+                 \t\tKeyValueFloat: *2 {{\n\t\t\ta: 0,100\n\t\t}}\n\t\tKeyAttrFlags: *1 {{\n\t\t\ta: 260\n\t\t}}\n\
+                 \t\tKeyAttrDataFloat: *4 {{\n\t\t\ta: 0,0,0,0\n\t\t}}\n\t\tKeyAttrRefCount: *1 {{\n\t\t\ta: 2\n\t\t}}\n\t}}\n"
+            );
+        let links = "\tC: \"OO\",8002,1000\n\tC: \"OO\",8003,8002\n\tC: \"OO\",8000,8003\n\tC: \"OO\",8001,8003\n\
+                     \tC: \"OO\",8011,8010\n\tC: \"OO\",8012,8011\n\tC: \"OP\",8012,8003, \"DeformPercent\"\n\tC: \"OP\",8013,8012, \"d|DeformPercent\"\n";
+        bar_fbx()
+            .replace("\tMaterial: 7000", &format!("{objects}\tMaterial: 7000"))
+            .replace("Connections:  {\n", &format!("Connections:  {{\n{links}"))
+    }
+
+    fn read_text(name: &str, text: &str) -> crate::assets::ModelData {
+        let dir = std::env::temp_dir().join(format!("cryo_fbx_{name}_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("Bar.fbx");
+        std::fs::write(&file, text).unwrap();
+        let model = crate::assets::load_model(&file).expect("the FBX loads");
+        std::fs::remove_dir_all(&dir).ok();
+        model
+    }
+
+    /// Where the corners are for a clip at a time, with some morphs set by hand.
+    fn posed(model: &Arc<crate::assets::ModelData>, clip: &str, t: f32, morphs: &[(&str, f32)]) -> Vec<Vec3> {
+        let mut m = crate::scene::MeshRenderer::primitive(crate::scene::Shape::Cube);
+        (m.animation, m.anim.time, m.anim_loop) = (clip.into(), t, false);
+        m.morphs = morphs.iter().map(|(name, w)| (name.to_string(), *w)).collect();
+        let posed = crate::assets::Assets::new(std::env::temp_dir()).posed(1, model, &m, None);
+        posed.subs[0].vertices.chunks_exact(8).map(|c| Vec3::new(c[0], c[1], c[2])).collect()
+    }
+
+    #[test]
+    fn an_fbx_brings_its_morphs() {
+        let model = Arc::new(read_text("morphs", &morphing_bar()));
+        let sk = model.skeleton.as_ref().unwrap();
+        assert_eq!(sk.morphs.len(), 1);
+        let bulge = &sk.morphs[0];
+        assert_eq!((bulge.name.as_str(), bulge.rest, bulge.bone), ("Bulge", 0.25, sk.node("Tip")));
+        assert!((bulge.reach - 1.0).abs() < 1e-3, "{}", bulge.reach);
+        assert_eq!(sk.clips.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Swell", "Wave"]);
+        // the farthest corner at the top: slowly until the middle of the way, and then fast
+        let far = |all: Vec<Vec3>| all.iter().filter(|p| p.y > 1.9).map(|p| p.x).fold(f32::MIN, f32::max);
+        for (weight, x) in [(-0.5, 0.0), (0.0, 0.1), (0.25, 0.15), (0.5, 0.2), (0.75, 0.65), (1.0, 1.1), (1.2, 1.46)] {
+            let now = far(posed(&model, "", 0.0, &[("Bulge", weight)]));
+            assert!((now - x).abs() < 1e-3, "{weight}: {now}");
+        }
+        assert!((far(posed(&model, "", 0.0, &[])) - 0.15).abs() < 1e-3, "as the file leaves it");
+        assert!((far(posed(&model, "Swell", 1.0, &[])) - 1.1).abs() < 1e-3 && (far(posed(&model, "Swell", 0.5, &[])) - 0.2).abs() < 1e-3);
+        // and it bends with the bone: up there, X points up
+        let bent = posed(&model, "Wave", 1.0, &[("Bulge", 1.0)]);
+        assert!(bent.iter().any(|p| p.distance(Vec3::new(-1.0, 2.1, 0.1)) < 1e-2), "{bent:?}");
+        // the file says nothing about the normals: they come from the faces
+        let turned = model.subs[0].bends.iter().flat_map(|b| &b.moves).filter(|m| m[1].length() > 0.1).count();
+        assert!(turned > 0);
+    }
+
+    #[test]
+    fn faces_look_to_the_same_side_as_their_normals() {
+        // the bar as it is; from a program where Z points the other way; and turned inside out
+        let mirrored = bar_fbx().replace("P: \"FrontAxisSign\", \"int\", \"Integer\", \"\",1", "P: \"FrontAxisSign\", \"int\", \"Integer\", \"\",-1");
+        let alone = |text: &str| text.lines().filter(|l| !l.contains("5000,1000")).collect::<Vec<_>>().join("\n");
+        let scaled = alone(&bar_fbx()).replacen("Version: 232\n", "Version: 232\n\t\tProperties70:  {\n\t\t\tP: \"Lcl Scaling\", \"Lcl Scaling\", \"\", \"A\",-2,1,1\n\t\t}\n", 1);
+        for (name, text) in [("plain", bar_fbx()), ("mirrored", mirrored.clone()), ("mirrored alone", alone(&mirrored)), ("scaled", scaled)] {
+            let model = read_text(name, &text);
+            let s = &model.subs[0];
+            let corner = |i: u32| Vec3::from_slice(&s.vertices[i as usize * 8..]);
+            let normal = |i: u32| Vec3::from_slice(&s.vertices[i as usize * 8 + 3..]);
+            for t in s.indices.chunks_exact(3) {
+                let side = (corner(t[1]) - corner(t[0])).cross(corner(t[2]) - corner(t[0]));
+                assert!(t.iter().all(|i| normal(*i).dot(side) > 0.0), "{name}: {side} {}", normal(t[0]));
+            }
+            let sk = model.skeleton.as_ref();
+            assert!(sk.is_none_or(|sk| sk.globals(&sk.rest).iter().all(|m| m.determinant() > 0.0)), "{name}: bones do not mirror");
+        }
     }
 
     #[test]

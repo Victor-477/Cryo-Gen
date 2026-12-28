@@ -34,6 +34,26 @@ Move held(int joints) {
                 a.y * w.x + b.y * w.y + c.y * w.z + d.y * w.w,
                 a.z * w.x + b.z * w.y + c.z * w.z + d.z * w.w);
 }
+// how far the morphs take the corners of this part, and how they turn their normals (see `Moves`)
+uniform sampler2D u_moves;
+// which part of its model this is; -1 = no morph bends it
+uniform int u_part;
+// Bends this corner. `table`: where what is said about the parts of this copy begins; -1 = nothing
+// bends it. `old`: as it was in the last picture.
+void bend(float table, bool old, inout vec3 p, inout vec3 n) {
+    if (u_part < 0 || table < 0.0) return;
+    vec4 some = number(int(table) + u_part);
+    int first = int(old ? some.z : some.x), end = first + int(old ? some.w : some.y);
+    for (int i = first; i < end; i++) {
+        vec4 b = number(i);
+        int at = gl_VertexID - int(b.y);
+        if (at >= 0 && at < int(b.z)) {
+            at = int(b.x) + at * 2;
+            p += b.w * texelFetch(u_moves, ivec2(at & 4095, at >> 12), 0).xyz;
+            n += b.w * texelFetch(u_moves, ivec2((at + 1) & 4095, (at + 1) >> 12), 0).xyz;
+        }
+    }
+}
 "#;
 
 pub fn mesh_vs() -> String {
@@ -54,6 +74,7 @@ void main() {
     Move m = move_at(copy);
     vec4 more = number(copy + 3);
     vec3 p = a_pos, n = a_normal;
+    bend(more.w, false, p, n);
     if (u_skin >= 0 && more.x >= 0.0) {
         Move s = held(int(more.x) + u_skin);
         p = moved(s, p);
@@ -89,10 +110,11 @@ out vec2 v_uv;
 void main() {
     v_uv = a_uv;
     int copy = listed(u_first + gl_InstanceID) * 8;
-    vec3 p = a_pos;
-    if (u_skin >= 0) {
-        float joints = number(copy + 3).x;
-        if (joints >= 0.0) p = moved(held(int(joints) + u_skin), p);
+    vec3 p = a_pos, n = a_normal;
+    if (u_skin >= 0 || u_part >= 0) {
+        vec4 more = number(copy + 3);
+        bend(more.w, false, p, n);
+        if (u_skin >= 0 && more.x >= 0.0) p = moved(held(int(more.x) + u_skin), p);
     }
     gl_Position = u_view_proj * vec4(moved(move_at(copy), p), 1.0);
 }

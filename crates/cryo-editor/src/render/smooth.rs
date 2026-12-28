@@ -35,7 +35,9 @@ out vec3 v_last;
 void main() {
     int copy = listed(u_first + gl_InstanceID) * 8;
     vec4 more = number(copy + 3);
-    vec3 p = a_pos, q = a_pos;
+    vec3 p = a_pos, q = a_pos, n = a_normal;
+    bend(more.w, false, p, n);
+    bend(more.w, true, q, n);
     if (u_skin >= 0 && more.x >= 0.0) {
         p = moved(held(int(more.x) + u_skin), p);
         q = moved(held(int(more.y) + u_skin), q);
@@ -191,6 +193,7 @@ pub struct Thing {
     mark: u64,
     pub model: Mat4,
     pub joints: Option<Joints>,
+    pub morphs: Option<Arc<Vec<f32>>>,
 }
 
 /// What is kept of a picture for the next one: the sum so far, and how far things went.
@@ -274,7 +277,7 @@ impl Sum {
         let mut things = HashMap::with_capacity(f.items.len());
         let mut before = vec![None; f.items.len()];
         for (i, item) in f.items.iter().enumerate().filter(|(_, item)| item.in_view) {
-            let now = Thing { mark: marks[i], model: item.model, joints: item.joints.clone() };
+            let now = Thing { mark: marks[i], model: item.model, joints: item.joints.clone(), morphs: item.morphs.clone() };
             let was = last.as_ref().and_then(|last| last.things.get(&item.id));
             before[i] = was.filter(|was| was.mark != now.mark).cloned();
             things.insert(item.id, now);

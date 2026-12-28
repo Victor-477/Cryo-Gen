@@ -3,6 +3,7 @@
 use super::decals::Pile;
 use super::{MeshRef, RenderFrame, MAX_JOINTS};
 use crate::assets::{Material, ModelData, PastEdge, SubMesh, TextureData};
+use crate::morph::Bend;
 use crate::scene::Shape;
 use crate::texcomp::Kind;
 use eframe::glow::{self, HasContext};
@@ -225,6 +226,9 @@ pub struct GpuMesh {
     pub vao: glow::VertexArray,
     buffers: [glow::Buffer; 2],
     pub count: i32,
+    /// Which part of its model it is.
+    pub place: usize,
+    pub moves: Option<Moves>,
     pub material: Material,
     /// Index of the skin whose joints move this mesh.
     pub skin: Option<usize>,
@@ -245,12 +249,40 @@ impl GpuMesh {
         attributes(gl, sizes);
         gl.bind_vertex_array(None);
         let bounds = bounds(corners, sizes.iter().sum::<i32>() as usize);
-        Ok(GpuMesh { vao, buffers, count: indices.len() as i32, material, skin: None, bounds })
+        Ok(GpuMesh { vao, buffers, count: indices.len() as i32, place: 0, moves: None, material, skin: None, bounds })
     }
 
     unsafe fn delete(&self, gl: &glow::Context) {
         gl.delete_vertex_array(self.vao);
         self.buffers.iter().for_each(|b| gl.delete_buffer(*b));
+        self.moves.iter().for_each(|m| gl.delete_texture(m.0));
+    }
+}
+
+/// How far the morphs take the corners of a part, in a picture where the shaders read it: two groups
+/// of numbers for each corner that a morph moves, how far it goes and how its normal changes.
+pub struct Moves(pub glow::Texture);
+
+/// How many groups of numbers there are in each row of it (the shaders know it too),
+const MOVES_ROW: usize = 4096;
+/// and how many rows any card can hold.
+const MOVES_ROWS: usize = 8192;
+/// How many corners the morphs of a part can move, all of them together: what is more stays as it is.
+pub const MOST_MOVES: usize = MOVES_ROW * MOVES_ROWS / 2;
+
+impl Moves {
+    unsafe fn new(gl: &glow::Context, bends: &[Bend]) -> Result<Moves, String> {
+        let all = bends.iter().flat_map(|b| &b.moves).take(MOST_MOVES);
+        let mut numbers: Vec<[f32; 4]> = all.flat_map(|m| m.map(|v| v.extend(0.0).to_array())).collect();
+        let rows = numbers.len().div_ceil(MOVES_ROW);
+        numbers.resize(rows * MOVES_ROW, [0.0; 4]);
+        let picture = gl.create_texture()?;
+        gl.bind_texture(glow::TEXTURE_2D, Some(picture));
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
+        let data = glow::PixelUnpackData::Slice(Some(bytes(&numbers)));
+        gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA16F as i32, MOVES_ROW as i32, rows as i32, 0, glow::RGBA, glow::FLOAT, data);
+        Ok(Moves(picture))
     }
 }
 
@@ -433,7 +465,7 @@ impl Store {
             // an animated model moved: new corners take the place of the old ones
             known.parts.iter().for_each(|p| p.delete(gl));
         }
-        let parts = m.subs.iter().filter_map(|s| upload(gl, s, m.skeleton.is_some()).ok()).collect();
+        let parts = m.subs.iter().enumerate().filter_map(|(i, s)| upload(gl, i, s, m.skeleton.is_some()).ok()).collect();
         self.models.insert(m.id, Model { version: m.version, used: self.frame, parts });
     }
 
@@ -508,9 +540,16 @@ impl Store {
     }
 }
 
-/// Sends a part of a model. The ones moved by a skeleton go in their rest pose, with joints and
-/// weights: the shaders pose them.
-unsafe fn upload(gl: &glow::Context, s: &SubMesh, has_skeleton: bool) -> Result<GpuMesh, String> {
+/// Sends part number `place` of a model. The ones moved by a skeleton go in their rest pose, with
+/// joints and weights, and the ones with morphs also with what these move: the shaders pose them.
+unsafe fn upload(gl: &glow::Context, place: usize, s: &SubMesh, has_skeleton: bool) -> Result<GpuMesh, String> {
+    let mut mesh = corners(gl, s, has_skeleton)?;
+    mesh.place = place;
+    mesh.moves = if s.bends.is_empty() { None } else { Some(Moves::new(gl, &s.bends)?) };
+    Ok(mesh)
+}
+
+unsafe fn corners(gl: &glow::Context, s: &SubMesh, has_skeleton: bool) -> Result<GpuMesh, String> {
     let Some(skin) = s.skin.as_ref().filter(|_| has_skeleton) else {
         return GpuMesh::new(gl, &s.vertices, &s.indices, &[3, 3, 2], s.material.clone());
     };

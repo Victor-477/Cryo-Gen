@@ -2388,46 +2388,84 @@ impl State {
         self.selected = Some(id);
     }
 
-    /// Writes the example rigged model into the project and places it in the scene.
-    pub fn add_rig_example(&mut self) {
-        let rel = "models/Stalk.gltf";
+    /// Writes a file of an example into the project, unless it is there already. Says if it is there.
+    fn example_file(&mut self, rel: &str, make: impl FnOnce() -> Vec<u8>) -> bool {
         let path = self.project_dir.join(rel);
-        if !path.exists() {
-            if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            if let Err(e) = std::fs::write(&path, crate::skel::demo_rig_gltf()) {
-                log(&mut self.logs, LogLevel::Error, format!("{rel}: {e}"));
-                return;
-            }
+        if path.exists() {
+            return true;
         }
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let done = std::fs::write(&path, make());
+        if let Err(e) = &done {
+            log(&mut self.logs, LogLevel::Error, format!("{rel}: {e}"));
+        }
+        crate::project::invalidate_file_cache();
+        done.is_ok()
+    }
+
+    /// Places a model of an example in the scene, on the floor and playing a clip.
+    fn place_example(&mut self, name: &str, model: &str, clip: &str) -> u64 {
         let id = self.scene.add_mesh(Shape::Cube);
         self.place_new(id);
-        let bounds = self.assets.model(rel).map(|m| (m.center.to_array(), m.half.to_array()));
+        let bounds = self.assets.model(model).map(|m| (m.center.to_array(), m.half.to_array()));
         if let Some(e) = self.scene.get_mut(id) {
-            e.name = "Stalk".into();
+            e.name = name.into();
             e.position.y = 0.0;
             if let Some(m) = &mut e.mesh {
-                m.model = Some(rel.into());
+                m.model = Some(model.into());
                 m.model_bounds = bounds;
                 m.color = [1.0; 3];
-                m.animation = "Wave".into();
+                m.animation = clip.into();
             }
         }
+        id
+    }
+
+    /// Writes the example rigged model into the project and places it in the scene.
+    pub fn add_rig_example(&mut self) {
+        let model = "models/Stalk.gltf";
+        if self.example_file(model, || crate::made::stalk().into()) {
+            self.place_example("Stalk", model, "Wave");
+        }
+    }
+
+    /// A puppet that speaks: its model and voice, a clip of the Timeline that moves its mouth, and a
+    /// script that plays it when the player comes near.
+    pub fn add_face_example(&mut self) {
+        let (model, sound, script) = ("models/Face.gltf", "sounds/Speech.wav", "scripts/TalkingFace.cryo");
+        let files = self.example_file(model, || crate::puppet::model().into())
+            && self.example_file(sound, crate::puppet::voice)
+            && self.example_file(script, || crate::project::TALKING_FACE.into());
+        if !files {
+            return;
+        }
+        let id = self.place_example("Talking Face", model, "Idle");
+        let toward = self.cam.forward();
+        if let Some(e) = self.scene.get_mut(id) {
+            // it looks at who created it
+            e.rotation.y = (toward.x.atan2(toward.z).to_degrees() / 15.0).round() * 15.0;
+            e.script = Some(crate::scene::ScriptRef { path: script.into(), props: Default::default() });
+        }
+        // (its speech may be there from another one, that is gone)
+        let (name, scene) = ("Speech", &mut self.scene);
+        let gone: Vec<String> = scene.animations.iter().filter(|c| c.name == name && c.tracks.iter().all(|t| scene.get(t.entity).is_none())).map(|c| c.name.clone()).collect();
+        scene.animations.retain(|c| !gone.contains(&c.name));
+        if !scene.animations.iter().any(|c| c.name == name) {
+            scene.animations.push(crate::puppet::speech(name, id, sound));
+        }
+        self.leave_preview();
+        self.timeline.clip = self.scene.animations.iter().position(|c| c.name == name).unwrap_or(0);
+        self.timeline.time = 0.0;
+        self.focus_tab = Some(Tab::Timeline);
+        self.info(tr!("▶ Preview, in the Timeline, makes the face speak.", "▶ Prévia, na Linha do tempo, faz o rosto falar."));
     }
 
     /// Creates a ready-to-play first-person character at the editor camera's target.
     pub fn add_first_person(&mut self) {
         let script = "scripts/FirstPerson.cryo";
-        let path = self.project_dir.join(script);
-        if !path.exists() {
-            if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            if let Err(e) = std::fs::write(&path, crate::project::FIRST_PERSON) {
-                log(&mut self.logs, LogLevel::Error, format!("{script}: {e}"));
-            }
-        }
+        self.example_file(script, || crate::project::FIRST_PERSON.into());
         let body = self.scene.add_empty("First Person Player");
         self.place_new(body);
         let head = self.scene.add_camera();
@@ -2558,6 +2596,17 @@ impl State {
             .clicked()
         {
             self.add_rig_example();
+            ui.close();
+        }
+        if ui
+            .button(tr!("☺  Talking face (example)", "☺  Rosto que fala (exemplo)"))
+            .on_hover_text(tr!(
+                "A puppet whose expressions are morphs (Open, Smile, Blink…), with a clip in the Timeline that makes it speak.",
+                "Um boneco cujas expressões são morphs (Open, Smile, Blink…), com um clipe na Linha do tempo que o faz falar."
+            ))
+            .clicked()
+        {
+            self.add_face_example();
             ui.close();
         }
         if ui
@@ -3140,6 +3189,14 @@ impl App {
                 }
                 st.cam.frame(centre, 2.6);
             }
+        }
+        // CRYO_DEMO=face adds the example of morphs, in the middle of its speech
+        if std::env::var("CRYO_DEMO").as_deref() == Ok("face") {
+            st.add_face_example();
+            if let Some(at) = st.selected.and_then(|id| st.scene.get(id)).map(|e| e.position) {
+                st.cam.frame(at + glam::Vec3::Y * 0.95, 0.85);
+            }
+            st.timeline_seek(1.9);
         }
         // first launch: start the welcome tour
         if !st.settings.tour_seen && !game_only && !autoplay && std::env::var("CRYO_NO_TOUR").is_err() {

@@ -2,7 +2,7 @@
 //! clip puts them, and what they had of their own waits here until the preview is left. Nothing of
 //! it is saved, undone or taken to a prefab (see [`State::at_rest`]).
 
-use crate::anim::{read_property, write_property, Clip, Property, Track};
+use crate::anim::{read_property, write_property, Action, Clip, Name, Property, Track};
 use crate::app::{State, ACCENT};
 use crate::scene::Scene;
 use eframe::egui::{self, RichText};
@@ -91,6 +91,7 @@ impl State {
         self.tell_lost_changes();
         self.lift_pose();
         self.timeline.previewing = false;
+        self.timeline.sound = None;
         self.timeline.waiting = false;
     }
 
@@ -156,9 +157,29 @@ impl State {
         }
     }
 
+    /// How much of each morph of its model an object shows now.
+    pub fn morphs_now(&mut self, id: u64) -> Vec<(Name, f32)> {
+        let Some(m) = self.scene.get(id).and_then(|e| e.mesh.as_ref()) else { return vec![] };
+        let Some(sk) = m.model.as_ref().and_then(|file| self.assets.model(file)?.skeleton.clone()) else { return vec![] };
+        sk.morphs.iter().map(|morph| Name::new(&morph.name)).zip(crate::pose::morphs(&sk, m)).collect()
+    }
+
+    /// The morphs set by hand that the open clip does not have like that at the playhead.
+    pub fn morphs_without_key(&self, id: u64) -> Vec<Name> {
+        let tracks = self.scene.animations.get(self.timeline.clip).map_or(&[][..], |c| &c.tracks);
+        let recorded = |name: Name| tracks.iter().find(|t| t.entity == id && t.property == Property::Morph(name))?.sample(self.timeline.time);
+        let morphs = self.scene.get(id).and_then(|e| e.mesh.as_ref()).map(|m| &m.morphs);
+        let by_hand = morphs.into_iter().flatten().map(|(name, weight)| (Name::new(name), *weight));
+        by_hand.filter(|(name, weight)| recorded(*name).is_none_or(|v| (v[0] - weight).abs() > 1e-4)).map(|m| m.0).collect()
+    }
+
     /// Records the value a property has now at the playhead. Gives the track and the key.
     pub fn record_key(&mut self, id: u64, property: Property) -> Option<(usize, usize)> {
-        let value = read_property(&self.scene, id, property)?;
+        let value = match property {
+            // (also when it is a clip of the model that moves it)
+            Property::Morph(name) => [self.morphs_now(id).iter().find(|m| m.0 == name)?.1, 0.0, 0.0],
+            _ => read_property(&self.scene, id, property)?,
+        };
         let clip = self.scene.animations.get_mut(self.timeline.clip)?;
         let key = clip.track_mut(id, property).set_key(self.timeline.time, value);
         let track = clip.tracks.iter().position(|t| t.entity == id && t.property == property)?;
@@ -169,7 +190,12 @@ impl State {
 
     /// The bar over the Scene while the Timeline shows a clip in it.
     pub fn preview_bar(&mut self, ui: &mut egui::Ui) {
-        let Some(name) = self.scene.animations.get(self.timeline.clip).map(|c| c.name.clone()) else { return };
+        let Some(clip) = self.scene.animations.get(self.timeline.clip) else { return };
+        let (name, now) = (clip.name.clone(), self.timeline.time);
+        let said = clip.markers.iter().rev().find_map(|m| match &m.action {
+            Action::Subtitle { text, seconds } if m.t <= now && now < m.t + seconds => Some(text.clone()),
+            _ => None,
+        });
         let moved = self.without_key();
         let (mut leave, mut record) = (false, false);
         egui::Frame::popup(ui.style()).show(ui, |ui| {
@@ -187,6 +213,9 @@ impl State {
                         .clicked();
                 }
             });
+            if let Some(said) = said {
+                ui.label(format!("“{said}”"));
+            }
         });
         if record {
             for (id, property, _) in moved {
