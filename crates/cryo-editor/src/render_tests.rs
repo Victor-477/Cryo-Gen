@@ -80,6 +80,12 @@ fn square(half: Vec2, material: Material) -> SubMesh {
     SubMesh { vertices, indices: vec![0, 1, 2, 0, 2, 3], skin: None, material }
 }
 
+/// A relief map of something that sticks out: its upper half looks up, and the lower one down.
+fn lump() -> TextureData {
+    let rgba = (0..32 * 32).flat_map(|i| [128, if i / 32 < 16 { 209 } else { 46 }, 220, 255]).collect();
+    TextureData::new(32, 32, rgba)
+}
+
 /// A picture whose left half is one colour and the right half another.
 fn halves(left: [u8; 3], right: [u8; 3]) -> Arc<TextureData> {
     let rgba = (0..32 * 32).flat_map(|i| if i % 32 < 16 { left } else { right }.into_iter().chain([255])).collect();
@@ -88,6 +94,23 @@ fn halves(left: [u8; 3], right: [u8; 3]) -> Arc<TextureData> {
 
 fn near(a: [f32; 3], b: [f32; 3], by: f32) -> bool {
     (0..3).all(|i| (a[i] - b[i]).abs() <= by)
+}
+
+#[test]
+fn what_sticks_out_is_lit_from_above() {
+    let Some(mut s) = Stage::new() else { return };
+    s.sun(Vec3::new(0.0, -1.0, -1.0), 2.0);
+    let light = |s: &mut Stage, map: TextureData| {
+        let id = s.model("lump", vec![square(Vec2::ONE, Material { color: [0.6; 3], normal: Some(Arc::new(map)), ..Default::default() })], Vec3::ZERO);
+        let p = s.draw();
+        s.scene.remove(id);
+        (p.light(0.5, 0.4, 2), p.light(0.5, 0.6, 2))
+    };
+    let (top, bottom) = light(&mut s, lump());
+    assert!(top > bottom * 1.5, "{top} {bottom}");
+    // the other kind of map says the opposite
+    let other = light(&mut s, TextureData { green_down: true, ..lump() });
+    assert!((other.0 - bottom).abs() < 1.5 && (other.1 - top).abs() < 1.5, "{other:?} {top} {bottom}");
 }
 
 #[test]

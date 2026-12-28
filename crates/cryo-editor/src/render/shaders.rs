@@ -197,7 +197,9 @@ uniform sampler2D u_normal_tex2;
 uniform int u_has_normal2;
 uniform float u_blend_steep;
 uniform float u_blend_scale;
-uniform float u_normal_scale;
+// how much of the relief of each of the two maps counts, sideways and downwards in the picture
+uniform vec2 u_slopes;
+uniform vec2 u_slopes2;
 uniform float u_rough;
 uniform float u_metal;
 // red: how much of the light of the surroundings gets there; green and blue: roughness and metal
@@ -300,10 +302,10 @@ vec3 shade(vec3 n, vec3 v, vec3 l, vec3 lc, vec3 base) {
 }
 
 // normal mapping without stored tangents: the frame comes from screen-space derivatives
-vec3 perturb(sampler2D map, vec3 N, vec3 p, vec2 uv) {
+vec3 perturb(sampler2D map, vec2 slopes, vec3 N, vec3 p, vec2 uv) {
     // only red and green are read (blue is rebuilt), so two-channel BC5 normal maps work too
     vec2 xy = texture(map, uv, u_finer).xy * 2.0 - 1.0;
-    vec3 m = vec3(xy * u_normal_scale, sqrt(max(0.0, 1.0 - dot(xy, xy))));
+    vec3 m = vec3(xy * slopes, sqrt(max(0.0, 1.0 - dot(xy, xy))));
     vec3 dp1 = dFdx(p);
     vec3 dp2 = dFdy(p);
     vec2 duv1 = dFdx(uv);
@@ -391,11 +393,11 @@ void main() {
     if (!gl_FrontFacing) n = -n;
     vec3 face = n;
     if (u_blend == 1 && (u_has_normal == 1 || u_has_normal2 == 1)) {
-        vec3 n_flat = u_has_normal == 1 ? perturb(u_normal_tex, n, v_world, v_uv) : n;
-        vec3 n_steep = u_has_normal2 == 1 ? perturb(u_normal_tex2, n, v_world, v_uv * u_blend_scale) : n_flat;
+        vec3 n_flat = u_has_normal == 1 ? perturb(u_normal_tex, u_slopes, n, v_world, v_uv) : n;
+        vec3 n_steep = u_has_normal2 == 1 ? perturb(u_normal_tex2, u_slopes2, n, v_world, v_uv * u_blend_scale) : n_flat;
         n = safe_normal(mix(n_flat, n_steep, steepness), n);
     } else if (u_has_normal == 1) {
-        n = perturb(u_normal_tex, n, v_world, v_uv);
+        n = perturb(u_normal_tex, u_slopes, n, v_world, v_uv);
     } else if (u_relief > 0.0 && u_has_tex == 1) {
         // bump mapping without a normal map: the brightness of the texture is the height,
         // and screen-space derivatives give the slope (Mikkelsen's method)

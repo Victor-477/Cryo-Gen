@@ -31,6 +31,9 @@ pub struct TextureData {
     pub gpu: Option<Arc<crate::texcomp::GpuTexture>>,
     /// What there is past its edges, sideways and up and down.
     pub past_edge: [PastEdge; 2],
+    /// Of a relief map: its green says how much the surface looks down (the way of DirectX), and
+    /// not up (the way of OpenGL and glTF, and the one here unless something tells otherwise).
+    pub green_down: bool,
 }
 
 /// What a surface shows where its texture coordinates leave the picture.
@@ -45,7 +48,7 @@ pub enum PastEdge {
 
 impl TextureData {
     pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Self {
-        TextureData { id: next_id(), width, height, rgba, gpu: None, past_edge: Default::default() }
+        TextureData { id: next_id(), width, height, rgba, gpu: None, past_edge: Default::default(), green_down: false }
     }
 }
 
@@ -370,10 +373,8 @@ pub fn load_texture(path: &Path) -> Result<TextureData, String> {
         let bytes = std::fs::read(path).map_err(|e| tr!("could not read ({e})", "não foi possível ler ({e})"))?;
         let gpu = if ext == "dds" { crate::texcomp::load_dds(&bytes)? } else { crate::texcomp::load_ktx2(&bytes)? };
         let (w, h, data) = &gpu.levels[0];
-        let rgba = crate::texcomp::decode(gpu.format, data, *w, *h)?;
-        let mut t = TextureData::new(*w, *h, rgba);
-        t.gpu = Some(Arc::new(gpu));
-        return Ok(t);
+        let plain = TextureData::new(*w, *h, crate::texcomp::decode(gpu.format, data, *w, *h)?);
+        return Ok(TextureData { gpu: Some(Arc::new(gpu)), green_down: named_dx(path), ..plain });
     }
     let img = image::open(path).map_err(|e| tr!("invalid image ({e})", "imagem inválida ({e})"))?;
     let img = if img.width().max(img.height()) > 4096 {
@@ -382,7 +383,34 @@ pub fn load_texture(path: &Path) -> Result<TextureData, String> {
         img
     };
     let rgba = enlarge_small(img.to_rgba8());
-    Ok(TextureData::new(rgba.width(), rgba.height(), rgba.into_raw()))
+    let green_down = named_dx(path) || of_old_examples(path);
+    Ok(TextureData { green_down, ..TextureData::new(rgba.width(), rgba.height(), rgba.into_raw()) })
+}
+
+/// Whether the name of a relief map says that it was made the way of DirectX: the sites that have
+/// both kinds call them `Rock_NormalDX` and `Rock_NormalGL`, or `rock_nor_dx` and `rock_nor_gl`.
+fn named_dx(path: &Path) -> bool {
+    let name = path.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
+    ["normaldx", "_dx", "-dx", " dx", "directx"].iter().any(|mark| name.contains(mark))
+}
+
+/// The relief maps of the examples (how long the files are, and a number that sums up what is in
+/// them): they are made the way of DirectX, like the engine read them all until 0.27.
+const OLD_RELIEF: [(u64, u64); 24] = [
+    (109773, 0x5be190550ebbdab5), (473664, 0x408989f1db00779d), (183770, 0x5190ffd0d8ee1021), (514709, 0x805cd580739d13e4),
+    (211618, 0x9a1dfda1a8c5f3ca), (783690, 0x840857df27fad283), (61512, 0xac1a2ce0073c33e3), (243584, 0x1581a540c116af44),
+    (49173, 0x369c5cd058cc9c12), (75608, 0x1cbd27b3081282ce), (450096, 0x281c6b2e4f655982), (87894, 0x069224680d59b0e1),
+    (442434, 0x59ebfc2058dc47f8), (411608, 0x25d9648ddbb7e556), (198261, 0x9661863843ae8881), (548948, 0x9d892c3ecf4c543d),
+    (373378, 0x3f13d44fee44975e), (4488866, 0x40a7c065797ef7a6), (405773, 0x6b22787429b54b5d), (635399, 0x4bc169987c345afe),
+    (245231, 0xf86d5e0541d3f845), (886450, 0x9e2341f2f3734d06), (230395, 0x1b207cfa7716cc3d), (3934376, 0x586527b74c20026b),
+];
+
+/// Whether a file is one of `OLD_RELIEF`: projects made from the examples have copies of them.
+pub fn of_old_examples(path: &Path) -> bool {
+    let long = std::fs::metadata(path).map_or(0, |m| m.len());
+    let Some((_, sum)) = OLD_RELIEF.iter().find(|old| old.0 == long) else { return false };
+    let bytes = std::fs::read(path).unwrap_or_default();
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h: u64, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3)) == *sum
 }
 
 /// Pictures smaller than 512 pixels are enlarged once, when loaded: stretched over a wall by
@@ -1046,6 +1074,8 @@ fn to_rgba8(img: &gltf::image::Data) -> Option<Vec<u8>> {
 /// The materials of a glTF file, each read once.
 struct GltfLooks<'a> {
     images: &'a [gltf::image::Data],
+    /// Which of them are relief maps of the old examples.
+    old_relief: Vec<bool>,
     /// The same picture can be used in different ways: one copy for each.
     pictures: HashMap<(usize, TexAlpha, [PastEdge; 2]), Option<Arc<TextureData>>>,
     looks: HashMap<Option<usize>, GltfLook>,
@@ -1076,7 +1106,7 @@ impl GltfLooks<'_> {
                 let img = images.get(index)?;
                 let mut rgba = to_rgba8(img)?;
                 alpha.apply(&mut rgba);
-                Some(Arc::new(TextureData { past_edge, ..TextureData::new(img.width, img.height, rgba) }))
+                Some(Arc::new(TextureData { past_edge, green_down: self.old_relief[index], ..TextureData::new(img.width, img.height, rgba) }))
             })
             .clone()
     }
@@ -1148,7 +1178,11 @@ fn load_gltf(path: &Path) -> Result<(Vec<SubMesh>, Option<Skeleton>), String> {
     let skeleton = load_skeleton(&doc, &buffers);
     let rest_mats: Vec<Vec<Mat4>> =
         skeleton.as_ref().map(|s| s.skin_matrices(&s.globals(&s.rest))).unwrap_or_default();
-    let mut looks = GltfLooks { images: &images, pictures: HashMap::new(), looks: HashMap::new() };
+    let old_relief = doc.images().map(|image| match image.source() {
+        gltf::image::Source::Uri { uri, .. } => path.parent().is_some_and(|dir| of_old_examples(&dir.join(uri))),
+        _ => false,
+    });
+    let mut looks = GltfLooks { images: &images, old_relief: old_relief.collect(), pictures: HashMap::new(), looks: HashMap::new() };
     let mut subs = vec![];
 
     // walks the node hierarchy accumulating transforms
@@ -1268,6 +1302,26 @@ fn load_gltf(path: &Path) -> Result<(Vec<SubMesh>, Option<Skeleton>), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relief_maps_made_the_way_of_directx_are_known() {
+        for (name, dx) in [("Rock035_1K_NormalDX.jpg", true), ("Rock035_1K_NormalGL.jpg", false), ("rock_wall_nor_dx_2k.png", true), ("rock_wall_nor_gl_2k.png", false), ("index_n.png", false)] {
+            assert_eq!(named_dx(Path::new(name)), dx, "{name}");
+        }
+        // the ones of the examples say nothing in their names
+        let mut known = 0;
+        for example in ["ashen", "outpost"] {
+            for file in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("template").join(example)).unwrap().flatten() {
+                let map = file.path().file_stem().unwrap().to_string_lossy().ends_with("_n");
+                assert_eq!(of_old_examples(&file.path()), map, "{:?}", file.path());
+                known += map as usize;
+            }
+        }
+        assert_eq!(known, OLD_RELIEF.len());
+        // also through the models that use them
+        let model = load_model(&Path::new(env!("CARGO_MANIFEST_DIR")).join("template/ashen/knight.gltf")).unwrap();
+        assert!(model.subs.iter().filter_map(|s| s.material.normal.as_ref()).all(|n| n.green_down));
+    }
 
     #[test]
     fn small_textures_are_enlarged_smoothly_and_pixel_art_stays_crisp() {

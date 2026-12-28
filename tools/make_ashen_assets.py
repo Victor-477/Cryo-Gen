@@ -644,11 +644,11 @@ def relief(height, strength):
     return 1 + strength * ((height - np.roll(height, 2, 1)) + (height - np.roll(height, 2, 0)))
 
 def normal_map(height, strength):
-    """Tangent-space normal map (OpenGL convention: green points along +v) from a height map."""
+    """Tangent-space normal map from a height map: green says how much a place looks up in the picture (like in glTF)."""
     k = strength * height.shape[0] / 256.0
     du = (np.roll(height, -2, 1) - np.roll(height, 2, 1)) * k
     dv = (np.roll(height, -2, 0) - np.roll(height, 2, 0)) * k
-    n = np.stack([-du, -dv, np.ones_like(height)], -1)
+    n = np.stack([-du, dv, np.ones_like(height)], -1)
     n /= np.linalg.norm(n, axis=-1, keepdims=True)
     return n * 0.5 + 0.5
 

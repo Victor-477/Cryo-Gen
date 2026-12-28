@@ -11,12 +11,14 @@ use super::shaders::*;
 use super::smooth::{self, Step as Join, Sum};
 use super::sun::{self, Sun};
 use super::{DrawItem, Edges, LocalLight, MeshRef, Quality, RenderFrame, MAX_DIR, MAX_LAMPS};
+use crate::assets::TextureData;
 use crate::fx::Sprite;
 use crate::scene::Shape;
 use eframe::glow::{self, HasContext};
 use glam::{Mat4, Vec3, Vec4};
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// What was asked of the graphics card.
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
@@ -618,7 +620,6 @@ impl Renderer {
         p.float(gl, "u_opacity", m.opacity);
         p.float(gl, "u_rough", m.rough);
         p.float(gl, "u_metal", m.metal);
-        p.float(gl, "u_normal_scale", m.normal_scale);
         let map = |name, has, unit, t| {
             let picture = self.store.picture(t);
             p.int(gl, has, picture.is_some() as i32);
@@ -633,6 +634,10 @@ impl Renderer {
         let blend = m.blend.as_deref();
         map("u_tex2", "u_blend", 5, blend.and_then(|b| b.texture.as_ref()));
         map("u_normal_tex2", "u_has_normal2", 6, blend.and_then(|b| b.normal.as_ref()));
+        // (the coordinates of a picture go down, and the green of a relief map says up)
+        let slopes = |t: Option<&Arc<TextureData>>| [m.normal_scale, if t.is_some_and(|t| t.green_down) { m.normal_scale } else { -m.normal_scale }];
+        p.vec2(gl, "u_slopes", slopes(m.normal.as_ref()));
+        p.vec2(gl, "u_slopes2", slopes(blend.and_then(|b| b.normal.as_ref())));
         if let Some(b) = blend {
             p.float(gl, "u_blend_steep", b.steep);
             p.float(gl, "u_blend_scale", b.uv_scale);
