@@ -53,6 +53,7 @@ cargo test                              # language, physics, import and example-
 | **Animation** | Timeline with keyframes, real-time clips started from scripts, cutscenes with camera cuts, and events fired at exact instants. Timers in scripts (`after`, `every`). Skeletal animation from rigged glTF and FBX models, with their own clips or the ones of other files (Mixamo's "without skin", or another character's) fitted to their bodies: cross-fades, mixing two clips (walk/run), layers masked to part of the skeleton, an Animator state machine with a graph editor and 2D mixes, root motion, and inverse kinematics (feet on the ground, head looking at a target, hands reaching). Faces: the morphs of a model (smiles, blinks) moved by its clips, scripts, sliders and the Timeline, and mouths that follow a recording. Timeline curves with Bézier handles, copy/paste of keys and the motion path in the Scene. |
 | **Quick time events** | `qte.press("e", 1.5)` shows the prompt and answers with `on qte_success` / `on qte_fail`; also mash, hold and sequences, from scripts or from the Timeline. |
 | **First person** | One menu item creates a first-person player: mouse look, walk, run, jump. |
+| **Several players** | Up to four people on one computer: `input.player(2)` reads what the second one does, gamepads are shared out, and the screen is divided among the cameras of the players, with a HUD for each. One menu item creates two players. |
 | **Modelling** | Edit Mesh mode: select vertices, edges or faces, move, extrude, inset, subdivide, merge, fill, loop cut, bevel, edge loops and rings, live mirror, booleans (union, subtract, intersect), several materials per mesh and texture projection (box, planar, cylinder, sphere); saved as `.obj` + `.mtl`. |
 | **Audio** | Sounds that go along with objects, heard from their side and distance while they play, with pitch and loops; echo zones (cave, hall, tunnel...); channels for effects, music, voices and ambience, with sliders for who plays and fades for scripts (`.wav`, `.ogg`, `.mp3`). |
 | **Effects** | Particles: sparks, smoke, dust, fire, embers, magic, explosions. Decals: pictures projected onto surfaces (bullet holes, blood, cracks, puddles, signs), placed in the editor or left by scripts. |
@@ -212,7 +213,7 @@ What comes next is in the [development plan](docs/plano.md) (in Portuguese).
 - Physics: mesh colliders are for static bodies. The classic physics uses a simplified model for rotating bodies (stacks are not stable); choose Rapier in Scene settings for that. Joints, the character controller, rag dolls and CCD need Rapier.
 - The macOS app is not signed. (`scripts/check-mac.command` builds, tests and measures speed on a Mac.)
 - Video cutscenes: MP4/MOV/WebM need ffmpeg on the computer where the game is made (GIFs and folders of pictures do not); videos are kept at up to 1280 x 720, 24 frames a second.
-- Gamepads: the first one connected is used. Tested with a recorded controller (`CRYO_FAKE_PAD`), not yet with every brand.
+- Gamepads: up to four players, and each view of a split screen is drawn in full (two players cost about twice as much). Tested with a recorded controller (`CRYO_FAKE_PAD`), not yet with every brand.
 - Particles are simulated on the CPU (up to 12 000 at once).
 - KTX2 textures in Basis Universal are not supported (BC formats are).
 

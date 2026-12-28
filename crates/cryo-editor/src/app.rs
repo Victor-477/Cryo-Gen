@@ -91,9 +91,12 @@ pub struct State {
     pub play: Option<Play>,
     pub input: InputState,
     /// Gamepads, the controls of the project (with the player's changes) and how they resolve.
-    pads: crate::input::Gamepads,
+    pub pads: crate::input::Gamepads,
+    /// The gamepads in this frame, and all of them as one.
+    pad_places: Vec<crate::input::Pad>,
     pad: crate::input::Pad,
-    resolver: crate::input::Resolver,
+    /// What each player presses.
+    resolvers: [crate::input::Resolver; crate::input::PLAYERS],
     pub bindings: Vec<crate::input::Binding>,
     bindings_for: PathBuf,
     /// What was pressed this frame before bindings (for the Controls menu).
@@ -250,8 +253,9 @@ impl State {
             play: None,
             input: InputState::default(),
             pads: crate::input::Gamepads::new(),
-            pad: crate::input::Pad::default(),
-            resolver: crate::input::Resolver::default(),
+            pad_places: vec![],
+            pad: Default::default(),
+            resolvers: Default::default(),
             bindings: vec![],
             bindings_for: PathBuf::new(),
             raw_pressed: Default::default(),
@@ -1339,10 +1343,12 @@ impl State {
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .show(ctx, |ui| {
-                match &self.pad.name {
-                    Some(n) => ui.label(RichText::new(tr!("Gamepad: {n}", "Controle: {n}")).small()),
-                    None => ui.label(RichText::new(tr!("No gamepad connected.", "Nenhum controle conectado.")).small().weak()),
-                };
+                for n in self.pad_places.iter().filter_map(|p| p.name.as_ref()) {
+                    ui.label(RichText::new(tr!("Gamepad: {n}", "Controle: {n}")).small());
+                }
+                if self.pad.name.is_none() {
+                    ui.label(RichText::new(tr!("No gamepad connected.", "Nenhum controle conectado.")).small().weak());
+                }
                 ui.add_space(4.0);
                 egui::Grid::new("controls").num_columns(3).striped(true).show(ui, |ui| {
                     for (i, b) in self.bindings.iter().enumerate() {
@@ -2475,8 +2481,36 @@ impl State {
 
     /// Creates a ready-to-play first-person character at the editor camera's target.
     pub fn add_first_person(&mut self) {
-        let script = "scripts/FirstPerson.cryo";
-        self.example_file(script, || crate::project::FIRST_PERSON.into());
+        let body = self.first_person(0);
+        self.selected = Some(body);
+        self.info(tr!(
+            "First-person player created. Press Play: the mouse looks, WASD walks, Space jumps, Tab frees the mouse.",
+            "Jogador em primeira pessoa criado. Aperte Play: o mouse olha, WASD anda, Espaço pula, Tab solta o mouse."
+        ));
+    }
+
+    /// Two characters, each one seen from its own half of the screen.
+    pub fn add_two_players(&mut self) {
+        let two = [self.first_person(1), self.first_person(2)];
+        let side = self.cam.right() * 1.5;
+        self.scene.get_mut(two[0]).unwrap().position -= side;
+        self.scene.get_mut(two[1]).unwrap().position += side;
+        self.select_all(two.to_vec());
+        self.info(tr!(
+            "Two players created. Press Play: the first one has the mouse and the keyboard, and the second one a gamepad. With two gamepads, one each.",
+            "Dois jogadores criados. Aperte Play: o primeiro tem o mouse e o teclado, e o segundo um controle. Com dois controles, um para cada."
+        ));
+    }
+
+    /// A character with a camera at the height of the eyes. `player`: whose part of the screen it
+    /// fills; 0 is all of it.
+    fn first_person(&mut self, player: u8) -> u64 {
+        let (mut script, mut code) = ("scripts/FirstPerson.cryo", crate::project::FIRST_PERSON.to_string());
+        // the script of a project that was made before there were several players
+        if player > 0 && std::fs::read_to_string(self.project_dir.join(script)).is_ok_and(|own| !own.contains("prop player")) {
+            (script, code) = ("scripts/SplitScreen.cryo", code.replace("script FirstPerson", "script SplitScreen"));
+        }
+        self.example_file(script, || code.into());
         let body = self.scene.add_empty("First Person Player");
         self.place_new(body);
         let head = self.scene.add_camera();
@@ -2487,7 +2521,12 @@ impl State {
             let mut p = crate::scene::Physics::new(crate::scene::BodyKind::Dynamic, crate::scene::ColliderShape::Box);
             p.friction = 0.0;
             e.physics = Some(p);
-            e.script = Some(crate::scene::ScriptRef { path: script.into(), props: Default::default() });
+            let mut script = crate::scene::ScriptRef { path: script.into(), props: Default::default() };
+            if player > 0 {
+                e.name = format!("Player {player}");
+                script.props.insert("player".into(), crate::scene::PropValue::Num(player as f64));
+            }
+            e.script = Some(script);
         }
         if let Some(e) = self.scene.get_mut(head) {
             e.name = "Head".into();
@@ -2495,20 +2534,17 @@ impl State {
             // local space of the body: 0.4 x 1.8 m above its centre is eye height (1.62 m)
             e.position = glam::Vec3::new(0.0, 0.4, 0.0);
             e.rotation = glam::Vec3::ZERO;
-            if let Some(c) = &mut e.camera {
-                c.fov = 75.0;
-                c.near = 0.05;
-            }
+            e.camera = Some(crate::scene::Camera { fov: 75.0, near: 0.05, player, ..Default::default() });
         }
-        self.selected = Some(body);
-        log(
-            &mut self.logs,
-            LogLevel::Info,
-            tr!(
-                "First-person player created. Press Play: the mouse looks, WASD walks, Space jumps, Tab frees the mouse.",
-                "Jogador em primeira pessoa criado. Aperte Play: o mouse olha, WASD anda, Espaço pula, Tab solta o mouse."
-            ),
-        );
+        if player > 0 {
+            // something for the others to see, that ends below the eyes
+            let shape = self.scene.add_mesh(crate::scene::Shape::Capsule);
+            let e = self.scene.get_mut(shape).unwrap();
+            (e.name, e.parent) = ("Body".into(), Some(body));
+            (e.position, e.scale) = (glam::Vec3::new(0.0, -0.14, 0.0), glam::Vec3::new(1.0, 0.36, 1.0));
+            e.mesh.as_mut().unwrap().color = if player == 1 { [0.25, 0.55, 0.95] } else { [0.95, 0.55, 0.2] };
+        }
+        body
     }
 
     /// A terrain with hills around a flat middle, ready to sculpt: its heightmap and settings go
@@ -2629,6 +2665,17 @@ impl State {
             .clicked()
         {
             self.add_first_person();
+            ui.close();
+        }
+        if ui
+            .button(tr!("🎮  Two players (split screen)", "🎮  Dois jogadores (tela dividida)"))
+            .on_hover_text(tr!(
+                "Two first-person players in the same scene, each one with half of the screen: one on the keyboard and one with a gamepad, or one gamepad each.",
+                "Dois jogadores em primeira pessoa na mesma cena, cada um com metade da tela: um no teclado e outro com um controle, ou um controle para cada."
+            ))
+            .clicked()
+        {
+            self.add_two_players();
             ui.close();
         }
         if ui
@@ -2764,18 +2811,18 @@ impl State {
         if self.bindings_for != self.project_dir {
             self.reload_bindings();
         }
-        let prev_pad = std::mem::take(&mut self.pad);
-        self.pad = self.pads.poll();
+        let now = self.pads.poll();
+        let mut before = std::mem::replace(&mut self.pad_places, now);
+        before.resize_with(self.pad_places.len(), Default::default);
+        let prev_pad = std::mem::replace(&mut self.pad, crate::input::Pad::joined(&self.pad_places));
         let mut raw_pressed = std::collections::HashSet::new();
         let mut raw_released = std::collections::HashSet::new();
         self.input.mouse_dx = 0.0;
         self.input.mouse_dy = 0.0;
         self.input.scroll = 0.0;
-        self.input.pad = [0.0; 6];
         if !self.playing() {
-            self.input.down.clear();
-            self.input.pressed.clear();
-            self.input.released.clear();
+            self.input = Default::default();
+            self.resolvers = Default::default();
             self.raw_held.clear();
             self.raw_pressed.clear();
             return;
@@ -2838,10 +2885,8 @@ impl State {
                     d = raw;
                 }
             }
-            // the right stick looks around like the mouse
-            let dt = i.stable_dt.min(0.1);
-            self.input.mouse_dx = d.x + self.pad.rx * 900.0 * dt;
-            self.input.mouse_dy = d.y - self.pad.ry * 900.0 * dt;
+            self.input.mouse_dx = d.x;
+            self.input.mouse_dy = d.y;
             self.input.scroll = i.smooth_scroll_delta.y;
             // some systems only report these keys along with others
             for (name, on) in [("shift", i.modifiers.shift), ("ctrl", i.modifiers.ctrl), ("alt", i.modifiers.alt)] {
@@ -2854,32 +2899,33 @@ impl State {
         });
         if away {
             raw_pressed.clear();
-            raw_released.extend(held.drain().filter(|k| !k.starts_with("pad_")));
+            raw_released.extend(held.drain());
             self.input.mouse_dx = 0.0;
             self.input.mouse_dy = 0.0;
             self.input.scroll = 0.0;
         }
-        // gamepad buttons
-        for b in &self.pad.buttons {
-            held.insert(b.to_string());
-            if !prev_pad.buttons.contains(b) {
-                raw_pressed.insert(b.to_string());
-            }
+        // each player: the first one has the keyboard and the mouse
+        let share = crate::input::share(self.pad_places.len(), self.play.as_ref().map_or(1, |p| p.rt.players()));
+        let dt = ctx.input(|i| i.stable_dt.min(0.1));
+        let mut keys = crate::input::Keys { down: held.clone(), pressed: raw_pressed.clone(), released: raw_released };
+        let mut others = vec![];
+        for (n, (player, places)) in self.resolvers.iter_mut().zip(share).enumerate() {
+            let pad = crate::input::Pad::joined(places.iter().map(|i| &self.pad_places[*i]));
+            places.iter().for_each(|i| keys.add(&self.pad_places[*i], &before[*i]));
+            let keys = std::mem::take(&mut keys).read(player, &self.bindings);
+            let mut input = if n == 0 { std::mem::take(&mut self.input) } else { InputState::default() };
+            (input.down, input.pressed, input.released) = (keys.down, keys.pressed, keys.released);
+            input.pad = pad.axes();
+            input.connected = n == 0 || pad.name.is_some();
+            // the right stick looks around like the mouse
+            input.mouse_dx += pad.rx * 900.0 * dt;
+            input.mouse_dy -= pad.ry * 900.0 * dt;
+            if n == 0 { self.input = input } else { others.push(input) }
         }
-        for b in &prev_pad.buttons {
-            if !self.pad.buttons.contains(b) {
-                raw_released.insert(b.to_string());
-            }
-        }
-        let p = &self.pad;
-        self.input.pad = [p.lx, p.ly, p.rx, p.ry, p.lt, p.rt];
-        // a key or click pressed and let go within one frame still counts as down for that frame
-        let mut down_now = held.clone();
-        down_now.extend(raw_pressed.iter().cloned());
-        let (down, pressed, released) = self.resolver.resolve(&down_now, &raw_pressed, &raw_released, &self.bindings);
-        self.input.down = down;
-        self.input.pressed = pressed;
-        self.input.released = released;
+        self.input.others = others;
+        self.input.gamepads = self.pad_places.iter().filter(|p| p.name.is_some()).count();
+        // (the menus take what comes from any of them)
+        raw_pressed.extend(self.pad.buttons.difference(&prev_pad.buttons).map(|b| b.to_string()));
         self.raw_held = held;
         self.raw_pressed = raw_pressed;
     }

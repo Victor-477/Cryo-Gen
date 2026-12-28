@@ -137,7 +137,10 @@ pub fn load(project_dir: &Path, player: Option<&HashMap<String, Vec<String>>>) -
     list
 }
 
-/// The state of the first connected gamepad.
+/// How many people may play on one computer.
+pub const PLAYERS: usize = 4;
+
+/// The state of a gamepad. One that is not connected has no name.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Pad {
     pub name: Option<String>,
@@ -151,11 +154,58 @@ pub struct Pad {
     pub rt: f32,
 }
 
+impl Pad {
+    /// Several gamepads as if they were one.
+    pub fn joined<'a>(pads: impl IntoIterator<Item = &'a Pad>) -> Pad {
+        let mut all = Pad::default();
+        for p in pads {
+            all.name = all.name.take().or_else(|| p.name.clone());
+            all.buttons.extend(&p.buttons);
+            for (a, b) in [(&mut all.lx, p.lx), (&mut all.ly, p.ly), (&mut all.rx, p.rx), (&mut all.ry, p.ry), (&mut all.lt, p.lt), (&mut all.rt, p.rt)] {
+                if b.abs() > a.abs() {
+                    *a = b;
+                }
+            }
+        }
+        all
+    }
+
+    pub fn axes(&self) -> [f32; 6] {
+        [self.lx, self.ly, self.rx, self.ry, self.lt, self.rt]
+    }
+}
+
+/// The gamepads of each player, by their places in the list. One who plays alone may take any. Where
+/// there are more people than gamepads, the first one, who has the keyboard, goes without.
+pub fn share(pads: usize, players: usize) -> [Vec<usize>; PLAYERS] {
+    let with_keyboard = (players > 1 && players > pads) as usize;
+    std::array::from_fn(|n| match n {
+        0 if players < 2 => (0..pads).collect(),
+        _ => n.checked_sub(with_keyboard).filter(|i| *i < pads).into_iter().collect(),
+    })
+}
+
+/// Gives a place to each gamepad that is connected. One that comes loose keeps its place, for nobody
+/// to become another player: it is taken by the next gamepad to come, which may be the same.
+fn seat(places: &mut Vec<usize>, connected: &[usize]) {
+    for id in connected {
+        if !places.contains(id) {
+            match places.iter_mut().find(|p| !connected.contains(p)) {
+                Some(free) => *free = *id,
+                None => places.push(*id),
+            }
+        }
+    }
+}
+
 pub struct Gamepads {
     gilrs: Option<gilrs::Gilrs>,
-    /// A recorded controller (`CRYO_FAKE_PAD=file`): what is pressed when, for testing games
-    /// without a controller plugged in.
-    fake: Option<(std::time::Instant, Vec<FakeInput>)>,
+    /// The gamepad in each place, in the order in which they came.
+    places: Vec<usize>,
+    /// Recorded controllers (`CRYO_FAKE_PAD=file`, or several files separated as in `PATH`): what is
+    /// pressed when, for testing games without a controller plugged in.
+    fake: Vec<Vec<FakeInput>>,
+    started: std::time::Instant,
 }
 
 /// One line of a fake controller file: `start seconds  how long  input` where the input is a
@@ -194,9 +244,8 @@ pub fn parse_fake_pad(text: &str) -> Result<Vec<FakeInput>, String> {
 
 /// The state of a fake controller `t` seconds after it started.
 pub fn fake_pad_at(list: &[FakeInput], t: f32) -> Pad {
-    let mut pad = Pad::default();
+    let mut pad = Pad { name: Some("Fake controller".into()), ..Default::default() };
     for f in list.iter().filter(|f| t >= f.at && t < f.at + f.hold.max(0.02)) {
-        pad.name = Some("Fake controller".into());
         match f.what.as_str() {
             "lx" => pad.lx = f.value,
             "ly" => pad.ly = f.value,
@@ -236,25 +285,39 @@ fn dead(v: f32) -> f32 {
 
 impl Gamepads {
     pub fn new() -> Gamepads {
-        let fake = std::env::var("CRYO_FAKE_PAD").ok().and_then(|path| match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| parse_fake_pad(&t)) {
-            Ok(list) => Some((std::time::Instant::now(), list)),
+        let files = std::env::var_os("CRYO_FAKE_PAD").unwrap_or_default();
+        let read = |path: std::path::PathBuf| match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| parse_fake_pad(&t)) {
+            Ok(list) => Some(list),
             Err(e) => {
-                eprintln!("CRYO_FAKE_PAD {path}: {e}");
+                eprintln!("CRYO_FAKE_PAD {}: {e}", path.display());
                 None
             }
-        });
-        Gamepads { gilrs: if fake.is_some() { None } else { gilrs::Gilrs::new().ok() }, fake }
+        };
+        let fake: Vec<_> = std::env::split_paths(&files).filter(|p| !p.as_os_str().is_empty()).filter_map(read).collect();
+        Gamepads { gilrs: if fake.is_empty() { gilrs::Gilrs::new().ok() } else { None }, places: vec![], fake, started: std::time::Instant::now() }
+    }
+
+    /// Controllers that press what they are told, whatever is plugged in.
+    #[cfg(test)]
+    pub fn recorded(lists: &[&str]) -> Gamepads {
+        Gamepads { gilrs: None, places: vec![], fake: lists.iter().map(|l| parse_fake_pad(l).unwrap()).collect(), started: std::time::Instant::now() }
     }
 
     /// Reads the controllers (call once a frame).
-    pub fn poll(&mut self) -> Pad {
-        use gilrs::{Axis, Button};
-        if let Some((start, list)) = &self.fake {
-            return fake_pad_at(list, start.elapsed().as_secs_f32());
+    pub fn poll(&mut self) -> Vec<Pad> {
+        if !self.fake.is_empty() {
+            let t = self.started.elapsed().as_secs_f32();
+            return self.fake.iter().map(|list| fake_pad_at(list, t)).collect();
         }
-        let Some(g) = &mut self.gilrs else { return Pad::default() };
+        let Some(g) = &mut self.gilrs else { return vec![] };
         while g.next_event().is_some() {}
-        let Some((_, pad)) = g.gamepads().find(|(_, p)| p.is_connected()) else { return Pad::default() };
+        let connected: Vec<usize> = g.gamepads().filter(|(_, p)| p.is_connected()).map(|(id, _)| id.into()).collect();
+        seat(&mut self.places, &connected);
+        self.places.iter().map(|place| g.gamepads().find(|(id, p)| usize::from(*id) == *place && p.is_connected()).map(|(_, p)| Self::read(p)).unwrap_or_default()).collect()
+    }
+
+    fn read(pad: gilrs::Gamepad) -> Pad {
+        use gilrs::{Axis, Button};
         let mut out = Pad { name: Some(pad.name().to_string()), ..Default::default() };
         for (button, name) in [
             (Button::South, "pad_a"),
@@ -337,6 +400,33 @@ impl Resolver {
     }
 }
 
+/// What someone holds, has just pressed, and has just let go.
+#[derive(Default, Clone)]
+pub struct Keys {
+    pub down: HashSet<String>,
+    pub pressed: HashSet<String>,
+    pub released: HashSet<String>,
+}
+
+impl Keys {
+    /// The buttons of a gamepad, compared with the frame before: whoever had it then, a button that is
+    /// held was not pressed now.
+    pub fn add(&mut self, now: &Pad, before: &Pad) {
+        let names = |of: &HashSet<&'static str>, but: &HashSet<&'static str>| of.difference(but).map(|b| b.to_string()).collect::<Vec<_>>();
+        self.pressed.extend(names(&now.buttons, &before.buttons));
+        self.released.extend(names(&before.buttons, &now.buttons));
+        self.down.extend(now.buttons.iter().map(|b| b.to_string()));
+    }
+
+    /// What the game reads, with the names that the bindings give. `player`: what they held before.
+    pub fn read(mut self, player: &mut Resolver, bindings: &[Binding]) -> Keys {
+        // a key or click pressed and let go within one frame still counts as down for that frame
+        self.down.extend(self.pressed.iter().cloned());
+        let (down, pressed, released) = player.resolve(&self.down, &self.pressed, &self.released, bindings);
+        Keys { down, pressed, released }
+    }
+}
+
 /// How an input is shown in the Controls menu.
 pub fn label(input: &str) -> String {
     match input {
@@ -393,6 +483,53 @@ mod tests {
         assert_eq!(p.ly, 1.0);
         assert!(p.buttons.contains("pad_rt"), "a trigger past half way is a button too");
         assert!(parse_fake_pad("1 pad_a").is_err());
+    }
+
+    #[test]
+    fn gamepads_are_shared_among_the_players() {
+        let of = |pads, players| share(pads, players).map(|p| p.iter().map(|i| i + 1).collect::<Vec<_>>());
+        let none = Vec::new;
+        // alone: any of them. The second one is still known, for someone to join with it
+        assert_eq!(of(2, 1), [vec![1, 2], vec![2], none(), none()]);
+        // one for each, or the first player on the keyboard
+        assert_eq!(of(2, 2), [vec![1], vec![2], none(), none()]);
+        assert_eq!(of(1, 2), [none(), vec![1], none(), none()]);
+        assert_eq!(of(2, 3), [none(), vec![1], vec![2], none()]);
+        assert_eq!(of(4, 4), [vec![1], vec![2], vec![3], vec![4]]);
+        assert_eq!(of(0, 2), [none(), none(), none(), none()]);
+        // one that comes loose keeps its place until another one comes
+        let mut places = vec![];
+        for (connected, then) in [(vec![7], vec![7]), (vec![3, 7], vec![7, 3]), (vec![3], vec![7, 3]), (vec![3, 5], vec![5, 3]), (vec![5, 3, 7], vec![5, 3, 7])] {
+            seat(&mut places, &connected);
+            assert_eq!(places, then, "{connected:?}");
+        }
+        // several as one
+        let (a, b) = (Pad { lx: -0.4, buttons: ["pad_a"].into(), ..Default::default() }, Pad { name: Some("B".into()), lx: 0.9, ly: 0.1, buttons: ["pad_b"].into(), ..Default::default() });
+        let both = Pad::joined([&a, &b]);
+        assert_eq!((both.name.as_deref(), both.lx, both.ly, both.buttons.len()), (Some("B"), 0.9, 0.1, 2));
+    }
+
+    #[test]
+    fn a_gamepad_that_changes_hands_presses_nothing() {
+        let bindings = defaults();
+        let pad = |buttons: &[&'static str]| Pad { buttons: buttons.iter().copied().collect(), ..Default::default() };
+        let (none, a) = (pad(&[]), pad(&["pad_a"]));
+        let (mut one, mut two) = (Resolver::default(), Resolver::default());
+        let play = |who: &mut Resolver, pads: &[(&Pad, &Pad)]| {
+            let mut keys = Keys::default();
+            pads.iter().for_each(|(now, before)| keys.add(now, before));
+            let k = keys.read(who, &bindings);
+            (k.pressed.contains("space"), k.down.contains("space"), k.released.contains("space"), k.pressed.contains("pad_a"))
+        };
+        assert_eq!(play(&mut one, &[(&a, &none)]), (true, true, false, true));
+        assert_eq!(play(&mut one, &[(&a, &a)]), (false, true, false, false));
+        // it goes to the second player with the button held
+        assert_eq!(play(&mut one, &[]), (false, false, true, false));
+        assert_eq!(play(&mut two, &[(&a, &a)]), (false, true, false, false));
+        assert_eq!(play(&mut two, &[(&none, &a)]), (false, false, true, false));
+        // a quick tap of a key is not lost
+        let tap = Keys { pressed: set(&["w"]), released: set(&["w"]), ..Default::default() }.read(&mut one, &bindings);
+        assert!(tap.down.contains("w") && tap.pressed.contains("w"));
     }
 
     #[test]

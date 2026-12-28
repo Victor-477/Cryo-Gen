@@ -80,6 +80,10 @@ mouse_dx: num, read-only | How far the mouse moved to the right in this frame | 
 mouse_dy: num, read-only | How far the mouse moved down in this frame | Quanto o mouse andou para baixo neste quadro
 scroll: num, read-only | How far the wheel turned in this frame | Quanto a rodinha girou neste quadro
 mouse_locked: bool, read-only | Whether the mouse is locked | Se o mouse está preso
+player(number: num): input | What one player does, from 1 to 4, with all that `input` has. The first one is `input` itself, with the keyboard and the mouse; the others have a gamepad each | O que um jogador faz, de 1 a 4, com tudo o que `input` tem. O primeiro é o próprio `input`, com o teclado e o mouse; os outros têm um controle cada
+connected: bool, read-only | Whether this player has a gamepad (the first one always has the keyboard) | Se este jogador tem um controle (o primeiro sempre tem o teclado)
+gamepads: num, read-only | How many gamepads are connected | Quantos controles estão conectados
+players: num | How many people play. Without a script that says so, as many as `input.player` was asked for | Quantas pessoas jogam. Sem um script que diga, quantas foram pedidas a `input.player`
 
 [scene]
 find(name: text<name>): entity | The first object with this name, or `nil` | O primeiro objeto com esse nome, ou `nil`

@@ -49,9 +49,24 @@ pub struct InputState {
     pub scroll: f32,
     /// Gamepad: left stick x/y, right stick x/y (y up), left and right triggers.
     pub pad: [f32; 6],
+    /// Whether the player has something to play with.
+    pub connected: bool,
+    /// How many gamepads there are, whoever has them.
+    pub gamepads: usize,
+    /// What the players after the first one do.
+    pub others: Vec<InputState>,
 }
 
 impl InputState {
+    /// What the player of an `input` object of a script does.
+    fn of(&self, object: &str) -> &InputState {
+        static NOBODY: std::sync::LazyLock<InputState> = std::sync::LazyLock::new(InputState::default);
+        match object["input".len()..].parse::<usize>() {
+            Ok(n) => self.others.get(n.wrapping_sub(2)).unwrap_or(&NOBODY),
+            Err(_) => self,
+        }
+    }
+
     fn axis(&self, name: &str) -> Option<f64> {
         let key = |k: &str| self.down.contains(k) as i32 as f64;
         Some(match name {
@@ -145,6 +160,9 @@ struct Queues {
     camera: Option<u64>,
     /// A quick time event waiting to start, and a request to cancel the current one.
     qte: Option<Qte>,
+    /// How many people play: what a script said, or the last one that a script asked for.
+    players: Option<usize>,
+    asked: usize,
     qte_cancel: bool,
     qte_active: bool,
     qte_progress: f32,
@@ -182,6 +200,10 @@ struct Queues {
 }
 
 impl Queues {
+    fn players(&self) -> usize {
+        self.players.unwrap_or(self.asked).max(1)
+    }
+
     /// Tells every script what happened to the player, with the sounds the game chose.
     fn rpg_happened(&mut self, events: Vec<crate::rpg::RpgEvent>) {
         use crate::rpg::RpgEvent as E;
@@ -526,7 +548,7 @@ impl Host for EngineHost<'_> {
                     _ => return Err(api::no_member("entity", name)),
                 })
             }
-            Value::Object(o) => match (&**o, name) {
+            Value::Object(o) => match (api::kind(o), name) {
                 ("time", "dt") => Ok(Value::Num(self.dt)),
                 ("time", "total") => Ok(Value::Num(self.time)),
                 ("time", "scale") => Ok(Value::Num(self.queues.time_scale)),
@@ -535,9 +557,12 @@ impl Host for EngineHost<'_> {
                 ("input", "mouse_locked") => Ok(Value::Bool(self.queues.mouse_lock)),
                 // a global that was never set reads as nil
                 ("global", _) => Ok(self.queues.globals.get(name).cloned().unwrap_or(Value::Nil)),
-                ("input", "mouse_dx") => Ok(Value::Num(self.input.mouse_dx as f64)),
-                ("input", "mouse_dy") => Ok(Value::Num(self.input.mouse_dy as f64)),
-                ("input", "scroll") => Ok(Value::Num(self.input.scroll as f64)),
+                ("input", "mouse_dx") => Ok(Value::Num(self.input.of(o).mouse_dx as f64)),
+                ("input", "mouse_dy") => Ok(Value::Num(self.input.of(o).mouse_dy as f64)),
+                ("input", "scroll") => Ok(Value::Num(self.input.of(o).scroll as f64)),
+                ("input", "connected") => Ok(Value::Bool(self.input.of(o).connected)),
+                ("input", "gamepads") => Ok(Value::Num(self.input.gamepads as f64)),
+                ("input", "players") => Ok(Value::Num(self.queues.players() as f64)),
                 ("audio", "volume") => Ok(Value::Num(self.audio.volume as f64)),
                 ("video", "playing") => Ok(Value::Bool(self.queues.video_active)),
                 ("menu", "is_open") => Ok(Value::Bool(self.queues.menu_open)),
@@ -592,6 +617,10 @@ impl Host for EngineHost<'_> {
                     self.queues.globals.insert(name.to_string(), value);
                     return Ok(());
                 }
+                ("input", "players", Value::Num(n)) => {
+                    self.queues.players = Some((*n).clamp(1.0, crate::input::PLAYERS as f64) as usize);
+                    return Ok(());
+                }
                 ("time", "scale", Value::Num(s)) => {
                     self.queues.time_scale = s.clamp(0.0, 10.0);
                     return Ok(());
@@ -599,7 +628,7 @@ impl Host for EngineHost<'_> {
                 _ => {}
             }
         }
-        let of = if let Value::Object(o) = target { &**o } else { target.type_name() };
+        let of = if let Value::Object(o) = target { api::kind(o) } else { target.type_name() };
         match api::member(of, name) {
             None => return Err(api::no_member(of, name)),
             Some(m) if m.read_only => {
@@ -1065,21 +1094,30 @@ impl Host for EngineHost<'_> {
                 }
                 Ok(Value::Nil)
             }
-            Some(Value::Object(o)) => match (&**o, name, args) {
+            Some(Value::Object(o)) => match (api::kind(o), name, args) {
+                ("input", "player", [Value::Num(n)]) => {
+                    let n = *n as usize;
+                    if !(1..=crate::input::PLAYERS).contains(&n) {
+                        return Err(tr!("players go from 1 to 4, and there is no player {n}", "os jogadores vão de 1 a 4, e não há um jogador {n}"));
+                    }
+                    self.queues.asked = self.queues.asked.max(n);
+                    Ok(Value::Object(if n == 1 { "input".into() } else { format!("input{n}").into() }))
+                }
                 ("input", "axis", [Value::Text(n)]) => self
                     .input
+                    .of(o)
                     .axis(n)
                     .map(Value::Num)
                     .ok_or_else(|| {
                         let names = crate::input::AXES.join(", ");
                         tr!("there is no axis `{n}` (there are: {names})", "não existe o eixo `{n}` (existem: {names})")
                     }),
-                ("input", "down", [Value::Text(k)]) => Ok(Value::Bool(self.input.down.contains(&**k))),
+                ("input", "down", [Value::Text(k)]) => Ok(Value::Bool(self.input.of(o).down.contains(&**k))),
                 ("input", "pressed", [Value::Text(k)]) => {
-                    Ok(Value::Bool(self.input.pressed.contains(&**k)))
+                    Ok(Value::Bool(self.input.of(o).pressed.contains(&**k)))
                 }
                 ("input", "released", [Value::Text(k)]) => {
-                    Ok(Value::Bool(self.input.released.contains(&**k)))
+                    Ok(Value::Bool(self.input.of(o).released.contains(&**k)))
                 }
                 ("input", "lock_mouse", [Value::Bool(on)]) => {
                     self.queues.mouse_lock = *on;
@@ -1798,6 +1836,11 @@ impl Runtime {
         self.queues.broadcast.push((event.to_string(), args));
     }
 
+    /// How many people play.
+    pub fn players(&self) -> usize {
+        self.queues.players()
+    }
+
     /// The game's RPG data and what the player has, when the game uses them.
     pub fn rpg(&self) -> Option<(&crate::rpg::Rpg, &crate::rpg::RpgState)> {
         self.queues.rpg_def.as_deref().map(|d| (d, &self.queues.rpg))
@@ -2310,10 +2353,9 @@ impl Runtime {
         }
     }
 
-    /// Where the game is heard from: the camera that it is seen through.
+    /// Where the game is heard from: the cameras that it is seen through.
     fn ears(&self, scene: &Scene) -> Vec<Mat4> {
-        let eye = self.active_camera.filter(|c| scene.get(*c).is_some()).or(scene.main_camera());
-        eye.map(|id| scene.world_matrix(id)).into_iter().collect()
+        scene.views(self.active_camera).iter().map(|v| scene.world_matrix(v.camera)).collect()
     }
 
     fn advance(&mut self, scene: &mut Scene, input: &InputState, dt: f32, logs: &mut Vec<LogLine>) {
@@ -3237,6 +3279,42 @@ mod tests {
     fn no_errors(logs: &[LogLine]) {
         let errs: Vec<_> = logs.iter().filter(|l| l.level == LogLevel::Error).map(|l| l.text.clone()).collect();
         assert!(errs.is_empty(), "{errs:?}");
+    }
+
+    #[test]
+    fn scripts_read_what_each_player_does() {
+        let (dir, mut scene, _) = one_script("players", r#"script T {
+            on update(dt) {
+                let two = input.player(2)
+                global.same = input.player(1) == input
+                global.said = [two.down("space"), two.pressed("space"), input.down("space"), two.axis("horizontal"), two.mouse_dx, two.connected, input.connected]
+                global.three = [input.player(3).down("space"), input.player(3).connected, input.player(3).axis("vertical")]
+                global.count = [input.players, input.gamepads]
+            }
+            on alone() { input.players = 1 }
+            on five() { input.player(5) }
+        }"#);
+        let mut logs = vec![];
+        let mut rt = Runtime::start(&mut scene, &dir, &mut logs);
+        let two = InputState { down: ["space".to_string()].into(), pressed: ["space".to_string()].into(), pad: [-0.5, 0.0, 0.0, 0.0, 0.0, 0.0], mouse_dx: 3.0, connected: true, ..Default::default() };
+        let input = InputState { connected: true, gamepads: 1, others: vec![two], ..Default::default() };
+        assert_eq!(rt.players(), 1);
+        rt.update(&mut scene, &input, 0.016, &mut logs);
+        assert_eq!(rt.players(), 3, "as many as were asked for");
+        rt.update(&mut scene, &input, 0.016, &mut logs);
+        let said = |rt: &Runtime, name: &str| rt.queues.globals[name].to_string();
+        assert_eq!(said(&rt, "said"), "[true, true, false, -0.5, 3, true, true]");
+        assert_eq!(said(&rt, "three"), "[false, false, 0]");
+        assert_eq!((said(&rt, "count"), said(&rt, "same")), ("[3, 1]".into(), "true".into()));
+        let id = scene.find_by_name("Cube").unwrap();
+        rt.send_for_test(id, "alone", vec![]);
+        rt.update(&mut scene, &input, 0.016, &mut logs);
+        assert_eq!(rt.players(), 1);
+        assert_eq!(errors(&logs), Vec::<String>::new());
+        rt.send_for_test(id, "five", vec![]);
+        rt.update(&mut scene, &input, 0.016, &mut logs);
+        assert!(errors(&logs)[0].contains("no player 5"), "{:?}", errors(&logs));
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

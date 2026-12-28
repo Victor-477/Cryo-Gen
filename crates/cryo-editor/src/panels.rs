@@ -632,6 +632,19 @@ impl State {
                     row(ui, tr!("Field of view", "Campo de visão"), |ui| ui.add(egui::Slider::new(&mut c.fov, 20.0..=120.0).suffix("°")));
                     row(ui, tr!("Near plane", "Plano próximo"), |ui| ui.add(num(&mut c.near).speed(0.01).range(0.01..=10.0)));
                     row(ui, tr!("Far plane", "Plano distante"), |ui| ui.add(num(&mut c.far).speed(1.0).range(10.0..=5000.0)));
+                    row(ui, tr!("Fills", "Ocupa"), |ui| {
+                        let of = |n: u8| if n == 0 { tr!("The whole screen", "A tela inteira") } else { tr!("Player {n}", "Jogador {n}") };
+                        egui::ComboBox::from_id_salt("camera_player").selected_text(of(c.player)).show_ui(ui, |ui| {
+                            for n in 0..=crate::input::PLAYERS as u8 {
+                                ui.selectable_value(&mut c.player, n, of(n));
+                            }
+                        })
+                        .response
+                        .on_hover_text(tr!(
+                            "The screen is divided among the visible cameras of the players. How: Scene settings",
+                            "A tela é dividida entre as câmeras visíveis dos jogadores. Como: Configurações da cena"
+                        ));
+                    });
                 });
                 if remove {
                     e.camera = None;
@@ -929,7 +942,7 @@ impl State {
                         ui.close();
                     }
                     if e.camera.is_none() && ui.button(tr!("🎥 Camera", "🎥 Câmera")).clicked() {
-                        e.camera = Some(Camera { fov: 60.0, near: 0.1, far: 500.0 });
+                        e.camera = Some(Camera::default());
                         ui.close();
                     }
                     if e.emitter.is_none() && ui.button(tr!("✨ Particles", "✨ Partículas")).clicked() {
@@ -1057,6 +1070,17 @@ impl State {
                 "The Rapier engine: stable stacks, joints, character controller (steps and slopes), fast bodies that never pass through walls",
                 "O motor Rapier: pilhas estáveis, juntas, controlador de personagem (degraus e rampas), corpos rápidos que não atravessam paredes"
             ));
+        });
+
+        row(ui, tr!("Two players", "Dois jogadores"), |ui| {
+            let of = |stacked: bool| if stacked { tr!("One above the other", "Um sobre o outro") } else { tr!("Side by side", "Lado a lado") };
+            egui::ComboBox::from_id_salt("stacked").selected_text(of(self.scene.stacked)).show_ui(ui, |ui| {
+                for stacked in [false, true] {
+                    ui.selectable_value(&mut self.scene.stacked, stacked, of(stacked));
+                }
+            })
+            .response
+            .on_hover_text(tr!("How the screen is divided, when cameras of the scene belong to players", "Como a tela é dividida, quando câmeras da cena são de jogadores"));
         });
 
         ui.add_space(8.0);

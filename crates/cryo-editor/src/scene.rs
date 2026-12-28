@@ -452,6 +452,40 @@ pub struct Camera {
     pub fov: f32,
     pub near: f32,
     pub far: f32,
+    /// Whose part of the screen it fills (1 to 4), when the screen is divided. 0: all of it.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub player: u8,
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        Camera { fov: 60.0, near: 0.1, far: 500.0, player: 0 }
+    }
+}
+
+/// A part of the screen, and the camera that fills it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View {
+    pub camera: u64,
+    pub player: u8,
+    /// Left, top, width and height, from 0 to 1.
+    pub area: [f32; 4],
+}
+
+/// The parts of the screen, for some players. With three, the first one has half of it.
+fn areas(players: usize, stacked: bool) -> Vec<[f32; 4]> {
+    let halves = |[x, y, w, h]: [f32; 4], stacked: bool| {
+        if stacked { [[x, y, w, h / 2.0], [x, y + h / 2.0, w, h / 2.0]] } else { [[x, y, w / 2.0, h], [x + w / 2.0, y, w / 2.0, h]] }
+    };
+    let all = [0.0, 0.0, 1.0, 1.0];
+    let [first, second] = halves(all, stacked);
+    match players {
+        0 | 1 => vec![all],
+        2 => vec![first, second],
+        3 => [vec![first], halves(second, !stacked).to_vec()].concat(),
+        // (in the order in which one reads)
+        _ => halves(all, true).into_iter().flat_map(|half| halves(half, false)).collect(),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -524,7 +558,7 @@ pub struct Physics {
     pub fallen: bool,
 }
 
-fn is_zero_u8(v: &u8) -> bool {
+pub(crate) fn is_zero_u8(v: &u8) -> bool {
     *v == 0
 }
 fn all_layers() -> u32 {
@@ -795,6 +829,9 @@ pub struct Scene {
     pub navigation: crate::navmesh::NavSettings,
     #[serde(default)]
     pub physics_engine: PhysicsEngine,
+    /// The screens of two players are one above the other, and not side by side.
+    #[serde(default)]
+    pub stacked: bool,
     #[serde(skip)]
     id_index: IdIndex,
 }
@@ -832,6 +869,7 @@ impl Scene {
             animations: vec![],
             navigation: Default::default(),
             physics_engine: PhysicsEngine::Classic,
+            stacked: false,
             id_index: IdIndex::default(),
         }
     }
@@ -964,7 +1002,7 @@ impl Scene {
 
     pub fn add_camera(&mut self) -> u64 {
         let id = self.add_empty("Camera");
-        self.get_mut(id).unwrap().camera = Some(Camera { fov: 60.0, near: 0.1, far: 500.0 });
+        self.get_mut(id).unwrap().camera = Some(Camera::default());
         id
     }
 
@@ -1154,6 +1192,7 @@ impl Scene {
             animations: self.animations.clone(),
             navigation: self.navigation.clone(),
             physics_engine: self.physics_engine,
+            stacked: self.stacked,
             id_index: Default::default(),
         }
     }
@@ -1165,6 +1204,22 @@ impl Scene {
 
     pub fn main_camera(&self) -> Option<u64> {
         self.entities.iter().find(|e| e.camera.is_some() && e.visible).map(|e| e.id)
+    }
+
+    /// What fills the screen: the camera that a cutscene or a script chose, or the first one. If it
+    /// belongs to a player, the screen is divided among the visible cameras of all the players.
+    pub fn views(&self, chosen: Option<u64>) -> Vec<View> {
+        let camera = |id: u64| self.get(id).and_then(|e| e.camera.as_ref());
+        let Some(one) = chosen.filter(|id| camera(*id).is_some()).or(self.main_camera()) else { return vec![] };
+        let mut players: Vec<(u8, u64)> = self.entities.iter().filter_map(|e| Some((e.camera.as_ref()?.player, e.id))).filter(|(n, id)| *n > 0 && self.is_visible(*id)).collect();
+        // (one camera for each: the chosen one, or the first)
+        players.sort_by_key(|(n, id)| (*n, *id != one));
+        players.dedup_by_key(|(n, _)| *n);
+        if !players.iter().any(|(_, id)| *id == one) {
+            players = vec![(0, one)];
+        }
+        let areas = areas(players.len(), self.stacked);
+        players.into_iter().zip(areas).map(|((player, camera), area)| View { camera, player, area }).collect()
     }
 
     pub fn to_json(&self) -> String {
@@ -1427,5 +1482,48 @@ mod tests {
         s.entities[2].id = 77;
         assert_eq!(s.get(77).map(|e| e.id), Some(77));
         assert!(s.get(999).is_none());
+    }
+
+    #[test]
+    fn the_screen_is_divided_among_the_cameras_of_the_players() {
+        let mut s = Scene::empty();
+        assert!(s.views(None).is_empty());
+        let wide = s.add_camera();
+        let whole = |camera: u64| vec![View { camera, player: 0, area: [0.0, 0.0, 1.0, 1.0] }];
+        assert_eq!(s.views(None), whole(wide));
+        let mut of = |player: u8| {
+            let id = s.add_camera();
+            s.get_mut(id).unwrap().camera.as_mut().unwrap().player = player;
+            id
+        };
+        let (two, one) = (of(2), of(1));
+        // the first camera of the scene is of nobody: it fills the screen until one of a player is chosen
+        assert_eq!(s.views(None), whole(wide));
+        let split = |s: &Scene, chosen: u64| s.views(Some(chosen)).iter().map(|v| (v.camera, v.player, v.area)).collect::<Vec<_>>();
+        assert_eq!(split(&s, two), [(one, 1, [0.0, 0.0, 0.5, 1.0]), (two, 2, [0.5, 0.0, 0.5, 1.0])]);
+        s.stacked = true;
+        assert_eq!(split(&s, one), [(one, 1, [0.0, 0.0, 1.0, 0.5]), (two, 2, [0.0, 0.5, 1.0, 0.5])]);
+        // someone leaves: the other one gets all of it
+        s.get_mut(two).unwrap().visible = false;
+        assert_eq!(split(&s, one), [(one, 1, [0.0, 0.0, 1.0, 1.0])]);
+        s.get_mut(two).unwrap().visible = true;
+        // a second camera of the same player takes the place of the first one when it is chosen
+        let mut of = |player: u8| {
+            let id = s.add_camera();
+            s.get_mut(id).unwrap().camera.as_mut().unwrap().player = player;
+            id
+        };
+        let (again, three) = (of(1), of(3));
+        s.stacked = false;
+        assert_eq!(split(&s, again), [(again, 1, [0.0, 0.0, 0.5, 1.0]), (two, 2, [0.5, 0.0, 0.5, 0.5]), (three, 3, [0.5, 0.5, 0.5, 0.5])]);
+        assert_eq!(split(&s, one)[0].0, one);
+        // four, in the order in which one reads, and all of the screen is used
+        s.get_mut(wide).unwrap().camera.as_mut().unwrap().player = 4;
+        let four = split(&s, one);
+        assert_eq!(four.iter().map(|v| (v.1, v.2[0], v.2[1])).collect::<Vec<_>>(), [(1, 0.0, 0.0), (2, 0.5, 0.0), (3, 0.0, 0.5), (4, 0.5, 0.5)]);
+        // kept in the file, and nothing is written for a camera of nobody
+        let again = Scene::from_json(&s.to_json()).unwrap();
+        assert_eq!(split(&again, one), four);
+        assert_eq!(s.to_json().matches("\"player\"").count(), 5);
     }
 }

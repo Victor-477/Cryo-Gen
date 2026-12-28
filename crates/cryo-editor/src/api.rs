@@ -144,6 +144,11 @@ pub fn is_object(name: &str) -> bool {
         && groups().iter().any(|g| g.name == name)
 }
 
+/// What an object of a script is: `input2`, which is what the second player does, is an `input`.
+pub fn kind(object: &str) -> &str {
+    if object.starts_with("input") { "input" } else { object }
+}
+
 /// What is read: `self.position`.
 pub fn member(of: &str, name: &str) -> Option<&'static Item> {
     group(of).iter().find(|i| i.name == name && !i.is_call())
@@ -191,6 +196,7 @@ pub fn did_you_mean<'a>(name: &str, names: impl IntoIterator<Item = &'a str>) ->
 
 /// `entity` has no `positon` (did you mean `position`?)
 pub fn no_member(of: &str, name: &str) -> String {
+    let of = kind(of);
     let maybe = did_you_mean(name, group(of).iter().map(|i| i.name));
     match (method(of, name), of) {
         (Some(m), _) => {
@@ -204,6 +210,7 @@ pub fn no_member(of: &str, name: &str) -> String {
 
 /// `scene` has no method `fnd` (did you mean `find`?)
 pub fn no_method(of: &str, name: &str) -> String {
+    let of = kind(of);
     let maybe = did_you_mean(name, group(of).iter().filter(|i| i.is_call()).map(|i| i.name));
     match (member(of, name), of) {
         (Some(_), _) => tr!("`{name}` is a value: write it without parentheses", "`{name}` é um valor: escreva sem parênteses"),
@@ -216,6 +223,7 @@ pub fn no_method(of: &str, name: &str) -> String {
 /// Why the engine did not take a call: there is no such method, or not with these values.
 /// `of`: `functions` for the ones that are called alone.
 pub fn wrong_call(of: &str, name: &str, args: &[Value]) -> String {
+    let of = kind(of);
     let Some(m) = method(of, name) else { return no_method(of, name) };
     let full = if matches!(of, "functions" | "entity") { name.to_string() } else { format!("{of}.{name}") };
     let wanted = m.arguments();
@@ -414,7 +422,7 @@ mod tests {
 
     #[test]
     fn the_table_is_well_written() {
-        let types = ["num", "bool", "text", "vec3", "list", "map", "entity", "any", "nil", "hit", "item"];
+        let types = ["num", "bool", "text", "vec3", "list", "map", "entity", "any", "nil", "hit", "item", "input"];
         for g in groups() {
             for i in &g.items {
                 let at = format!("{}.{}", g.name, i.name);

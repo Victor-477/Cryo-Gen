@@ -2390,3 +2390,70 @@ fn sounds_and_echoes_are_made_and_changed_in_the_editor() {
     b.frames(2);
     assert!(b.st().scene.get(zone).is_none() && b.st().scene.get(id).is_some());
 }
+
+#[test]
+fn two_people_play_on_one_computer() {
+    let mut b = Bot::new("two_players");
+    b.st().new_scene();
+    b.st().add_first_person(); // (its script is the one of the project)
+    let alone = b.st().selected.unwrap();
+    b.st().scene.remove(alone);
+    b.click("+ Create");
+    b.click("🎮  Two players (split screen)");
+    b.frames(2);
+    let ground = b.st().scene.add_mesh(Shape::Cube);
+    let g = b.st().scene.get_mut(ground).unwrap();
+    (g.position, g.scale) = (Vec3::new(0.0, -0.5, 0.0), Vec3::new(200.0, 1.0, 200.0));
+    g.physics = Some(crate::scene::Physics::new(crate::scene::BodyKind::Static, crate::scene::ColliderShape::Box));
+    let at = |b: &mut Bot, name: &str| {
+        let id = b.st().scene.find_by_name(name).unwrap();
+        b.st().scene.get(id).unwrap().position
+    };
+    // one gamepad, that walks ahead and turns: it is of the second player, and the first one has the keyboard
+    b.st().pads = crate::input::Gamepads::recorded(&["0 1000 ly=1"]);
+    let start = [at(&mut b, "Player 1"), at(&mut b, "Player 2")];
+    let cameras: Vec<u64> = b.st().scene.entities.iter().filter(|e| e.camera.as_ref().is_some_and(|c| c.player > 0)).map(|e| e.id).collect();
+    b.st().start_play();
+    b.frames(40);
+    let views = |b: &mut Bot| { let chosen = b.st().play.as_ref().unwrap().rt.active_camera; b.st().scene.views(chosen) };
+    assert_eq!(views(&mut b).iter().map(|v| v.camera).collect::<Vec<_>>(), cameras);
+    let now = [at(&mut b, "Player 1"), at(&mut b, "Player 2")];
+    // each one has half of the screen (without a graphics card, a text says so in each)
+    let halves: Vec<Rect> = b.texts.iter().filter(|t| t.0 == "OpenGL unavailable").map(|t| t.1).collect();
+    assert!(halves.len() == 2 && halves[0].top() == halves[1].top() && halves[1].left() > halves[0].right() + 100.0, "{halves:?}");
+    assert!((now[0] - start[0]).with_y(0.0).length() < 0.05, "{start:?} {now:?}");
+    assert!(now[1].z < start[1].z - 1.0, "{start:?} {now:?}");
+    // the keyboard moves only the first one
+    b.st().pads = crate::input::Gamepads::recorded(&["0 1000 lx=0"]);
+    b.frames(20);
+    let before = at(&mut b, "Player 2");
+    let w = |pressed| egui::Event::Key { key: egui::Key::W, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    b.frame(vec![w(true)]);
+    b.frames(40);
+    b.frame(vec![w(false)]);
+    assert!(at(&mut b, "Player 1").z < start[0].z - 1.0);
+    assert!((at(&mut b, "Player 2") - before).with_y(0.0).length() < 0.05);
+    // with two gamepads, each one has theirs
+    let before = [at(&mut b, "Player 1"), at(&mut b, "Player 2")];
+    b.st().pads = crate::input::Gamepads::recorded(&["0 1000 ly=-1", "0 1000 lx=0"]);
+    b.frames(40);
+    assert!(at(&mut b, "Player 1").z > before[0].z + 1.0);
+    assert!((at(&mut b, "Player 2") - before[1]).with_y(0.0).length() < 0.05);
+    // a button that was already held when the game began is not a jump
+    b.st().stop_play();
+    b.st().pads = crate::input::Gamepads::recorded(&["0 1000 pad_a"]);
+    b.frames(2);
+    b.st().start_play();
+    b.frames(2);
+    let input = &b.st().input.others[0];
+    assert!(input.down.contains("space") && !input.pressed.contains("space"), "{:?} {:?}", input.down, input.pressed);
+    assert_eq!(b.errors(), Vec::<String>::new());
+    // a project with an older script gets another one
+    b.st().stop_play();
+    let old = std::fs::read_to_string(b.dir.join("scripts/FirstPerson.cryo")).unwrap().replace("prop player", "prop other");
+    std::fs::write(b.dir.join("scripts/FirstPerson.cryo"), old).unwrap();
+    b.st().add_two_players();
+    let new = *b.st().scene.entities.iter().map(|e| e.id).collect::<Vec<_>>().iter().rev().find(|id| b.app.st.scene.get(**id).unwrap().script.is_some()).unwrap();
+    assert_eq!(b.st().scene.get(new).unwrap().script.as_ref().unwrap().path, "scripts/SplitScreen.cryo");
+    assert!(std::fs::read_to_string(b.dir.join("scripts/SplitScreen.cryo")).unwrap().contains("script SplitScreen"));
+}

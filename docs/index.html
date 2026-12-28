@@ -104,6 +104,7 @@ footer { margin-top: 70px; color: var(--muted); font-size: .86rem; border-top: 1
   <a class="item" href="#first-person">First-person camera</a>
   <a class="item" href="#skeletal">Animated models</a>
   <a class="item" href="#controls">Gamepads and controls</a>
+  <a class="item" href="#players">Several players and split screen</a>
   <a class="item" href="#prefabs">Prefabs and levels</a>
   <a class="item" href="#menus">Game menus</a>
   <a class="item" href="#particles">Particles</a>
@@ -809,6 +810,38 @@ self.set_morph(<span class="s">"Smile"</span>, <span class="k">nil</span>, <span
   { "name": "fire", "label": "Fire", "inputs": ["mouse_left", "pad_rt"] }
 ] }</code></pre>
 <p>Then scripts read <code>input.pressed("jump")</code>. The pause menu also has volume sliders for everything and for each <a href="#channels">channel</a>: music, effects, voices and ambience.</p>
+
+<h2 id="players">Several players and split screen</h2>
+<p>Up to four people can play on one computer. <b>+ Create &gt; Two players (split screen)</b> makes two first-person players, each one with half of the screen: press Play with a gamepad plugged in.</p>
+<ul>
+  <li><code>input.player(2)</code> is what the second player does, with everything that <code>input</code> has. <code>input.player(1)</code> is <code>input</code> itself. One script serves everyone when the number is a property:</li>
+</ul>
+<pre><code>script Racer {
+    prop player: num = 1
+    prop speed: num = 6
+    var hands = input
+
+    on start() {
+        hands = input.player(player)
+    }
+
+    on update(dt) {
+        self.position += vec3(hands.axis("horizontal"), 0, -hands.axis("vertical")) * speed * dt
+        if hands.pressed("space") {
+            log("player " + player + " honks")
+        }
+    }
+}</code></pre>
+<figure><img src="img/players.png" alt="The screen of a game divided in four, each part with the name of its player">
+<figcaption>Four players, each with a gamepad and a HUD of their own.</figcaption></figure>
+<ul>
+  <li><b>Who has what</b>: the first player always has the keyboard and the mouse. With a gamepad for each, the first player has the first gamepad too; with fewer, the first player stays on the keyboard and the gamepads go to the others. Someone who plays alone may take any gamepad. A gamepad that comes loose keeps its place, and the next one plugged in takes it.</li>
+  <li>The engine counts the players by the highest number that a script asked <code>input.player</code> for; a script that lets people join says how many there are with <code>input.players = 2</code>. <code>input.gamepads</code> is how many are plugged in, and <code>input.player(2).connected</code> whether that player has one.</li>
+  <li><b>The screen</b>: in the Inspector of a camera, <b>Fills</b> says whose part of the screen it fills. While the game looks through the camera of a player, the screen is divided among the visible cameras of all the players; hide one (<code>visible = false</code>) and the others take its place. Two players are side by side or one above the other (<b>Scene settings &gt; Two players</b>); with three, the first one has half; with four, a quarter each.</li>
+  <li>A cutscene, or <code>scene.set_camera</code>, that goes to a camera of the whole screen takes all of it, until it goes back to the camera of a player.</li>
+  <li>An element of the <a href="#hud">HUD</a> can belong to a player too (<b>Screen</b>): it hangs from the part of that player. Sounds with a place are heard from the nearest camera.</li>
+  <li><code>on key_down</code>, quick time events and the menus of the RPG answer to the first player; the game's menus, to everyone.</li>
+</ul>
 
 <h2 id="prefabs">Prefabs and levels</h2>
 <ul>

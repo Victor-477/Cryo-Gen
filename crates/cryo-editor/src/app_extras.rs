@@ -35,7 +35,8 @@ impl State {
     }
 
     /// The HUD over the game (Game > HUD), fed by the scripts.
-    pub fn draw_hud(&mut self, ui: &egui::Ui, rect: egui::Rect) {
+    /// Draws the HUD over the game. `parts`: the part of the screen of each player.
+    pub fn draw_hud(&mut self, ui: &egui::Ui, rect: egui::Rect, parts: &[(u8, egui::Rect)]) {
         let ctx = ui.ctx().clone();
         if self.hud_for != self.project_dir {
             self.hud = crate::hud::Hud::load(&self.project_dir);
@@ -62,6 +63,7 @@ impl State {
             text_font: look.text_font.clone(),
             skin: skin.as_ref(),
             preview: false,
+            parts,
         };
         crate::hud::draw(&ui.painter_at(rect), rect, &self.hud, &d);
     }
@@ -282,6 +284,7 @@ impl State {
                     text_font: look.text_font.clone(),
                     skin: skin.as_ref(),
                     preview: true,
+                    parts: &[],
                 };
                 crate::hud::preview(ui, &mut self.hud, &mut sel, &d, bg);
                 ui.label(RichText::new(tr!("Saved in hud.json. Positions grow with the screen (designed for 900 points high).", "Salvo em hud.json. As posições crescem com a tela (pensadas para 900 pontos de altura).")).small().weak());

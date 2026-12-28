@@ -1163,6 +1163,29 @@ impl State {
         }
     }
 
+    /// What a camera of the game sees, in a part of the screen.
+    fn paint_view(&mut self, ui: &egui::Ui, camera: u64, rect: Rect, panel: u64) {
+        let Some(cam) = self.scene.get(camera).and_then(|e| e.camera.clone()) else { return };
+        let (_, mut rot, pos) = self.scene.world_matrix(camera).to_scale_rotation_translation();
+        // the camera behind the main menu turns slowly, if the menus ask for it
+        if self.on_title() && self.menus.style.camera_drift != 0.0 {
+            let t = self.menu_opened.elapsed().as_secs_f32();
+            rot = glam::Quat::from_rotation_y((self.menus.style.camera_drift * t).to_radians()) * rot;
+            ui.ctx().request_repaint();
+        }
+        let view = Mat4::from_rotation_translation(rot, pos).inverse();
+        let proj = perspective(cam.fov.clamp(5.0, 170.0).to_radians(), rect.width() / rect.height().max(1.0), cam.near.max(0.01), cam.far.max(cam.near + 1.0));
+        let t = std::time::Instant::now();
+        let mut frame = RenderFrame::from_scene(&self.scene, &mut self.assets, view, proj, &[]);
+        self.render_cpu_ms += t.elapsed().as_secs_f32() * 1000.0;
+        self.objects_drawn += frame.items.iter().filter(|i| i.in_view).count();
+        self.apply_quality(&mut frame, panel, rect.height() * ui.ctx().pixels_per_point());
+        if let Some(play) = &mut self.play {
+            play.rt.show_in(&mut frame, &self.scene, &mut self.assets);
+        }
+        self.paint_3d(ui, rect, frame);
+    }
+
     fn game_view_inner(&mut self, ui: &mut egui::Ui) {
         let rect = ui.available_rect_before_wrap();
         if rect.width() < 4.0 || rect.height() < 4.0 {
@@ -1171,18 +1194,17 @@ impl State {
         ui.allocate_rect(rect, Sense::click());
         let painter = ui.painter_at(rect);
 
-        // a cutscene or a script may have switched to another camera
-        let chosen = self
-            .play
-            .as_ref()
-            .and_then(|p| p.rt.active_camera)
-            .filter(|id| self.scene.get(*id).map(|e| e.camera.is_some()).unwrap_or(false));
         // behind the main menu, the camera the menus ask for
         let title_cam = (self.on_title() && !self.menus.camera.is_empty())
             .then(|| self.scene.find_by_name(&self.menus.camera))
             .flatten()
             .filter(|id| self.scene.get(*id).map(|e| e.camera.is_some()).unwrap_or(false));
-        let Some(cam_id) = title_cam.or(chosen).or(self.scene.main_camera()) else {
+        let views = match title_cam {
+            Some(camera) => vec![crate::scene::View { camera, player: 0, area: [0.0, 0.0, 1.0, 1.0] }],
+            // a cutscene or a script may have switched to another camera
+            None => self.scene.views(self.play.as_ref().and_then(|p| p.rt.active_camera)),
+        };
+        if views.is_empty() {
             painter.rect_filled(rect, 0.0, Color32::from_rgb(12, 12, 14));
             painter.text(
                 rect.center(),
@@ -1192,31 +1214,13 @@ impl State {
                 Color32::from_gray(170),
             );
             return;
-        };
-        let cam = self.scene.get(cam_id).and_then(|e| e.camera.clone()).unwrap();
-        let (_, mut rot, pos) = self.scene.world_matrix(cam_id).to_scale_rotation_translation();
-        // the camera behind the main menu turns slowly, if the menus ask for it
-        if self.on_title() && self.menus.style.camera_drift != 0.0 {
-            let t = self.menu_opened.elapsed().as_secs_f32();
-            rot = glam::Quat::from_rotation_y((self.menus.style.camera_drift * t).to_radians()) * rot;
-            ui.ctx().request_repaint();
         }
-        let view = Mat4::from_rotation_translation(rot, pos).inverse();
-        let aspect = rect.width() / rect.height();
-        let proj = perspective(
-            cam.fov.clamp(5.0, 170.0).to_radians(),
-            aspect,
-            cam.near.max(0.01),
-            cam.far.max(cam.near + 1.0),
-        );
-        let t = std::time::Instant::now();
-        let mut frame = RenderFrame::from_scene(&self.scene, &mut self.assets, view, proj, &[]);
-        self.render_cpu_ms += t.elapsed().as_secs_f32() * 1000.0;
-        self.objects_drawn = frame.items.iter().filter(|i| i.in_view).count();
-        self.apply_quality(&mut frame, GAME_PANEL, rect.height() * ui.ctx().pixels_per_point());
-        if let Some(play) = &mut self.play {
-            play.rt.show_in(&mut frame, &self.scene, &mut self.assets);
-        }
+        let parts: Vec<(u8, Rect)> = views.iter().map(|v| {
+            let [x, y, w, h] = v.area;
+            let part = Rect::from_min_size(rect.min + egui::vec2(x, y) * rect.size(), egui::vec2(w, h) * rect.size());
+            // (a thin black line between them)
+            (v.player, if views.len() > 1 { part.shrink(1.0) } else { part })
+        }).collect();
         // a video cutscene covers the whole game screen
         let film = self.play.as_ref().and_then(|p| p.rt.film_frame().map(|(f, i)| (f.file.clone(), f.video.clone(), i)));
         if let Some((file, video, index)) = film {
@@ -1251,7 +1255,13 @@ impl State {
             return;
         }
         self.film_tex = None;
-        self.paint_3d(ui, rect, frame);
+        if parts.len() > 1 {
+            painter.rect_filled(rect, 0.0, Color32::BLACK);
+        }
+        self.objects_drawn = 0;
+        for (i, (view, (_, part))) in views.iter().zip(&parts).enumerate() {
+            self.paint_view(ui, view.camera, *part, GAME_PANEL + i as u64);
+        }
 
         // a menu covers the game: no HUD, banner or crosshair behind it
         let in_menu = self.menu_screen.is_some();
@@ -1260,7 +1270,7 @@ impl State {
         }
         // the HUD the game designed (Game > HUD), hidden in cutscenes
         if self.play.as_ref().map(|p| !p.rt.in_cutscene(&self.scene)).unwrap_or(false) {
-            self.draw_hud(ui, rect);
+            self.draw_hud(ui, rect, &parts);
         }
         match self.play.as_ref() {
             Some(play) => {

@@ -3,12 +3,14 @@
 // Put it on an entity with dynamic Physics that has a child camera named "Head"
 // (Create > First-person player builds all of it).
 script FirstPerson {
+    prop player: num = 1          // 1 has the keyboard and the mouse; 2, 3 and 4, a gamepad each
     prop speed: num = 5
     prop run_speed: num = 8.5
     prop jump: num = 6.5
     prop sensitivity: num = 0.12
     prop head_bob: num = 0.04
 
+    var hands = input
     var head: entity = nil
     var yaw = 0
     var pitch = 0
@@ -16,25 +18,29 @@ script FirstPerson {
     var steps = 0
 
     on start() {
+        hands = input.player(player)
         head = self.child("Head")
         if head != nil {
             head_y = head.position.y
             yaw = head.rotation.y
             scene.set_camera(head)
         }
-        input.lock_mouse(true)
+        if player == 1 {
+            input.lock_mouse(true)
+        }
     }
 
     on key_down(key) {
-        if key == "tab" {
+        if key == "tab" and player == 1 {
             input.lock_mouse(not input.mouse_locked)
         }
     }
 
     on update(dt) {
-        if input.mouse_locked {
-            yaw -= input.mouse_dx * sensitivity
-            pitch = clamp(pitch - input.mouse_dy * sensitivity, -85, 85)
+        if input.mouse_locked or player > 1 {
+            // (the right stick of a gamepad moves like the mouse)
+            yaw -= hands.mouse_dx * sensitivity
+            pitch = clamp(pitch - hands.mouse_dy * sensitivity, -85, 85)
         }
 
         // walk where the camera looks, but never up or down
@@ -42,18 +48,18 @@ script FirstPerson {
         let a = rad(yaw + self.rotation.y)
         let forward = vec3(-sin(a), 0, -cos(a))
         let right = vec3(cos(a), 0, -sin(a))
-        var move = forward * input.axis("vertical") + right * input.axis("horizontal")
+        var move = forward * hands.axis("vertical") + right * hands.axis("horizontal")
         if length(move) > 1 {
             move = normalize(move)
         }
         var pace = speed
-        if input.down("shift") {
+        if hands.down("shift") {
             pace = run_speed
         }
         var v = self.velocity
         v.x = move.x * pace
         v.z = move.z * pace
-        if self.grounded and input.pressed("space") {
+        if self.grounded and hands.pressed("space") {
             v.y = jump
         }
         self.velocity = v
