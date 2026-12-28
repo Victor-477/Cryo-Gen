@@ -1,7 +1,7 @@
 //! More modelling tools for [`EditMesh`]: edge loops and rings, loop cut, bevel, texture
 //! projection (UV), materials per face, and booleans (union, subtract, intersect).
 
-use crate::mesh_edit::{box_uv, EditMesh};
+use crate::mesh_edit::{EditMesh, Uv};
 use glam::{Mat4, Vec2, Vec3};
 use std::collections::{BTreeSet, HashMap};
 
@@ -142,7 +142,7 @@ impl EditMesh {
         };
         let mut new_edges = vec![];
         let count = self.faces.len();
-        let mut add: Vec<(Vec<u32>, usize)> = vec![];
+        let mut add: Vec<(Vec<u32>, usize, Option<Uv>)> = vec![];
         for f in 0..count {
             let face = self.faces[f].clone();
             if face.len() == 4 {
@@ -166,13 +166,21 @@ impl EditMesh {
                     let mut right = vec![d];
                     right.extend(&q);
                     right.push(c);
+                    let uv = self.face_uv[f].take();
+                    let along = |v: u32, from: usize, to: usize| {
+                        let (a, b) = (self.positions[face[from] as usize], self.positions[face[to] as usize]);
+                        EditMesh::uv_between(&uv, from, to, self.positions[v as usize].distance(a) / a.distance(b).max(1e-9))
+                    };
+                    let on_left: Uv = left.iter().map(|v| along(*v, i, i + 1)).collect();
+                    let on_right: Uv = right.iter().map(|v| along(*v, (i + 3) % 4, (i + 2) % 4)).collect();
+                    let own = |k: usize| uv.is_some().then(|| vec![on_left[k], on_left[k + 1], on_right[k + 1], on_right[k]]);
                     for k in 0..left.len() - 1 {
                         let quad = vec![left[k], left[k + 1], right[k + 1], right[k]];
                         if k == 0 {
                             self.faces[f] = quad;
-                            self.face_uv[f] = None;
+                            self.face_uv[f] = own(k);
                         } else {
-                            add.push((quad, f));
+                            add.push((quad, f, own(k)));
                         }
                         if k + 1 < left.len() - 1 {
                             new_edges.push(key(left[k + 1], right[k + 1]));
@@ -183,21 +191,24 @@ impl EditMesh {
             }
             // other faces next to the ring receive the new points on their edges
             let mut patched = vec![];
+            let mut own = vec![];
             for i in 0..face.len() {
-                let (a, b) = (face[i], face[(i + 1) % face.len()]);
-                patched.push(a);
-                if let Some(p) = get(&points, a, b) {
+                let j = (i + 1) % face.len();
+                patched.push(face[i]);
+                own.push(EditMesh::uv_between(&self.face_uv[f], i, i, 0.0));
+                if let Some(p) = get(&points, face[i], face[j]) {
+                    let (a, b) = (self.positions[face[i] as usize], self.positions[face[j] as usize]);
+                    own.extend(p.iter().map(|v| EditMesh::uv_between(&self.face_uv[f], i, j, self.positions[*v as usize].distance(a) / a.distance(b).max(1e-9))));
                     patched.extend(p);
                 }
             }
-            if patched.len() != face.len() {
-                self.faces[f] = patched;
-                self.face_uv[f] = None;
-            }
+            self.faces[f] = patched;
+            self.face_uv[f] = self.face_uv[f].is_some().then_some(own);
         }
-        for (q, like) in add {
-            self.push_face(q, Some(like));
+        for (q, like, uv) in add {
+            self.push_face_with(q, Some(like), uv);
         }
+        self.split_seams(points.iter().map(|(e, p)| (*e, p.as_slice())));
         new_edges
     }
 
@@ -259,6 +270,8 @@ impl EditMesh {
         // the corner of each face at each beveled vertex: (face, vertex) -> new vertices
         let mut corner: HashMap<(usize, u32), Vec<u32>> = HashMap::new();
         let count = self.faces.len();
+        // how the faces that change were: their corners and texture coordinates
+        let mut before: HashMap<usize, (Vec<u32>, Option<Uv>)> = HashMap::new();
         for f in 0..count {
             let face = self.faces[f].clone();
             let n = face.len();
@@ -290,10 +303,15 @@ impl EditMesh {
                 rebuilt.extend(pts);
             }
             if rebuilt != face {
-                self.face_uv[f] = None;
+                // the picture stays where it is: what is cut off takes its own with it
+                let own = rebuilt.iter().map(|v| self.uv_beyond(f, self.positions[*v as usize])).collect();
+                before.insert(f, (face, std::mem::replace(&mut self.face_uv[f], own)));
             }
             self.faces[f] = rebuilt;
         }
+        let kept = |v: u32, other: u32| -> u32 { *on_edge.get(&(v, other)).unwrap_or(&v) };
+        let more: Vec<(u32, u32)> = self.seams.iter().filter(|e| !sel.contains(e)).map(|(a, b)| key(kept(*a, *b), kept(*b, *a))).collect();
+        self.seams.extend(more);
         // a strip along every beveled edge
         for &(a, b) in &sel {
             let (f1, f2) = (forward[&(a, b)], forward[&(b, a)]);
@@ -301,7 +319,25 @@ impl EditMesh {
             let b1 = *corner[&(f1, b)].first().unwrap();
             let b2 = *corner[&(f2, b)].last().unwrap();
             let a2 = *corner[&(f2, a)].first().unwrap();
-            out.insert(self.push_face(vec![b1, a1, a2, b2], Some(f1)));
+            // the strip shows what is between its faces where the picture goes on from one to the
+            // other, or goes on from the first
+            let had = |f: usize, v: u32| {
+                let (face, uv) = before.get(&f)?;
+                Some(Vec2::from(uv.as_ref()?[face.iter().position(|w| *w == v)?]))
+            };
+            let on = |f: usize, v: u32| Some(self.face_uv[f].as_ref()?[self.faces[f].iter().position(|w| *w == v)?]);
+            let goes_on = [a, b].iter().all(|v| matches!((had(f1, *v), had(f2, *v)), (Some(p), Some(q)) if p.distance(q) < 1e-4));
+            let uv = if goes_on {
+                [on(f1, b1), on(f1, a1), on(f2, a2), on(f2, b2)].into_iter().collect()
+            } else {
+                let wide = self.positions[a1 as usize].distance(self.positions[a2 as usize]);
+                let side = (0..self.faces[f1].len()).find(|i| self.faces[f1][*i] == a1 && self.faces[f1][(i + 1) % self.faces[f1].len()] == b1);
+                side.and_then(|i| self.uv_strip(f1, i, wide)).map(|[a, b, far_b, far_a]| vec![b, a, far_a, far_b])
+            };
+            if self.seams.contains(&(a, b)) {
+                self.seams.insert(key(a1, b1));
+            }
+            out.insert(self.push_face_with(vec![b1, a1, a2, b2], Some(f1), uv));
         }
         // a cap at vertices where the bevel leaves a hole (three or more new points around it)
         for &v in &beveled {
@@ -321,6 +357,9 @@ impl EditMesh {
                     if self.face_normal(f).dot(outward) < 0.0 {
                         self.flip(&[f].into_iter().collect());
                     }
+                    self.face_mat[f] = self.face_mat[around[0]];
+                    let next_to = around.iter().find(|g| self.face_uv[**g].is_some());
+                    self.face_uv[f] = next_to.and_then(|g| self.faces[f].iter().map(|v| self.uv_beyond(*g, self.positions[*v as usize])).collect());
                     out.insert(f);
                 }
             }
@@ -351,6 +390,9 @@ impl EditMesh {
                 *v = remap[*v as usize];
             }
         }
+        // (their order stays, so a seam still begins at its smaller vertex)
+        self.seams = self.seams.iter().filter(|(a, b)| used[*a as usize] && used[*b as usize]).map(|(a, b)| (remap[*a as usize], remap[*b as usize])).collect();
+        self.tidy_seams();
     }
 
     // ------------------------------------------------------------------ materials and UVs
@@ -540,11 +582,6 @@ fn seam(uv: &mut [[f32; 2]]) {
             p[0] += 1.0;
         }
     }
-}
-
-#[allow(dead_code)]
-fn _uses(p: Vec3, n: Vec3) -> Vec2 {
-    box_uv(p, n)
 }
 
 /// Constructive solid geometry with BSP trees (after Evan Wallace's csg.js): convex polygons

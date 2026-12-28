@@ -28,7 +28,9 @@ pub struct MeshSession {
     pub mode: SelectMode,
     /// Vertex, edge (index in `mesh.edges()`) or face indices, by mode.
     pub selection: BTreeSet<usize>,
-    undo: Vec<(EditMesh, BTreeSet<usize>, SelectMode)>,
+    pub undo: Vec<(EditMesh, BTreeSet<usize>, SelectMode)>,
+    /// Grows with every change that shows.
+    pub revision: u64,
     /// A material is being changed (a colour or a slider dragged, a name typed): one step to undo.
     painting: bool,
     /// Tool settings: loop cut count, bevel width, metres per texture repeat, the material
@@ -75,7 +77,7 @@ impl MeshSession {
         Some(verts.iter().map(|v| self.mesh.positions[*v]).sum::<Vec3>() / verts.len() as f32)
     }
 
-    fn checkpoint(&mut self) {
+    pub fn checkpoint(&mut self) {
         self.undo.push((self.mesh.clone(), self.selection.clone(), self.mode));
         if self.undo.len() > 60 {
             self.undo.remove(0);
@@ -134,6 +136,7 @@ impl State {
             }
         };
         self.selected = Some(entity);
+        self.uv.begin();
         self.mesh_edit = Some(MeshSession {
             entity,
             path,
@@ -142,6 +145,7 @@ impl State {
             mode: SelectMode::Face,
             selection: BTreeSet::new(),
             undo: vec![],
+            revision: 0,
             painting: false,
             cuts: 1,
             bevel: 0.08,
@@ -154,12 +158,12 @@ impl State {
     }
 
     /// Shows the mesh as it is being edited (without touching the file on disk).
-    fn refresh_mesh_preview(&mut self) {
-        if let Some(s) = &self.mesh_edit {
+    pub fn refresh_mesh_preview(&mut self) {
+        if let Some(s) = &mut self.mesh_edit {
+            s.revision += 1;
             let mesh = s.mesh.clone();
             let path = s.path.clone();
-            let assets = &mut self.assets;
-            let model = mesh.to_model_with(assets::next_id(), &mut |rel| assets.texture(rel));
+            let model = self.mesh_preview(&mesh);
             self.assets.overrides.insert(path, Arc::new(model));
         }
     }
@@ -216,7 +220,7 @@ impl State {
     pub fn mesh_op(&mut self, op: &str) {
         let Some(s) = &mut self.mesh_edit else { return };
         let needs_faces = matches!(op, "extrude" | "inset" | "subdivide" | "flip" | "material" | "uv_planar" | "uv_cylinder" | "uv_sphere" | "uv_face" | "uv_auto" | "uv_left" | "uv_up" | "uv_bigger" | "uv_smaller" | "uv_turn");
-        if matches!(op, "loopcut" | "bevel" | "loop" | "ring") && (s.mode != SelectMode::Edge || s.selection.is_empty()) {
+        if matches!(op, "loopcut" | "bevel" | "loop" | "ring" | "seam") && (s.mode != SelectMode::Edge || s.selection.is_empty()) {
             self.info(tr!("Switch to Edges and select an edge first.", "Mude para Arestas e selecione uma aresta primeiro."));
             return;
         }
@@ -271,6 +275,11 @@ impl State {
                 }
                 s.mode = SelectMode::Face;
                 s.selection = made;
+            }
+            "seam" => {
+                let edges = s.selected_edges();
+                let on = !edges.iter().all(|e| s.mesh.seams.contains(e));
+                s.mesh.set_seams(edges, on);
             }
             "loop" | "ring" => {
                 s.undo.pop();
@@ -575,12 +584,33 @@ impl State {
     pub fn mesh_edit_lines(&self, frame: &mut RenderFrame) {
         let Some(s) = &self.mesh_edit else { return };
         let world = self.scene.world_matrix(s.entity);
-        for (a, b) in s.mesh.edges() {
+        for e in s.mesh.edges() {
             frame.line(
-                world.transform_point3(s.mesh.positions[a as usize]),
-                world.transform_point3(s.mesh.positions[b as usize]),
-                [0.05, 0.05, 0.08, 0.9],
+                world.transform_point3(s.mesh.positions[e.0 as usize]),
+                world.transform_point3(s.mesh.positions[e.1 as usize]),
+                if s.mesh.seams.contains(&e) { [0.95, 0.15, 0.1, 1.0] } else { [0.05, 0.05, 0.08, 0.9] },
             );
+        }
+    }
+
+    /// The seams on the side of the mesh that is seen, as thick lines.
+    fn seam_lines(&self, s: &MeshSession, painter: &egui::Painter, to_screen: &dyn Fn(Vec3) -> Option<Pos2>) {
+        if s.mesh.seams.is_empty() {
+            return;
+        }
+        let at = |v: u32| to_screen(s.mesh.positions[v as usize]);
+        // on the screen, the corners of a face that is seen from outside go against the clock
+        let turned_here = |f: usize| {
+            let pts: Option<Vec<Pos2>> = s.mesh.faces[f].iter().map(|v| at(*v)).collect();
+            pts.is_some_and(|p| (0..p.len()).map(|i| (p[i], p[(i + 1) % p.len()])).map(|(a, b)| a.x * b.y - a.y * b.x).sum::<f32>() < 0.0)
+        };
+        let faces = s.mesh.edge_faces();
+        for e in &s.mesh.seams {
+            if faces.get(e).is_some_and(|f| f.iter().any(|f| turned_here(*f))) {
+                if let (Some(a), Some(b)) = (at(e.0), at(e.1)) {
+                    painter.line_segment([a, b], Stroke::new(3.0, crate::uv_ui::SEAM));
+                }
+            }
         }
     }
 
@@ -590,6 +620,7 @@ impl State {
         let world = self.scene.world_matrix(s.entity);
         let to_screen = |p: Vec3| crate::viewport::project(vp, rect, world.transform_point3(p));
         let orange = Color32::from_rgb(255, 150, 20);
+        self.seam_lines(s, painter, &to_screen);
         if s.mode == SelectMode::Face {
             for f in &s.selection {
                 let Some(face) = s.mesh.faces.get(*f) else { continue };
@@ -597,7 +628,8 @@ impl State {
                 if pts.len() == face.len() && pts.len() >= 3 {
                     painter.add(egui::Shape::convex_polygon(
                         pts.clone(),
-                        Color32::from_rgba_unmultiplied(255, 150, 20, 70),
+                        // (light while the texture is being placed, that has to be seen through it)
+                        Color32::from_rgba_unmultiplied(255, 150, 20, if self.uv.open { 18 } else { 70 }),
                         Stroke::new(2.0, orange),
                     ));
                 }
@@ -654,6 +686,7 @@ impl State {
         let mut op: Option<&'static str> = None;
         let mut set_mode: Option<SelectMode> = None;
         let mut finish: Option<bool> = None;
+        let mut uv = false;
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::top_down(egui::Align::Min)));
         egui::Frame::new()
             .fill(Color32::from_rgba_unmultiplied(20, 20, 24, 225))
@@ -719,6 +752,9 @@ impl State {
                         if ui.button(tr!("Ring", "Anel")).on_hover_text(tr!("Select the parallel edges across the quads", "Seleciona as arestas paralelas através dos quadriláteros")).clicked() {
                             op = Some("ring");
                         }
+                        if ui.button(tr!("Seam", "Costura")).on_hover_text(tr!("Where the surface is cut when its texture is unfolded: marks the selected edges, or takes the mark off (K)", "Onde a superfície é cortada ao desdobrar a textura: marca as arestas selecionadas, ou tira a marca (K)")).clicked() {
+                            op = Some("seam");
+                        }
                         ui.separator();
                         ui.label(RichText::new(tr!("Mirror:", "Espelho:")).small());
                         for (i, (name, code)) in [("X", "mirror_x"), ("Y", "mirror_y"), ("Z", "mirror_z")].into_iter().enumerate() {
@@ -734,6 +770,9 @@ impl State {
                         if ui.button(label).clicked() {
                             self.show_mesh_panel = !self.show_mesh_panel;
                         }
+                        if ui.selectable_label(self.uv.open, tr!("UV window", "Janela de UV")).on_hover_text(tr!("Unfold the faces and place them on the picture", "Desdobrar as faces e colocá-las sobre a imagem")).clicked() {
+                            uv = true;
+                        }
                     }
                 });
                 ui.label(RichText::new(stats).small().weak());
@@ -742,6 +781,11 @@ impl State {
             self.mesh_set_mode(m);
         }
         self.mesh_panel(ui.ctx(), rect);
+        if uv {
+            self.uv.open = !self.uv.open;
+            self.refresh_mesh_preview();
+        }
+        self.uv_window(ui.ctx(), rect);
         match op {
             Some("undo") => self.mesh_undo(),
             Some(o) => self.mesh_op(o),
@@ -960,6 +1004,7 @@ impl State {
             (Key::A, "all"),
             (Key::L, "loopcut"),
             (Key::B, "bevel"),
+            (Key::K, "seam"),
             (Key::Delete, "delete"),
             (Key::Backspace, "delete"),
         ] {

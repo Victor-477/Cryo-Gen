@@ -350,6 +350,7 @@ fade(<span class="n">1</span>, <span class="n">0.5</span>)   <span class="c">// 
 <tr><td>Loop cut ×N</td><td><kbd>L</kbd></td><td>Splits the ring of quads around the selected edge with N new edge loops.</td></tr>
 <tr><td>Bevel</td><td><kbd>B</kbd></td><td>Rounds the selected edges with the width beside it; corners are capped and the solid stays closed.</td></tr>
 <tr><td>Loop, Ring</td><td></td><td>Extend an edge to its whole loop (along) or ring (across).</td></tr>
+<tr><td>Seam</td><td><kbd>K</kbd></td><td>Marks the selected edges as places where the surface is cut when it is <a href="#uv">unfolded</a>, or takes the mark off. Seams show in red.</td></tr>
 <tr><td>Mirror X / Y / Z, Apply</td><td></td><td>Keep one half and see the other mirrored live; Apply makes it real.</td></tr>
 <tr><td>Move, Rotate, Scale</td><td><kbd>W</kbd> <kbd>E</kbd> <kbd>R</kbd></td><td>The gizmo acts on the selection.</td></tr>
 <tr><td>Extrude</td><td><kbd>X</kbd></td><td>Pulls the selected faces outwards as one region, creating the sides.</td></tr>
@@ -368,9 +369,31 @@ fade(<span class="n">1</span>, <span class="n">0.5</span>)   <span class="c">// 
 <p>The <b>Materials, UV, booleans</b> panel (button on the tool bar) holds:</p>
 <ul>
   <li><b>Materials</b>: a list with colour, texture, roughness and metal. Select faces and click <b>Give to selected faces</b>. The model is saved as <code>.obj</code> + <code>.mtl</code> (readable by other programs) plus a <code>.cryomesh</code> file that keeps the materials, texture coordinates and mirror exactly.</li>
-  <li><b>Texture on the selected faces</b>: Auto (box), Planar, Cylinder, Sphere or Per face, with a size in metres per repeat, then buttons to move, rotate and scale the texture.</li>
+  <li><b>Texture on the selected faces</b>: Auto (box), Planar, Cylinder, Sphere or Per face, with a size in metres per repeat, then buttons to move, rotate and scale the texture. To place it by hand, see <a href="#uv">the UV window</a>.</li>
   <li><b>Boolean with another object</b>: choose an object of the scene (a primitive, another <code>.obj</code> or any model) and Union, Subtract or Intersect. It works on closed solids; the other object is hidden afterwards.</li>
 </ul>
+<h3 id="uv">Unfolding: the UV window</h3>
+<p>To paint a crate, a sword or a house, the surface has to lie flat on a picture. <b>UV window</b>, on the tool bar of Edit Mesh, shows the picture of the material with the faces on it. <b>Unfold</b> opens the chosen faces (or all of them) like cardboard:</p>
+<ul>
+  <li>What only folds, as a box, a cylinder or a cone, is not stretched at all, and stays in one part when it can. What is round, as a ball, is cut open and pressed flat with as little stretching as possible.</li>
+  <li>It is cut at the <b>seams</b>, and where there is no other way. Choose edges in the Scene and press <kbd>K</kbd>, or use <b>Seams at folds</b> to cut wherever the surface turns by more than some degrees.</li>
+  <li>Sizes are those of the object in the scene: a cube made into a long crate by its Scale unfolds as a long crate.</li>
+</ul>
+<figure><img src="img/uv.png" alt="The UV window with a box open like cardboard over its picture, and the same box in the Scene">
+<figcaption>A box unfolded in one part, painted over the outline that the window saved.</figcaption></figure>
+<div class="table-wrap"><table>
+<tr><th>In the window</th><th>What it does</th></tr>
+<tr><td>Parts / Faces / Points</td><td>What a click takes: all the faces that lie together, one face (it comes loose from the others when it moves) or a corner. <kbd>Shift</kbd> adds, dragging over nothing chooses with a box, and <kbd>A</kbd> takes everything. What is chosen here is chosen in the Scene too.</td></tr>
+<tr><td>Dragging</td><td>Moves what is chosen. The squares around it scale, and the round handle turns. With <kbd>Ctrl</kbd>, in round steps.</td></tr>
+<tr><td>Wheel, middle button, <kbd>F</kbd></td><td>Zoom, move the view, see everything.</td></tr>
+<tr><td>Arrange</td><td>Puts the parts side by side in the picture, as large as they are, with the <b>Space</b> between them.</td></tr>
+<tr><td>Turn 90° (<kbd>R</kbd>), Mirror</td><td>Of what is chosen, or everything.</td></tr>
+<tr><td>Real size</td><td>Scales each part so that one repeat of the picture is this long on the model. For bricks, wood and other pictures that repeat.</td></tr>
+<tr><td>Test pattern</td><td>Coloured squares in place of the pictures, only while editing: where they are not square, the texture is stretched.</td></tr>
+<tr><td>Save outline</td><td>Saves a picture with the outline of the faces in <code>textures/</code>, and puts it on the material when it has none. Paint over it in any image editor: when the file is saved, the model changes in the engine.</td></tr>
+</table></div>
+<p>The modelling tools keep the texture where it was: after a loop cut, a bevel or an inset, the picture does not move, and the sides of an extrusion go on from the face that was pulled.</p>
+<p>Pictures and models of the project that another program changes are read again by the editor, whatever uses them, as soon as they are written (not while the game runs: when it stops).</p>
 
 <h2 id="tutorials">Built-in tutorials</h2>
 <p>Open <b>Help &gt; Tutorials</b> (<kbd>F1</kbd>). Each tutorial is a short sequence of cards; the panel a step talks about is brought to the front and outlined.</p>

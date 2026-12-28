@@ -203,6 +203,8 @@ pub struct Assets {
     bunches: crate::plants::Bunches,
     /// The triangles of models with a Mesh collider, by the model and its version.
     solids: HashMap<(u64, u64), Arc<crate::physics::Tris>>,
+    /// The files of what is loaded, to know when they change.
+    pub watch: crate::rereading::Watch,
 }
 
 type PoseKey = u64;
@@ -294,6 +296,9 @@ impl Assets {
 
     /// Takes what is in others and not here.
     pub fn accept(&mut self, others: Assets) {
+        for (name, s) in others.watch.sources {
+            self.watch.sources.entry(name).or_insert(s);
+        }
         for (name, m) in others.models {
             self.models.entry(name).or_insert(m);
         }
@@ -308,6 +313,7 @@ impl Assets {
     /// Only what has one of these names.
     pub fn only(mut self, names: &std::collections::HashSet<String>) -> Assets {
         self.models.retain(|name, _| names.contains(name));
+        self.watch.sources.retain(|name, _| names.contains(name));
         self.textures.retain(|name, _| names.contains(name));
         self.decals.retain(|name, _| names.contains(name));
         self
@@ -315,6 +321,7 @@ impl Assets {
 
     /// Lets go of a file that nothing shows any more, to be read again if something does.
     pub fn forget(&mut self, rel: &str) {
+        self.watch.sources.remove(rel);
         if self.models.remove(rel).is_some() {
             crate::skel::forget(&self.project_dir.join(rel));
         }
@@ -386,7 +393,7 @@ impl Assets {
     }
 
     fn empty(project_dir: PathBuf) -> Assets {
-        Assets { project_dir, models: HashMap::new(), textures: HashMap::new(), decals: HashMap::new(), overrides: HashMap::new(), errors: vec![], posed: HashMap::new(), card_poses: HashMap::new(), bunches: Default::default(), solids: HashMap::new() }
+        Assets { project_dir, models: HashMap::new(), textures: HashMap::new(), decals: HashMap::new(), overrides: HashMap::new(), errors: vec![], posed: HashMap::new(), card_poses: HashMap::new(), bunches: Default::default(), solids: HashMap::new(), watch: Default::default() }
     }
 
     /// A model already loaded (never loads anything).
@@ -401,7 +408,10 @@ impl Assets {
         if let Some(m) = self.models.get(rel) {
             return m.clone();
         }
-        let loaded = match load_model(&self.project_dir.join(rel)) {
+        let path = self.project_dir.join(rel);
+        let (loaded, sources) = crate::rereading::noting(&path, || load_model(&path));
+        self.watch.sources.insert(rel.to_string(), sources);
+        let loaded = match loaded {
             Ok(m) => {
                 self.errors.extend(m.notes.iter().map(|note| format!("{rel}: {note}")));
                 register_clips(rel, &m);
@@ -423,7 +433,10 @@ impl Assets {
         if let Some(t) = self.textures.get(rel) {
             return t.clone();
         }
-        let loaded = match load_texture(&self.project_dir.join(rel)) {
+        let path = self.project_dir.join(rel);
+        let (loaded, sources) = crate::rereading::noting(&path, || load_texture(&path));
+        self.watch.sources.insert(rel.to_string(), sources);
+        let loaded = match loaded {
             Ok(t) => Some(Arc::new(t)),
             Err(e) => {
                 self.errors.push(format!("{rel}: {e}"));
@@ -565,13 +578,22 @@ impl Assets {
     /// Forgets an asset so it is read from disk again (after re-importing), and the models with clips of it.
     pub fn invalidate(&mut self, rel: &str) {
         let takes = |name: &str, m: &ModelData| m.skeleton.iter().flat_map(|sk| &sk.files).any(|f| crate::clips::follow(name, f) == rel);
-        self.models.retain(|name, m| name != rel && !m.as_ref().is_some_and(|m| takes(name, m)));
+        let Assets { models, watch, .. } = self;
+        models.retain(|name, m| {
+            let stays = name != rel && !m.as_ref().is_some_and(|m| takes(name, m));
+            if !stays {
+                watch.sources.remove(name);
+            }
+            stays
+        });
+        self.watch.sources.remove(rel);
         self.textures.remove(rel);
         self.decals.clear();
     }
 }
 
 pub fn load_texture(path: &Path) -> Result<TextureData, String> {
+    crate::rereading::opened(path);
     let ext = ext_of(&path.to_string_lossy());
     if ext == "dds" || ext == "ktx2" {
         let bytes = std::fs::read(path).map_err(|e| tr!("could not read ({e})", "não foi possível ler ({e})"))?;
@@ -1063,6 +1085,7 @@ pub fn mtl_file(rest: &str) -> Option<String> {
 /// Reads a text file made by any program: bytes that are not UTF-8 (accents in old encodings)
 /// become a mark instead of making the whole file unreadable.
 pub fn read_text(path: &Path) -> std::io::Result<String> {
+    crate::rereading::opened(path);
     Ok(match String::from_utf8(std::fs::read(path)?) {
         Ok(s) => s,
         Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
@@ -1518,8 +1541,23 @@ fn open_gltf(path: &Path) -> Result<(gltf::Document, Vec<gltf::buffer::Data>), g
     if !wrong.is_empty() {
         return Err(gltf::Error::Validation(wrong));
     }
+    let outside = document.buffers().filter_map(|b| match b.source() {
+        gltf::buffer::Source::Uri(uri) => Some(uri),
+        _ => None,
+    });
+    note_uris(path, outside.chain(document.images().filter_map(|i| match i.source() {
+        gltf::image::Source::Uri { uri, .. } => Some(uri),
+        _ => None,
+    })));
     let buffers = gltf::import_buffers(&document, path.parent(), blob)?;
     Ok((document, buffers))
+}
+
+/// Tells which other files a glTF is made of.
+fn note_uris<'a>(path: &Path, uris: impl Iterator<Item = &'a str>) {
+    for uri in uris.filter(|u| !u.starts_with("data:")) {
+        crate::rereading::opened(&path.with_file_name(uri.replace("%20", " ")));
+    }
 }
 
 /// The pictures of a glTF. A model without one of them is worth more than none.

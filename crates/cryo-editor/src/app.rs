@@ -183,6 +183,8 @@ pub struct State {
     pub editor_fx: crate::fx::Particles,
     /// The materials / UV / booleans panel of Edit Mesh mode is open.
     pub show_mesh_panel: bool,
+    /// The UV window of Edit Mesh mode.
+    pub uv: crate::uv_ui::View,
     /// The Animator graph window, when open.
     pub anim_graph: Option<crate::anim_ui::GraphUi>,
     /// The walkable area baked in the editor (Scene settings > Navigation), and whether it is drawn.
@@ -306,6 +308,7 @@ impl State {
             icon_tex: HashMap::new(),
             editor_fx: crate::fx::Particles::default(),
             show_mesh_panel: true,
+            uv: Default::default(),
             anim_graph: None,
             nav: Default::default(),
             breakpoints: HashMap::new(),
@@ -4016,6 +4019,7 @@ impl App {
         self.st.find_all_ui(&ctx);
         self.st.watch_prefabs();
         self.st.watch_terrains();
+        self.st.watch_files(&ctx);
         self.st.watch_areas(&ctx);
         self.st.watch_navigation(&ctx);
         self.st.watch_scripts();

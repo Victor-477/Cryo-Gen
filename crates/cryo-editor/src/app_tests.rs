@@ -852,6 +852,160 @@ fn materials_of_a_mesh_can_be_undone() {
     assert_eq!(count(&mut b), at_first);
 }
 
+/// A place of the picture in the UV window, on the screen.
+fn in_the_picture(b: &mut Bot, x: f32, y: f32) -> Pos2 {
+    let (r, middle, zoom) = b.st().uv.shown.unwrap();
+    r.center() + egui::vec2((x - middle.x) * zoom, (y - middle.y) * zoom)
+}
+
+/// The box around faces in the picture: left, top, right, bottom.
+fn on_picture(b: &mut Bot, faces: &[usize]) -> [f32; 4] {
+    let (lo, hi) = b.st().mesh_edit.as_ref().unwrap().mesh.uv_box(faces.iter().copied()).unwrap();
+    [lo.x, lo.y, hi.x, hi.y]
+}
+
+#[test]
+fn a_box_is_unfolded_and_its_parts_moved_on_the_picture() {
+    use crate::meshmode::SelectMode;
+    use crate::uv_ui::Pick;
+    let mut b = Bot::new("uvwindow");
+    b.size = egui::vec2(1440.0, 900.0);
+    let id = b.st().scene.add_mesh(Shape::Cube);
+    // a crate that is a cube made twice as wide
+    b.st().scene.get_mut(id).unwrap().scale = Vec3::new(2.0, 1.0, 1.0);
+    b.st().start_mesh_edit(id);
+    b.st().show_mesh_panel = false;
+    b.frames(3);
+    b.click("UV window");
+    b.frames(3);
+    b.click("Unfold");
+    b.frames(3);
+    let s = |b: &mut Bot| b.st().mesh_edit.as_ref().map(|s| (s.selection.clone(), s.undo.len(), s.mesh.uv_parts().len())).unwrap();
+    assert_eq!((s(&mut b).1, s(&mut b).2), (1, 1), "in one part, as one step");
+    let front = (0..6).find(|f| b.app.st.mesh_edit.as_ref().unwrap().mesh.face_normal(*f).z > 0.9).unwrap();
+    let [l, t, r, d] = on_picture(&mut b, &[front]);
+    assert!(((r - l) / (d - t) - 2.0).abs() < 1e-3, "as large as it stands in the scene, not as the cube it is made of");
+
+    // a click takes the whole part, and dragging moves all of it
+    let from = in_the_picture(&mut b, (l + r) / 2.0, (t + d) / 2.0);
+    b.click_at(from);
+    b.frames(2);
+    assert_eq!(s(&mut b).0.len(), 6);
+    let all = on_picture(&mut b, &[0, 1, 2, 3, 4, 5]);
+    let to = in_the_picture(&mut b, (l + r) / 2.0 + 0.1, (t + d) / 2.0 - 0.2);
+    drag(&mut b, from, to);
+    let moved = on_picture(&mut b, &[0, 1, 2, 3, 4, 5]);
+    assert!((moved[0] - all[0] - 0.1).abs() < 0.01 && (moved[1] - all[1] + 0.2).abs() < 0.01, "{all:?} {moved:?}");
+    assert_eq!(s(&mut b).1, 2, "one step");
+    b.st().mesh_undo();
+    assert_eq!(on_picture(&mut b, &[0, 1, 2, 3, 4, 5]), all);
+
+    // one face comes loose from the others
+    b.click("Faces");
+    b.st().uv.pick = Pick::Faces;
+    b.frames(2);
+    b.click_at(from);
+    b.frames(2);
+    assert_eq!(s(&mut b).0.iter().copied().collect::<Vec<_>>(), [front]);
+    drag(&mut b, from, from + egui::vec2(9.0, 70.0));
+    assert!(b.st().mesh_edit.as_ref().unwrap().mesh.uv_parts().contains(&vec![front]), "it is by itself");
+    b.key(egui::Key::F);
+    b.frames(2);
+    // its handle at the lower right corner makes it larger
+    let was = on_picture(&mut b, &[front]);
+    let corner = in_the_picture(&mut b, was[2], was[3]) + egui::vec2(7.0, 7.0);
+    let half = (corner - in_the_picture(&mut b, was[0], was[1])) * 0.5;
+    drag(&mut b, corner, corner + half);
+    let large = on_picture(&mut b, &[front]);
+    let by = (large[2] - large[0]) / (was[2] - was[0]);
+    assert!(by > 1.35 && by < 1.65 && (large[0] - was[0]).abs() < 1e-4 && (large[1] - was[1]).abs() < 1e-4, "{was:?} {large:?}");
+    b.st().uv_op("turn");
+    let turned = on_picture(&mut b, &[front]);
+    assert!(((turned[3] - turned[1]) / (turned[2] - turned[0]) - 2.0).abs() < 1e-3);
+
+    // a corner by itself
+    b.st().uv.pick = Pick::Points;
+    b.frames(2);
+    let at = in_the_picture(&mut b, turned[0], turned[1]);
+    b.click_at(at);
+    b.frames(2);
+    assert_eq!(b.st().uv.points.len(), 1);
+    drag(&mut b, at, at - egui::vec2(20.0, 0.0));
+    let pulled = on_picture(&mut b, &[front]);
+    assert!(pulled[0] < turned[0] - 0.02 && pulled[2] == turned[2]);
+
+    // everything back, one step at a time, with the pointer over the window
+    for _ in 0..5 {
+        b.cmd(egui::Key::Z);
+        b.frames(1);
+    }
+    assert_eq!(s(&mut b).1, 0);
+    assert!(b.st().mesh_edit.as_ref().unwrap().mesh.face_uv.iter().all(|u| u.is_none()));
+
+    // seams: the edges marked are where the box opens
+    b.st().uv.pick = Pick::Parts;
+    let st = b.st();
+    st.mesh_set_mode(SelectMode::Edge);
+    st.mesh_op("all");
+    st.mesh_op("seam");
+    let edges = st.mesh_edit.as_ref().unwrap().mesh.seams.len();
+    st.uv_op("unfold");
+    assert_eq!((edges, st.mesh_edit.as_ref().unwrap().mesh.uv_parts().len()), (12, 6));
+    b.st().mesh_op("seam");
+    assert!(b.st().mesh_edit.as_ref().unwrap().mesh.seams.is_empty(), "a second time takes the marks off");
+    b.frames(2);
+    assert!(b.errors().is_empty() && b.id_clashes().is_empty());
+}
+
+#[test]
+fn the_outline_of_the_faces_becomes_a_picture_to_paint() {
+    let mut b = Bot::new("uvoutline");
+    b.size = egui::vec2(1440.0, 900.0);
+    let id = b.st().scene.add_mesh(Shape::Cube);
+    b.st().scene.get_mut(id).unwrap().name = "Crate".into();
+    b.st().start_mesh_edit(id);
+    b.st().show_mesh_panel = false;
+    b.st().uv.open = true;
+    b.frames(3);
+    b.click("Unfold");
+    b.click("Save outline");
+    b.frames(2);
+    let look = |b: &mut Bot| b.st().scene.get(id).unwrap().mesh.clone().unwrap().texture;
+    assert_eq!(look(&mut b).as_deref(), Some("textures/Crate_uv.png"), "the object had none, so it gets it");
+    let img = image::open(b.dir.join("textures/Crate_uv.png")).unwrap().to_rgb8();
+    assert_eq!(img.width(), 1024);
+    let at = |b: &mut Bot, f: usize| {
+        let [l, t, r, d] = on_picture(b, &[f]);
+        [(l + r) / 2.0, (t + d) / 2.0, r, d]
+    };
+    for f in 0..6 {
+        let [x, y, ..] = at(&mut b, f);
+        assert_eq!(img.get_pixel((x * 1024.0) as u32, (y * 1024.0) as u32).0, [255; 3], "white where there is a face");
+    }
+    let [l, t, _, _] = on_picture(&mut b, &[0, 1, 2, 3, 4, 5]);
+    assert_eq!(img.get_pixel(((l - 0.005) * 1024.0) as u32, ((t - 0.005) * 1024.0) as u32).0, [176, 176, 184]);
+    // painted over in another program, it shows as it is now
+    let color = |b: &mut Bot| b.st().assets.texture("textures/Crate_uv.png").unwrap().rgba[0];
+    assert_eq!(color(&mut b), 176);
+    image::RgbaImage::from_pixel(64, 64, image::Rgba([10, 200, 30, 255])).save(b.dir.join("textures/Crate_uv.png")).unwrap();
+    until(&mut b, |b| color(b) == 10);
+    // and it is not written over
+    b.click("Save outline");
+    b.frames(2);
+    assert!(b.dir.join("textures/Crate_uv2.png").exists());
+    assert_eq!(look(&mut b).as_deref(), Some("textures/Crate_uv.png"));
+    // the test pattern shows in place of the pictures, only while editing
+    let has = |b: &mut Bot| b.st().assets.model("models/Crate.obj").unwrap().subs[0].material.texture.is_some();
+    assert!(!has(&mut b));
+    b.click("Test pattern");
+    b.frames(2);
+    assert!(has(&mut b));
+    b.st().finish_mesh_edit(true);
+    b.frames(2);
+    assert!(!has(&mut b));
+    assert!(b.st().assets.model("models/Crate.obj").is_some() && b.errors().is_empty());
+}
+
 #[test]
 fn the_toolbars_fit_a_small_window() {
     use crate::app::Tab;
@@ -2476,8 +2630,14 @@ fn a_field(b: &mut Bot) -> u64 {
 
 /// Drags the brush over the ground, from one place to the other.
 fn stroke(b: &mut Bot, from: Vec3, to: Vec3) {
+    let (first, last) = (in_the_scene(b, from), in_the_scene(b, to));
+    drag(b, first, last);
+}
+
+/// Drags with the left button from one place of the screen to another.
+fn drag(b: &mut Bot, first: Pos2, last: Pos2) {
     let button = |pos, pressed, modifiers| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers };
-    let (first, last, mods) = (in_the_scene(b, from), in_the_scene(b, to), b.mods);
+    let mods = b.mods;
     b.frame(vec![Event::PointerMoved(first)]);
     b.frame(vec![button(first, true, mods)]);
     for i in 0..=20 {

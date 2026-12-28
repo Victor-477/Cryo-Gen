@@ -18,6 +18,11 @@ impl State {
         self.icon_tex.get(rel).and_then(|t| t.as_ref().map(|t| t.id()))
     }
 
+    /// Lets go of a picture, to be loaded again if it still shows.
+    pub fn forget_picture(&mut self, rel: &str) {
+        self.icon_tex.remove(rel);
+    }
+
     fn pictures(&mut self, ctx: &egui::Context, list: &[String]) -> HashMap<String, egui::TextureId> {
         list.iter().filter_map(|r| self.picture(ctx, r).map(|t| (r.clone(), t))).collect()
     }

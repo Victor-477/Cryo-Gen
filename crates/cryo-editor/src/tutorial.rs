@@ -439,6 +439,14 @@ pub fn all() -> Vec<Tutorial> {
                     Focus::Tab(Tab::Scene),
                 ),
                 step(
+                    tr!("Paint it", "Pinte"),
+                    tr!(
+                        "UV window, on the same bar, shows the faces over their picture. Unfold opens the mesh like cardboard, cut at the seams: choose edges and press K to mark them. Save outline makes a picture in textures/ to paint over in any image editor, and the model changes as soon as you save it.",
+                        "Janela de UV, na mesma barra, mostra as faces sobre a imagem delas. Desdobrar abre a malha como papelão, cortando nas costuras: escolha arestas e aperte K para marcá-las. Salvar contorno cria uma imagem em textures/ para pintar por cima em qualquer editor de imagens, e o modelo muda assim que você salva."
+                    ),
+                    Focus::Tab(Tab::Scene),
+                ),
+                step(
                     tr!("Finish", "Conclua"),
                     tr!(
                         "Ctrl+Z undoes modelling steps. Done saves the model as an .obj in models/ (every object using that file updates); Cancel goes back to how it was. The box collider and textures follow the new shape.",
