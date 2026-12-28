@@ -5,8 +5,9 @@ use crate::assets::{finish_map, model_of, Assets, FinishPart, Material, ModelDat
 use crate::fx::Sprite;
 use crate::morph::{measure, turn_normals, Bend, Morph, Stage as MorphStage};
 use crate::offscreen::{camera, Canvas, Picture};
-use crate::render::{Edges, Painted, Quality, RenderFrame};
+use crate::render::{Early, Edges, Painted, Quality, RenderFrame};
 use crate::scene::{LightKind, MeshRenderer, Scene, Shape};
+use crate::texcomp::Kind;
 use crate::skel::{Channel, SkClip, Skeleton, Skin, SkinData, Target};
 use glam::{Mat4, Quat, Vec2, Vec3};
 use std::sync::Arc;
@@ -1414,4 +1415,33 @@ fn plants_are_drawn_and_go_away_little_by_little() {
     assert!(seen[0] > 15000 && seen[1] > 3000 && seen[2] > seen[0], "{seen:?}");
     assert!(seen[3] > 1000 && seen[3] < seen[0] / 2, "{seen:?}");
     std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn what_is_sent_to_the_card_early_is_there_when_it_shows() {
+    let Some(mut s) = Stage::new() else { return };
+    let picture = |rgb: [u8; 3]| Arc::new(TextureData::new(64, 64, [rgb[0], rgb[1], rgb[2], 255].repeat(64 * 64)));
+    let looks: Vec<_> = [[220, 30, 30], [30, 220, 30], [30, 30, 220]].map(picture).to_vec();
+    for t in &looks {
+        crate::texcomp::make_ready(t, Kind::Holes);
+        assert_eq!(t.ready.lock().unwrap().is_some(), crate::texcomp::enabled());
+    }
+    s.canvas.renderer.send_early(looks.iter().map(|t| Early::Picture(t.clone(), Kind::Holes)).collect());
+    s.scene.ambient = [1.0; 3];
+    for _ in 0..3 {
+        // (nothing of it is seen yet)
+        s.redraw();
+    }
+    assert_eq!(s.canvas.renderer.waiting(), 0);
+    assert!(looks.iter().all(|t| t.ready.lock().unwrap().is_none()), "the card has them: they do not take memory twice");
+    let (before, count) = (s.canvas.renderer.tex_bytes(), looks.len());
+    assert!(before.2 >= count);
+    for (t, main) in looks.iter().zip(0..) {
+        let look = Material { texture: Some(t.clone()), unlit: true, ..Default::default() };
+        let id = s.model(&format!("square{main}"), vec![square(Vec2::ONE, look)], Vec3::ZERO);
+        let p = s.draw().mean(0.5, 0.5, 2);
+        assert!((0..3).all(|c| c == main || p[c] + 60.0 < p[main]), "{main}: {p:?}");
+        s.scene.remove(id);
+    }
+    assert_eq!(s.canvas.renderer.tex_bytes(), before, "nothing was sent again");
 }

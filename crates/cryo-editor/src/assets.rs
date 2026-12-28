@@ -35,6 +35,8 @@ pub struct TextureData {
     /// Of a relief map: its green says how much the surface looks down (the way of DirectX), and
     /// not up (the way of OpenGL and glTF, and the one here unless something tells otherwise).
     pub green_down: bool,
+    /// Compressed before the card asks for it, that takes it from here.
+    pub ready: std::sync::Mutex<Option<crate::texcomp::Ready>>,
 }
 
 /// What a surface shows where its texture coordinates leave the picture.
@@ -49,7 +51,7 @@ pub enum PastEdge {
 
 impl TextureData {
     pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Self {
-        TextureData { id: next_id(), width, height, rgba, gpu: None, past_edge: Default::default(), green_down: false }
+        TextureData { id: next_id(), width, height, rgba, gpu: None, past_edge: Default::default(), green_down: false, ready: Default::default() }
     }
 }
 
@@ -283,6 +285,88 @@ pub fn root_motion_delta(model: &str, clip: &str, t0: f32, t1: f32, looping: boo
 }
 
 impl Assets {
+    /// The same models and pictures, without what is only for drawing.
+    pub fn share(&self) -> Assets {
+        Assets { models: self.models.clone(), textures: self.textures.clone(), decals: self.decals.clone(), ..Assets::empty(self.project_dir.clone()) }
+    }
+
+    /// Takes what is in others and not here.
+    pub fn accept(&mut self, others: Assets) {
+        for (name, m) in others.models {
+            self.models.entry(name).or_insert(m);
+        }
+        for (name, t) in others.textures {
+            self.textures.entry(name).or_insert(t);
+        }
+        for (name, d) in others.decals {
+            self.decals.entry(name).or_insert(d);
+        }
+    }
+
+    /// Only what has one of these names.
+    pub fn only(mut self, names: &std::collections::HashSet<String>) -> Assets {
+        self.models.retain(|name, _| names.contains(name));
+        self.textures.retain(|name, _| names.contains(name));
+        self.decals.retain(|name, _| names.contains(name));
+        self
+    }
+
+    /// Lets go of a file that nothing shows any more, to be read again if something does.
+    pub fn forget(&mut self, rel: &str) {
+        if self.models.remove(rel).is_some() {
+            crate::skel::forget(&self.project_dir.join(rel));
+        }
+        self.textures.remove(rel);
+        self.decals.remove(rel);
+    }
+
+    /// The pictures that are here.
+    pub fn pictures(&self) -> std::collections::HashSet<u64> {
+        let models = self.models.values().flatten().flat_map(|m| crate::render::pictures_of(m)).map(|(t, _)| t.id);
+        models.chain(self.textures.values().flatten().map(|t| t.id)).collect()
+    }
+
+    /// Gives every Mesh collider the triangles of its model, and every model of the scene its box.
+    /// Returns what there is to warn about.
+    pub fn colliders(&mut self, scene: &mut crate::scene::Scene) -> Vec<String> {
+        let mut warnings = vec![];
+        // (the same model many times is the same triangles)
+        let mut made: HashMap<u64, Arc<Vec<[Vec3; 3]>>> = HashMap::new();
+        for e in &mut scene.entities {
+            let Some(m) = &mut e.mesh else { continue };
+            let model = m.model.as_ref().and_then(|path| self.model(path));
+            if let Some(model) = &model {
+                m.model_bounds = Some((model.center.to_array(), model.half.to_array()));
+            }
+            let Some(p) = &mut e.physics else { continue };
+            p.mesh = None;
+            if p.collider != crate::scene::ColliderShape::Mesh {
+                continue;
+            }
+            p.terrain = None;
+            let Some(model) = model else { continue };
+            if let Some(field) = &model.terrain {
+                p.terrain = Some(field.clone());
+                continue;
+            }
+            let count: usize = model.subs.iter().map(|s| s.indices.len() / 3).sum();
+            if count > 60_000 {
+                warnings.push(tr!(
+                    "{}: the model has {count} triangles, too many for a Mesh collider (60000); using a box.",
+                    "{}: o modelo tem {count} triângulos, demais para um colisor de Malha (60000); usando caixa.",
+                    e.name
+                ));
+                continue;
+            }
+            let triangles = || {
+                let corner = |s: &SubMesh, i: u32| Vec3::from_slice(&s.vertices[i as usize * 8..][..3]);
+                model.subs.iter().flat_map(|s| s.indices.chunks_exact(3).map(move |t| [corner(s, t[0]), corner(s, t[1]), corner(s, t[2])])).collect()
+            };
+            p.mesh = Some(made.entry(model.id).or_insert_with(|| Arc::new(triangles())).clone());
+        }
+        warnings
+    }
+
     pub fn new(project_dir: PathBuf) -> Self {
         // compressed textures are cached in the project; an exported game keeps them in the
         // player's settings folder (its own folder may be read-only)
@@ -296,6 +380,10 @@ impl Assets {
         if let Some(c) = cache {
             crate::texcomp::set_cache_dir(c);
         }
+        Assets::empty(project_dir)
+    }
+
+    fn empty(project_dir: PathBuf) -> Assets {
         Assets { project_dir, models: HashMap::new(), textures: HashMap::new(), decals: HashMap::new(), overrides: HashMap::new(), errors: vec![], posed: HashMap::new(), card_poses: HashMap::new(), bunches: Default::default() }
     }
 

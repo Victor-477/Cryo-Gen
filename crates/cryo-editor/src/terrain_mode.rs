@@ -725,7 +725,7 @@ fn stamp(project: &std::path::Path, terrain: &str) -> u64 {
     h.finish()
 }
 
-fn file_name(path: &str) -> String {
+pub fn file_name(path: &str) -> String {
     path.rsplit('/').next().unwrap_or(path).to_string()
 }
 

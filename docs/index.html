@@ -115,6 +115,7 @@ footer { margin-top: 70px; color: var(--muted); font-size: .86rem; border-top: 1
   <a class="item" href="#navigation">Navigation and agents</a>
   <a class="item" href="#physics">Physics</a>
   <a class="item" href="#terrain">Terrain</a>
+  <a class="item" href="#areas">Large worlds</a>
   <a class="item" href="#performance">Performance</a>
   <h4>Projects</h4>
   <a class="item" href="#example">Example: Frostpeak Isles</a>
@@ -856,7 +857,7 @@ self.set_morph(<span class="s">"Smile"</span>, <span class="k">nil</span>, <span
 <figcaption>Three copies of a Lamp prefab (blue in the Hierarchy). The selected bulb is blue and brighter on this copy only: the Inspector lists those overrides.</figcaption></figure>
 <ul>
   <li><code>scene.spawn_prefab("prefabs/Enemy.cryoprefab", vec3(0, 0, 10))</code> places a copy while the game runs and returns its root entity; its scripts start on the next frame.</li>
-  <li><code>scene.load("scenes/Level2.cryoscene")</code> switches to another scene at the end of the frame. In the editor, Stop still brings back the scene the game started from.</li>
+  <li><code>scene.load("scenes/Level2.cryoscene")</code> switches to another scene at the end of the frame. In the editor, Stop still brings back the scene the game started from. To add a scene to the one that is there, see <a href="#areas">Large worlds</a>.</li>
 </ul>
 
 <h2 id="menus">Game menus</h2>
@@ -1065,6 +1066,47 @@ plant_trunk = 0.25 4      <span class="c"># radius and height, in metres</span>
 planted = terrain_plants.png
 planted_squares = 1</code></pre>
 <p>Give the entity a static <b>Mesh</b> collider and characters walk up and down its slopes; <code>scene.raycast</code> hits it too. Both example games stand on terrains: mounds in Ashen Keep's bailey and hills around the castle, and the ridges around Outpost Kestrel.</p>
+
+<h2 id="areas">Large worlds</h2>
+<p>A large world is made of several scenes: one with what is always there (the player, the camera, the sun, the sky, what plays the music) and one for each <b>area</b>: a village, a forest, a dungeon. The game reads an area while the player walks towards it, without a loading screen, and lets it go when everybody is far.</p>
+<figure><img src="img/areas.png" alt="Two areas joined by a bridge, seen in the Scene tab of a scene that has only the bridge">
+<figcaption>This scene has six objects. The castle and the wood are two other scenes, shown where they will come.</figcaption></figure>
+<ol>
+  <li>Make each area in a scene of its own (<b>File &gt; New scene</b>), without the player.</li>
+  <li>In the main scene, <b>+ Create &gt; Area</b> and choose the scene. What it brings appears in the Scene tab, to be placed by moving, turning and scaling the area. <b>Open this scene</b>, in the Inspector, goes there to change it. (The checkbox <b>Show what areas bring</b> hides them all.)</li>
+  <li>Choose when it comes. <b>By distance</b>: a camera of the game is at <b>Comes at</b> metres from its edge (the green box), and it goes away when every camera is farther than <b>Goes at</b> (the red box; 0: it never goes). <b>At the start</b>: with the game, and it stays.</li>
+</ol>
+<p>Give it time to arrive: a player who runs at 8 m/s has 5 seconds in 40 metres. A game waits only for the areas that are near when it starts, and for one that somebody has already walked into.</p>
+<h3>From scripts</h3>
+<pre><code>script Stairs {
+    prop area: text = "scenes/Cellar.cryoscene"
+    var cellar = nil
+
+    <span class="c">// on a trigger at the top of the stairs</span>
+    on touch_start(other) {
+        if other.tag == "player" and cellar == nil {
+            cellar = scene.add(area, vec3(<span class="n">0</span>, <span class="n">-20</span>, <span class="n">0</span>))
+        }
+    }
+
+    on scene_added(file) {
+        if file == area { log("The cellar is there") }
+    }
+}</code></pre>
+<ul>
+  <li><code>scene.add(file)</code> or <code>scene.add(file, position)</code> gives back at once the object that holds the area, and what is in it comes some frames later. It stays until that object goes away: keep it in a variable and <code>destroy</code> it.</li>
+  <li><code>scene.added(file)</code>, or <code>scene.added(object)</code>, says whether an area is there already.</li>
+  <li>Every script hears <code>on scene_added(file)</code> and <code>on scene_removed(file)</code>.</li>
+</ul>
+<h3>What to know</h3>
+<ul>
+  <li>An area brings its objects and its clips. The sky, the fog, the gravity and the physics engine are the ones of the main scene, and so are the main camera and the sun: the ones of the area, that light it when you work on it alone, stay out.</li>
+  <li>An area that comes back is as it was made: an opened chest is closed again. Keep what matters in a <code>global</code> or with <code>save</code>, and look at it in <code>on start()</code>. Objects that go away with their area do not get <code>on destroy()</code>.</li>
+  <li>What scripts create, and what was put inside an object of the main scene, stays.</li>
+  <li>An area comes where its object is at that moment; moving the object later moves nothing.</li>
+  <li>The paths of <a href="#navigation">navigation</a> are worked out again when an area comes or goes.</li>
+  <li>The models, pictures and collision shapes of an area are read by another part of the processor and sent to the graphics card little by little. Those that nobody uses any more leave the memory with it.</li>
+</ul>
 
 <h2 id="performance">Performance</h2>
 <ul>

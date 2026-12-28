@@ -59,6 +59,69 @@ struct JointLink {
 /// Holds on to the triangles or the terrain a cached shape was made from.
 type KeepAlive = Box<dyn std::any::Any + Send + Sync>;
 
+/// The shape of a Mesh collider or of a terrain with a size. Large ones take long to make.
+pub struct Solid {
+    key: u64,
+    shape: rp::SharedShape,
+    keep: KeepAlive,
+}
+
+impl Solid {
+    /// Which shape it is: of these triangles, with this size. (Sizes read back from a place in the
+    /// world wobble in the last digits.)
+    fn key(p: &crate::scene::Physics, scale: Vec3) -> u64 {
+        let data = p.mesh.as_ref().map(|m| std::sync::Arc::as_ptr(m) as usize).or(p.terrain.as_ref().map(|t| std::sync::Arc::as_ptr(t) as usize));
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (data, scale.to_array().map(|x| x.to_bits().wrapping_add(0x200) >> 10)).hash(&mut h);
+        h.finish()
+    }
+
+    fn new(p: &crate::scene::Physics, scale: Vec3, center: Vec3, half: Vec3) -> Solid {
+        let made;
+        let triangles: &[[Vec3; 3]] = match (&p.mesh, &p.terrain) {
+            (Some(m), _) => m,
+            (None, Some(t)) => {
+                made = terrain_triangles(t);
+                &made
+            }
+            _ => &[],
+        };
+        // the body sits at the collider's centre: the triangles go around it
+        let corners: Vec<RVec> = triangles.iter().flatten().map(|v| rv((*v - center) * scale)).collect();
+        let faces: Vec<[u32; 3]> = (0..triangles.len() as u32).map(|i| [i * 3, i * 3 + 1, i * 3 + 2]).collect();
+        let shape = rp::SharedShape::trimesh_with_flags(corners, faces, rp::TriMeshFlags::FIX_INTERNAL_EDGES | rp::TriMeshFlags::MERGE_DUPLICATE_VERTICES)
+            .unwrap_or_else(|_| rp::SharedShape::cuboid(half.x, half.y, half.z));
+        let keep: KeepAlive = match (&p.mesh, &p.terrain) {
+            (Some(m), _) => Box::new(m.clone()),
+            (None, t) => Box::new(t.clone()),
+        };
+        Solid { key: Solid::key(p, scale), shape, keep }
+    }
+
+    /// The ones that a scene needs when it is put somewhere in the world, made ahead of time.
+    pub fn of_scene(scene: &Scene, world: glam::Mat4) -> Vec<Solid> {
+        let mut out: Vec<Solid> = vec![];
+        for e in &scene.entities {
+            let Some(p) = e.physics.as_ref().filter(|p| is_solid(p)) else { continue };
+            let (scale, _, _) = (world * scene.world_matrix(e.id)).to_scale_rotation_translation();
+            let (center, base) = collider_box(e);
+            if !out.iter().any(|s| s.key == Solid::key(p, scale)) {
+                out.push(Solid::new(p, scale, center, half_of(base, scale)));
+            }
+        }
+        out
+    }
+}
+
+/// Whether the collider is made of triangles.
+fn is_solid(p: &crate::scene::Physics) -> bool {
+    p.collider == ColliderShape::Mesh && p.kind != BodyKind::Dynamic && (p.mesh.is_some() || p.terrain.is_some())
+}
+
+fn half_of(base: Vec3, scale: Vec3) -> Vec3 {
+    (base * scale.abs()).max(Vec3::splat(0.005))
+}
+
 /// Rapier's world for one scene.
 pub struct RapierWorld {
     w: rp::PhysicsWorld,
@@ -66,7 +129,9 @@ pub struct RapierWorld {
     joints: HashMap<u64, JointLink>,
     /// Trimeshes of terrains and mesh colliders, by the address of their data (kept along: an
     /// address that was freed could be given to another model).
-    meshes: HashMap<usize, (rp::SharedShape, KeepAlive)>,
+    meshes: HashMap<u64, (rp::SharedShape, KeepAlive)>,
+    /// The ones that nobody uses may go.
+    tidy: bool,
     /// Bodies created or moved since the last step, which rays do not see in place yet.
     stale: Vec<rp::RigidBodyHandle>,
     /// The models that fell like rag dolls, and how many did in all.
@@ -76,7 +141,7 @@ pub struct RapierWorld {
 
 impl Default for RapierWorld {
     fn default() -> Self {
-        RapierWorld { w: rp::PhysicsWorld::default(), links: HashMap::new(), joints: HashMap::new(), meshes: HashMap::new(), stale: vec![], dolls: BTreeMap::new(), falls: 0 }
+        RapierWorld { w: rp::PhysicsWorld::default(), links: HashMap::new(), joints: HashMap::new(), meshes: HashMap::new(), tidy: false, stale: vec![], dolls: BTreeMap::new(), falls: 0 }
     }
 }
 
@@ -155,7 +220,7 @@ impl RapierWorld {
             alive.insert(e.id);
             let (scale, rot, pos) = world.to_scale_rotation_translation();
             let (center, base) = collider_box(e);
-            let half = (base * scale.abs()).max(Vec3::splat(0.005));
+            let half = half_of(base, scale);
             let offset = rot * (center * scale);
             let dynamic = p.kind == BodyKind::Dynamic;
             let mesh_ptr = p.mesh.as_ref().map(|m| std::sync::Arc::as_ptr(m) as usize).or(p.terrain.as_ref().map(|t| std::sync::Arc::as_ptr(t) as usize));
@@ -181,7 +246,7 @@ impl RapierWorld {
                 self.remove(e.id);
             }
             if !self.links.contains_key(&e.id) {
-                let link = self.create(e.id, p, pos, rot, scale, half, offset, sig, mesh_ptr);
+                let link = self.create(e.id, p, pos, rot, scale, half, center, sig);
                 self.stale.push(link.body);
                 self.links.insert(e.id, link);
             }
@@ -230,7 +295,20 @@ impl RapierWorld {
         for id in gone {
             self.remove(id);
         }
+        if std::mem::take(&mut self.tidy) {
+            self.meshes.retain(|_, (shape, _)| std::sync::Arc::strong_count(&shape.0) > 1);
+        }
         self.sync_joints(scene);
+    }
+
+    /// Takes shapes made ahead of time.
+    pub fn know(&mut self, solids: Vec<Solid>) {
+        self.meshes.extend(solids.into_iter().map(|s| (s.key, (s.shape, s.keep))));
+    }
+
+    /// Forgets the shapes that nobody uses any more.
+    pub fn tidy(&mut self) {
+        self.tidy = true;
     }
 
     /// Brings the scene in and puts new and moved bodies where rays and overlaps look for them.
@@ -259,7 +337,8 @@ impl RapierWorld {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn create(&mut self, id: u64, p: &crate::scene::Physics, pos: Vec3, rot: Quat, scale: Vec3, half: Vec3, offset: Vec3, sig: u64, mesh_ptr: Option<usize>) -> Link {
+    fn create(&mut self, id: u64, p: &crate::scene::Physics, pos: Vec3, rot: Quat, scale: Vec3, half: Vec3, center: Vec3, sig: u64) -> Link {
+        let offset = rot * (center * scale);
         let dynamic = p.kind == BodyKind::Dynamic;
         let character = p.character && dynamic;
         let body = if character {
@@ -278,37 +357,13 @@ impl RapierWorld {
         .build();
         let shape = match p.collider {
             ColliderShape::Sphere => rp::SharedShape::ball((half.max_element() - if character { SKIN } else { 0.0 }).max(0.005)),
-            ColliderShape::Mesh if !dynamic && (p.mesh.is_some() || p.terrain.is_some()) => {
-                let mut kh = std::collections::hash_map::DefaultHasher::new();
-                (
-                    mesh_ptr.unwrap_or(0),
-                    scale.x.to_bits(),
-                    scale.y.to_bits(),
-                    scale.z.to_bits(),
-                )
-                    .hash(&mut kh);
-                let key = kh.finish() as usize;
-                if let Some((s, _)) = self.meshes.get(&key) {
-                    s.clone()
-                } else {
-                    let tris: Vec<[Vec3; 3]> = match (&p.mesh, &p.terrain) {
-                        (Some(m), _) => m.iter().copied().collect(),
-                        (None, Some(t)) => terrain_triangles(t),
-                        _ => vec![],
-                    };
-                    // the body sits at the collider's centre: put the triangles around it
-                    let inv = rot.inverse();
-                    let verts: Vec<RVec> = tris.iter().flatten().map(|v| rv(inv * (rot * (*v * scale) - offset))).collect();
-                    let idx: Vec<[u32; 3]> = (0..tris.len() as u32).map(|i| [i * 3, i * 3 + 1, i * 3 + 2]).collect();
-                    let s = rp::SharedShape::trimesh_with_flags(verts, idx, rp::TriMeshFlags::FIX_INTERNAL_EDGES | rp::TriMeshFlags::MERGE_DUPLICATE_VERTICES)
-                        .unwrap_or_else(|_| rp::SharedShape::cuboid(half.x, half.y, half.z));
-                    let keep: KeepAlive = match (&p.mesh, &p.terrain) {
-                        (Some(m), _) => Box::new(m.clone()),
-                        (None, t) => Box::new(t.clone()),
-                    };
-                    self.meshes.insert(key, (s.clone(), keep));
-                    s
-                }
+            ColliderShape::Mesh if is_solid(p) => {
+                let key = Solid::key(p, scale);
+                let new = || {
+                    let made = Solid::new(p, scale, center, half);
+                    (made.shape, made.keep)
+                };
+                self.meshes.entry(key).or_insert_with(new).0.clone()
             }
             _ if character => {
                 // round, to climb steps and slide along walls smoothly: a capsule, or a disc for
@@ -324,6 +379,8 @@ impl RapierWorld {
             _ => rp::SharedShape::cuboid(half.x, half.y, half.z),
         };
         let mut cb = rp::ColliderBuilder::new(shape)
+            // (what never falls needs no weight, that takes long to find out for so many triangles)
+            .density(if is_solid(p) { 0.0 } else { 1.0 })
             .friction(p.friction)
             .restitution(p.bounciness)
             .sensor(p.is_trigger)
@@ -938,6 +995,41 @@ mod tests {
         let col = if shape == Shape::Sphere { ColliderShape::Sphere } else { ColliderShape::Box };
         e.physics = Some(Physics::new(kind, col));
         id
+    }
+
+    #[test]
+    fn shapes_made_ahead_are_the_ones_that_are_used() {
+        // a ramp and a copy of it, twice as big, in a scene that is put turned and bigger in another
+        let mut part = Scene::empty();
+        let ramp = std::sync::Arc::new(vec![[Vec3::ZERO, Vec3::Z, Vec3::new(1.0, 1.0, 0.0)], [Vec3::new(1.0, 1.0, 0.0), Vec3::Z, Vec3::ONE]]);
+        for scale in [1.0, 2.0, 1.0] {
+            let id = part.add_mesh(Shape::Cube);
+            let e = part.get_mut(id).unwrap();
+            (e.position, e.rotation, e.scale) = (Vec3::X * scale * 4.0, Vec3::Y * 40.0 * scale, Vec3::splat(scale));
+            e.physics = Some(Physics { mesh: Some(ramp.clone()), ..Physics::new(BodyKind::Static, ColliderShape::Mesh) });
+        }
+        let place = glam::Mat4::from_scale_rotation_translation(Vec3::splat(3.0), Quat::from_rotation_y(0.7), Vec3::new(20.0, 1.0, -8.0));
+        let solids = Solid::of_scene(&part, place);
+        assert_eq!(solids.len(), 2, "one for each size");
+        let made: Vec<_> = solids.iter().map(|s| s.shape.clone()).collect();
+
+        let mut s = rapier_scene();
+        let came = crate::areas::put(&mut s, part.clone(), place);
+        let mut w = RapierWorld::default();
+        w.know(solids);
+        w.step(&mut s, 1.0 / 60.0);
+        let used: Vec<_> = came.members.iter().map(|id| w.w.colliders.get(w.links[id].collider).unwrap().shared_shape().clone()).collect();
+        assert_eq!(used.len(), 3);
+        assert!(used.iter().all(|u| made.iter().any(|m| std::sync::Arc::ptr_eq(&m.0, &u.0))), "none was made again");
+        // they are where they should be
+        let from = place.transform_point3(part.world_matrix(part.entities[0].id).transform_point3(Vec3::splat(0.5)) + Vec3::Y);
+        assert!(w.raycast(&s, from, Vec3::NEG_Y, 10.0, None, u32::MAX).is_some_and(|h| (h.1 - 3.0).abs() < 0.05));
+        // gone with what used them
+        drop((made, used));
+        crate::areas::take_away(&mut s, &came);
+        w.tidy();
+        w.step(&mut s, 1.0 / 60.0);
+        assert!(w.meshes.is_empty());
     }
 
     #[test]

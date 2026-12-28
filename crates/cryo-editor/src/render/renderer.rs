@@ -3,7 +3,7 @@
 use super::batch::{self, describe, Groups, Run};
 use super::cells::{self, Cells};
 use super::decals;
-use super::gpu::{bytes, stream, GpuMesh, Numbers, Program, Store, Timer};
+use super::gpu::{bytes, Early, stream, GpuMesh, Numbers, Program, Store, Timer};
 use super::grid;
 use super::lamps::{self, Lamps};
 use super::order::{self, Block, Step};
@@ -18,7 +18,7 @@ use crate::scene::Shape;
 use eframe::glow::{self, HasContext};
 use glam::{Mat4, Vec3, Vec4};
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 /// What was asked of the graphics card.
@@ -63,7 +63,12 @@ pub struct Renderer {
     post: Option<Post>,
     panels: HashMap<u64, Panel>,
     frame_no: u64,
+    /// What is on its way to the card, before any frame shows it.
+    early: VecDeque<Early>,
 }
+
+/// Seconds of each frame for what no frame shows yet.
+const EARLY: f32 = 0.002;
 
 /// What a view of the program keeps from one picture to the next.
 #[derive(Default)]
@@ -225,6 +230,7 @@ impl Renderer {
                 post,
                 panels: HashMap::new(),
                 frame_no: 0,
+                early: VecDeque::new(),
             })
         }
     }
@@ -237,6 +243,16 @@ impl Renderer {
     /// Bytes of texture memory in use: (plain, compressed) and the number of textures.
     pub fn tex_bytes(&self) -> (usize, usize, usize) {
         self.store.tex_bytes()
+    }
+
+    /// Sends things to the card little by little, with the next frames.
+    pub fn send_early(&mut self, what: Vec<Early>) {
+        self.early.extend(what);
+    }
+
+    /// How many of them did not go yet.
+    pub fn waiting(&self) -> usize {
+        self.early.len()
     }
 
     /// Draws a frame. `viewport` = [x, y, width, height] in pixels (already set up by egui).
@@ -264,6 +280,13 @@ impl Renderer {
 
     unsafe fn paint_frame(&mut self, gl: &glow::Context, f: &RenderFrame, panel: &mut Panel, viewport: [i32; 4]) {
         self.store.prepare(gl, f);
+        let start = std::time::Instant::now();
+        while let Some(what) = self.early.pop_front() {
+            self.store.send_early(gl, &what);
+            if start.elapsed().as_secs_f32() > EARLY {
+                break;
+            }
+        }
         let screen = gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
         let mut clip = [0i32; 4];
         gl.get_parameter_i32_slice(glow::SCISSOR_BOX, &mut clip);

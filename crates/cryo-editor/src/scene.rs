@@ -723,6 +723,9 @@ pub struct Entity {
     /// Sounds echo inside of its box.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub echo: Option<crate::sound::EchoZone>,
+    /// Another scene that comes to where it is when someone gets near (see `areas.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area: Option<crate::areas::Area>,
     /// Walks the baked navigation area by itself (scripts: `move_to`, `chase`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<crate::navmesh::NavAgent>,
@@ -963,6 +966,7 @@ impl Scene {
             decal: None,
             sound: None,
             echo: None,
+            area: None,
             agent: None,
             prefab: None,
         });

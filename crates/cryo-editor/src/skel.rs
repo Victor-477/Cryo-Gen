@@ -106,6 +106,13 @@ pub fn remember(file: &Path, skeleton: Option<Arc<Skeleton>>) {
     }
 }
 
+/// Lets go of it, until someone needs it again.
+pub fn forget(file: &Path) {
+    if let Some(mut known) = KNOWN.get().and_then(|k| k.lock().ok()) {
+        known.remove(file);
+    }
+}
+
 /// What moves in the model of a file, read if no one did it yet.
 pub fn of_file(file: &Path) -> Option<Arc<Skeleton>> {
     if let Some(known) = KNOWN.get_or_init(Default::default).lock().ok()?.get(file) {

@@ -5,7 +5,7 @@ use super::{MeshRef, RenderFrame, MAX_JOINTS};
 use crate::assets::{Layers, Material, ModelData, PastEdge, SubMesh, TextureData};
 use crate::morph::Bend;
 use crate::scene::Shape;
-use crate::texcomp::Kind;
+use crate::texcomp::{GpuTexture, Kind};
 use eframe::glow::{self, HasContext};
 use glam::{Mat3, Mat4, Vec3};
 use std::cell::RefCell;
@@ -378,6 +378,27 @@ pub struct Store {
     pub white: glow::Texture,
 }
 
+/// Something to send to the card before a frame needs it, so that no frame waits for all of it.
+pub enum Early {
+    Model(Arc<ModelData>),
+    Picture(Arc<TextureData>, Kind),
+    /// A picture of a decal, or its relief.
+    Decal(Arc<TextureData>, bool),
+    /// The same, of what is painted on a terrain.
+    Ground(Arc<TextureData>, bool),
+}
+
+/// The pictures of a model and what each one is for.
+pub fn pictures_of(m: &ModelData) -> impl Iterator<Item = (&Arc<TextureData>, Kind)> {
+    m.subs.iter().flat_map(|s| {
+        let (m, b) = (&s.material, s.material.blend.as_deref());
+        let base = m.texture.iter().map(|t| (t, if m.see_through() { Kind::Clear } else { Kind::Holes }));
+        let colors = [&m.finish, &m.glow].into_iter().chain(b.map(|b| &b.texture)).flatten().map(|t| (t, Kind::Color));
+        let reliefs = [&m.normal].into_iter().chain(b.map(|b| &b.normal)).flatten().map(|t| (t, Kind::Normal));
+        base.chain(colors).chain(reliefs)
+    })
+}
+
 impl Store {
     pub unsafe fn new(gl: &glow::Context) -> Result<Store, String> {
         let mut shapes = HashMap::new();
@@ -431,17 +452,8 @@ impl Store {
         for item in &f.items {
             if let MeshRef::Model(m) = &item.mesh {
                 self.keep_model(gl, m);
-                for s in &m.subs {
-                    let (m, b) = (&s.material, s.material.blend.as_deref());
-                    if let Some(t) = &m.texture {
-                        self.keep_picture(gl, t, if m.see_through() { Kind::Clear } else { Kind::Holes });
-                    }
-                    for t in [&m.finish, &m.glow].into_iter().chain(b.map(|b| &b.texture)).flatten() {
-                        self.keep_picture(gl, t, Kind::Color);
-                    }
-                    for t in [&m.normal].into_iter().chain(b.map(|b| &b.normal)).flatten() {
-                        self.keep_picture(gl, t, Kind::Normal);
-                    }
+                for (t, kind) in pictures_of(m) {
+                    self.keep_picture(gl, t, kind);
                 }
             }
             if let Some(t) = &item.texture {
@@ -450,6 +462,16 @@ impl Store {
         }
         if self.frame % 240 == 0 {
             self.clean(gl);
+        }
+    }
+
+    /// Sends something that no frame shows yet.
+    pub unsafe fn send_early(&mut self, gl: &glow::Context, what: &Early) {
+        match what {
+            Early::Model(m) => self.keep_model(gl, m),
+            Early::Picture(t, kind) => self.keep_picture(gl, t, *kind),
+            Early::Decal(t, relief) => self.pile.keep(gl, std::iter::once((&Some(t.clone()), *relief)), self.support, self.anisotropy),
+            Early::Ground(t, relief) => self.grounds.keep(gl, std::iter::once((&Some(t.clone()), *relief)), self.support, self.anisotropy),
         }
     }
 
@@ -565,8 +587,9 @@ impl Store {
         let Ok(id) = gl.create_texture() else { return };
         gl.bind_texture(glow::TEXTURE_2D, Some(id));
         gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
-        let kind = kind.of(&t.rgba);
-        let packed = self.send_packed(gl, t, kind);
+        let ready = t.ready.lock().ok().and_then(|mut r| r.take()).filter(|r| r.asked == kind);
+        let kind = ready.as_ref().map_or_else(|| kind.of(&t.rgba), |r| r.kind);
+        let packed = self.send_packed(gl, t, kind, ready.map(|r| r.packed));
         let plain = if packed > 0 { 0 } else { t.rgba.len() * 4 / 3 };
         if packed == 0 {
             let send = |level: usize, w: u32, h: u32, rgba: &[u8]| {
@@ -603,10 +626,10 @@ impl Store {
     /// Sends a picture in a block format when the card draws it: files already compressed as they
     /// are, plain pictures compressed once (and cached) unless turned off or too small to matter.
     /// Returns the bytes it took, 0 = not sent.
-    unsafe fn send_packed(&self, gl: &glow::Context, t: &TextureData, kind: Kind) -> usize {
-        let ready = t.gpu.clone().filter(|g| self.support.has(g.format));
+    unsafe fn send_packed(&self, gl: &glow::Context, t: &TextureData, kind: Kind, ready: Option<Arc<GpuTexture>>) -> usize {
+        let ready = t.gpu.clone().or(ready).filter(|g| self.support.has(g.format));
         let made = || {
-            let worth = t.gpu.is_none() && crate::texcomp::enabled() && t.width.min(t.height) >= 64;
+            let worth = t.gpu.is_none() && crate::texcomp::enabled() && crate::texcomp::is_worth(t.width, t.height);
             let fits = worth && self.support.has(crate::texcomp::format_for(&t.rgba, kind));
             fits.then(|| Arc::new(crate::texcomp::compressed_for(&t.rgba, t.width, t.height, kind)))
         };

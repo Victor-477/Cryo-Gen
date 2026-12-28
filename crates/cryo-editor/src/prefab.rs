@@ -59,6 +59,7 @@ pub fn field_label(key: &str) -> String {
         "decal" => "Decal".into(),
         "sound" => "Sound".into(),
         "echo" => "Echo zone".into(),
+        "area" => "Area".into(),
         "agent" => "Nav Agent".into(),
         other => other.to_string(),
     }

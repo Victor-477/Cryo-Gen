@@ -1071,7 +1071,7 @@ mod tests {
         assert!(st2.learn_talent(&def, "t_whirlwind").contains(&RpgEvent::SkillLearned("whirlwind".into())));
         g.rt = {
             let mut scene = std::mem::replace(&mut g.scene, Scene::empty());
-            let rt = Runtime::start_carrying(&mut scene, &g.dir, Default::default(), Some(st2), &mut g.logs);
+            let rt = Runtime::start_carrying(&mut scene, &g.dir, Default::default(), Some(st2), Default::default(), &mut g.logs);
             g.scene = scene;
             rt
         };

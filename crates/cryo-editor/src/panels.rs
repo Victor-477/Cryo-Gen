@@ -23,6 +23,8 @@ fn entity_icon(e: &Entity) -> &'static str {
         "🔊"
     } else if e.echo.is_some() {
         "📣"
+    } else if e.area.is_some() {
+        "🗺"
     } else {
         "○"
     }
@@ -443,6 +445,8 @@ impl State {
             let mut edit_mesh = false;
             let mut place_decal = false;
             let sounds = list_any(crate::assets::SOUND_EXTS);
+            let scenes = self.other_scenes();
+            let mut open_scene = None;
             let trying = self.trying_sound(id);
             let mut try_sound = false;
             let editing_mesh = self.in_mode();
@@ -798,6 +802,18 @@ impl State {
                 }
             }
 
+            if let Some(a) = &mut e.area {
+                let view = self.area_views.get(&a.scene);
+                let mut open = false;
+                let remove = component(ui, "area", tr!("🗺 Area", "🗺 Área"), |ui| open = crate::area_ui::rows(ui, a, &scenes, view));
+                if open {
+                    open_scene = Some(a.scene.clone());
+                }
+                if remove {
+                    e.area = None;
+                }
+            }
+
             if let Some(p) = &mut e.physics {
                 let remove = component(ui, "physics", tr!("⚛ Physics", "⚛ Física"), |ui| {
                     row(ui, tr!("Body", "Corpo"), |ui| {
@@ -967,6 +983,10 @@ impl State {
                         e.echo = Some(Default::default());
                         ui.close();
                     }
+                    if e.area.is_none() && ui.button(tr!("🗺 Area", "🗺 Área")).clicked() {
+                        e.area = Some(Default::default());
+                        ui.close();
+                    }
                     if e.agent.is_none() && ui.button(tr!("🚶 Nav Agent", "🚶 Agente de navegação")).clicked() {
                         e.agent = Some(Default::default());
                         ui.close();
@@ -974,6 +994,9 @@ impl State {
                 });
             });
 
+            if let Some(file) = open_scene {
+                self.ask(crate::app::Pending::Scene(file));
+            }
             if edit_mesh {
                 self.start_mesh_edit(id);
             }

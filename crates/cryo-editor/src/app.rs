@@ -10,6 +10,7 @@ use tests::FileDialog;
 #[path = "app_extras.rs"]
 mod extras;
 
+use crate::areas::Areas;
 use crate::assets::{self, Assets};
 use crate::project;
 use crate::script_ui::ScriptEditor;
@@ -122,6 +123,8 @@ pub struct State {
     /// Where the panel of that mode is, for the brush to stay out of it.
     pub terrain_panel_rect: Option<egui::Rect>,
     pub terrains: crate::terrain_mode::Watched,
+    pub area_views: crate::area_ui::Views,
+    pub show_areas: bool,
     pub timeline: crate::timeline::TimelineState,
     pub settings: Settings,
     /// Tutorial list window.
@@ -153,6 +156,9 @@ pub struct State {
     /// A level loading behind the loading screen: (scene still to load, since when, tip).
     loading: Option<(Option<String>, std::time::Instant, String)>,
     loading_frames: u32,
+    /// How much of the areas that are coming the card still has to get, and for how many frames it
+    /// got nothing.
+    area_wait: (usize, u32),
     /// The scene the game started with, and the one running now.
     first_scene: String,
     running_scene: String,
@@ -282,6 +288,7 @@ impl State {
             frame_count: 0,
             loading: None,
             loading_frames: 0,
+            area_wait: (0, 0),
             first_scene: String::new(),
             running_scene: String::new(),
             show_menus_editor: false,
@@ -332,6 +339,8 @@ impl State {
             terrain_edit: None,
             terrain_panel_rect: None,
             terrains: Default::default(),
+            area_views: Default::default(),
+            show_areas: true,
             timeline: Default::default(),
             settings,
             show_tutorials: false,
@@ -764,6 +773,7 @@ impl State {
                 self.forget_autosave();
                 self.project_dir = dir.clone();
                 self.assets = Assets::new(dir.clone());
+                self.area_views = Default::default();
                 self.close_all_scripts();
                 self.browser_dir.clear();
                 self.prop_cache.clear();
@@ -1600,42 +1610,42 @@ impl State {
 
     /// Gives every Mesh collider the triangles of its model.
     fn fill_mesh_colliders(&mut self) {
-        for e in &mut self.scene.entities {
-            let (Some(p), Some(m)) = (&mut e.physics, &e.mesh) else { continue };
-            p.mesh = None;
-            if p.collider != crate::scene::ColliderShape::Mesh {
-                continue;
-            }
-            p.terrain = None;
-            let Some(model) = m.model.as_ref().and_then(|path| self.assets.model(path)) else { continue };
-            if let Some(field) = &model.terrain {
-                p.terrain = Some(field.clone());
-                continue;
-            }
-            let mut tris = vec![];
-            for s in &model.subs {
-                let v = |i: u32| {
-                    let o = i as usize * 8;
-                    glam::Vec3::new(s.vertices[o], s.vertices[o + 1], s.vertices[o + 2])
-                };
-                for t in s.indices.chunks_exact(3) {
-                    tris.push([v(t[0]), v(t[1]), v(t[2])]);
+        for warning in self.assets.colliders(&mut self.scene) {
+            log(&mut self.logs, LogLevel::Warn, warning);
+        }
+    }
+
+    /// Takes what the game read for its areas, sends it to the card little by little, and forgets
+    /// what nobody shows any more.
+    fn keep_up_with_areas(&mut self) {
+        let Some(play) = &mut self.play else { return };
+        let areas = &mut play.rt.areas;
+        if areas.brought.is_empty() && areas.left.is_empty() && !areas.hold {
+            return;
+        }
+        let mut renderer = self.renderer.as_ref().and_then(|r| r.lock().ok());
+        if !areas.brought.is_empty() || !areas.left.is_empty() {
+            for (assets, early) in std::mem::take(&mut areas.brought) {
+                self.assets.accept(assets);
+                if let Some(r) = &mut renderer {
+                    r.send_early(early);
+                    self.area_wait = (usize::MAX, 0);
                 }
             }
-            if tris.len() > 60_000 {
-                log(
-                    &mut self.logs,
-                    LogLevel::Warn,
-                    tr!(
-                        "{}: the model has {} triangles, too many for a Mesh collider (60000); using a box.",
-                        "{}: o modelo tem {} triângulos, demais para um colisor de Malha (60000); usando caixa.",
-                        e.name,
-                        tris.len()
-                    ),
-                );
-                continue;
+            let left = std::mem::take(&mut areas.left);
+            if !left.is_empty() {
+                let (here, before) = (crate::areas::files_of(&self.scene), crate::areas::files_of(&play.backup));
+                for file in left.iter().filter(|f| !here.contains(*f) && !before.contains(*f) && !areas.expects(f)) {
+                    self.assets.forget(file);
+                }
             }
-            p.mesh = Some(std::sync::Arc::new(tris));
+            areas.known = Some(self.assets.share());
+        }
+        if areas.hold {
+            // (a view that nobody sees sends nothing)
+            let waiting = renderer.map_or(0, |r| r.waiting());
+            self.area_wait = if waiting < self.area_wait.0 { (waiting, 0) } else { (waiting, self.area_wait.1 + 1) };
+            areas.hold = waiting > 0 && self.area_wait.1 < 60;
         }
     }
 
@@ -1665,17 +1675,17 @@ impl State {
         let values = self.option_values();
         // only what this start says decides which tab opens, not old errors
         let mut said = vec![];
-        let rt = Runtime::start_with(&mut self.scene, &self.project_dir, values, &mut said);
+        let known = Areas::knowing(self.assets.share());
+        let rt = Runtime::start_carrying(&mut self.scene, &self.project_dir, values, None, known, &mut said);
         let failed = said.iter().any(|l| l.level == LogLevel::Error);
-        for l in said {
-            log(&mut self.logs, l.level, l.text);
-        }
+        self.logs.extend(said);
         if failed {
             self.focus_tab = Some(Tab::Console);
         } else {
             self.focus_tab = Some(Tab::Game);
         }
         self.play = Some(Play { backup, backup_selected: self.selected, rt, paused: false });
+        self.keep_up_with_areas();
         self.drag = None;
         self.first_scene = self.scene_path.clone();
         self.running_scene = self.scene_path.clone();
@@ -2231,7 +2241,8 @@ impl State {
         }
         self.fill_mesh_colliders();
         let values = self.option_values();
-        let mut rt = Runtime::start_carrying(&mut self.scene, &self.project_dir, values, self.rpg_carry.take(), &mut self.logs);
+        let known = Areas::knowing(self.assets.share());
+        let mut rt = Runtime::start_carrying(&mut self.scene, &self.project_dir, values, self.rpg_carry.take(), known, &mut self.logs);
         self.rpg_page = None;
         if self.menu_screen == Some(crate::menus::Screen::Main) && !self.menus.music.is_empty() {
             let _ = rt.audio.play_menu_music(&self.menus.music, 0.8);
@@ -2239,6 +2250,7 @@ impl State {
         if let Some(p) = &mut self.play {
             p.rt = rt;
         }
+        self.keep_up_with_areas();
         self.info(tr!("Scene loaded: {rel}", "Cena carregada: {rel}"));
     }
 
@@ -2770,6 +2782,23 @@ impl State {
         })
         .response
         .on_hover_text(tr!("A box where every sound echoes, as in a cave or a hall.", "Uma caixa em que todo som ecoa, como numa caverna ou num salão."));
+        ui.menu_button(tr!("🗺  Area", "🗺  Área"), |ui| {
+            let scenes = self.other_scenes();
+            if scenes.is_empty() {
+                ui.label(tr!("Make another scene first: File > New scene", "Faça outra cena antes: Arquivo > Nova cena"));
+            }
+            for f in scenes {
+                if ui.button(&f).clicked() {
+                    self.add_area(&f);
+                    ui.close();
+                }
+            }
+        })
+        .response
+        .on_hover_text(tr!(
+            "Another scene that comes to this one when someone gets near, without a loading screen: for large worlds.",
+            "Outra cena que chega a esta quando alguém se aproxima, sem tela de carregamento: para mundos grandes."
+        ));
         if ui
             .button(tr!("🎬  Cutscene", "🎬  Cutscene"))
             .on_hover_text(tr!(
@@ -3867,6 +3896,7 @@ impl App {
             }
             ctx.request_repaint();
         }
+        self.st.keep_up_with_areas();
         if let Some(next) = next_scene {
             self.st.switch_scene(&next);
         }
@@ -3985,6 +4015,7 @@ impl App {
         self.st.find_all_ui(&ctx);
         self.st.watch_prefabs();
         self.st.watch_terrains();
+        self.st.watch_areas(&ctx);
         self.st.watch_scripts();
         self.st.keep_prefab_top();
         self.st.track_history(&ctx);

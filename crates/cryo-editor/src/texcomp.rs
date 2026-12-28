@@ -114,6 +114,32 @@ impl Kind {
     }
 }
 
+/// A picture compressed ahead of time.
+pub struct Ready {
+    /// What it was asked for, and what it turned out to be (see `Kind::of`).
+    pub asked: Kind,
+    pub kind: Kind,
+    pub packed: std::sync::Arc<GpuTexture>,
+}
+
+/// Compresses a picture before the card asks for it: that takes time, and other threads have it.
+pub fn make_ready(t: &crate::assets::TextureData, asked: Kind) {
+    let whole = t.width > 0 && t.rgba.len() == t.width as usize * t.height as usize * 4;
+    if t.gpu.is_some() || !enabled() || !whole || !is_worth(t.width, t.height) {
+        return;
+    }
+    let kind = asked.of(&t.rgba);
+    let packed = std::sync::Arc::new(compressed_for(&t.rgba, t.width, t.height, kind));
+    if let Ok(mut ready) = t.ready.lock() {
+        *ready = Some(Ready { asked, kind, packed });
+    }
+}
+
+/// Whether a picture is large enough for compressing it to matter.
+pub fn is_worth(w: u32, h: u32) -> bool {
+    w.min(h) >= 64
+}
+
 /// Formats the graphics card can draw directly.
 #[derive(Clone, Copy, Default)]
 pub struct Support {

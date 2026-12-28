@@ -2664,3 +2664,85 @@ fn a_terrain_changed_by_another_program_is_read_again() {
     assert!((height(&mut b) - 64.0 / 65.535 * 5.0).abs() < 0.01, "{}", height(&mut b));
     assert!(b.errors().is_empty(), "{:?}", b.errors());
 }
+
+/// Goes on until something is as it should be; other threads have their time.
+fn until(b: &mut Bot, what: impl Fn(&mut Bot) -> bool) {
+    for _ in 0..1500 {
+        b.frames(1);
+        if what(b) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(4));
+    }
+    panic!("it never happened: {:?} {:?}", b.errors(), b.texts);
+}
+
+#[test]
+fn an_area_is_seen_in_the_editor_and_comes_in_the_game() {
+    let mut b = Bot::new("areas");
+    b.st().new_scene();
+    let models: Vec<String> = b.st().project_files(crate::assets::MODEL_EXTS);
+    let model = models.iter().find(|m| m.ends_with(".glb") || m.ends_with(".gltf") || m.ends_with(".obj")).expect("a model in the example").clone();
+    // a scene with a model that nothing else shows, saved by itself
+    let ground = b.st().scene.find_by_name("Ground").unwrap();
+    b.st().scene.remove(ground);
+    let id = b.st().scene.add_mesh(crate::scene::Shape::Cube);
+    let e = b.st().scene.get_mut(id).unwrap();
+    (e.name, e.position) = ("Statue".into(), Vec3::new(100.0, 0.0, 0.0));
+    e.mesh.as_mut().unwrap().model = Some(model.clone());
+    e.physics = Some(crate::scene::Physics::new(crate::scene::BodyKind::Static, crate::scene::ColliderShape::Mesh));
+    b.st().scene_path = "scenes/Far.cryoscene".into();
+    b.frames(2);
+    b.st().save_scene();
+    b.st().new_scene();
+    b.st().scene_path = "scenes/World.cryoscene".into();
+    b.st().assets.invalidate(&model);
+    b.frames(3);
+
+    b.click("+ Create");
+    b.click("🗺  Area");
+    b.click("scenes/Far.cryoscene");
+    let holder = b.st().selected.unwrap();
+    assert_eq!(b.st().scene.get(holder).unwrap().area.as_ref().unwrap().scene, "scenes/Far.cryoscene");
+    until(&mut b, |b| b.st().area_views.get("scenes/Far.cryoscene").is_some_and(|v| v.size.is_some()));
+    b.frames(2);
+    assert!(b.sees("4 objects,"), "{:?}", b.texts);
+    // it is only seen: the scene has nothing of it, and what is seen of it belongs to the area
+    assert!(b.st().scene.find_by_name("Statue").is_none());
+    let (at, size) = b.st().area_sphere(holder).unwrap();
+    assert!(at.x > 30.0 && size > 40.0, "{at} {size}");
+    let ray = b.st().area_views.hit("scenes/Far.cryoscene", Vec3::new(100.0, 0.0, 50.0), Vec3::NEG_Z, 0.0);
+    assert!(ray.is_some_and(|t| t > 30.0 && t < 50.0), "{ray:?}");
+    b.st().save_scene();
+
+    // far from it the game has nothing of it
+    let camera = b.st().scene.main_camera().unwrap();
+    b.st().scene.get_mut(camera).unwrap().position = Vec3::new(-300.0, 2.0, 0.0);
+    b.st().assets.invalidate(&model);
+    b.st().start_play();
+    b.frames(3);
+    assert!(b.st().scene.find_by_name("Statue").is_none() && b.st().assets.cached_model(&model).is_none());
+    // it comes with its model and its collider, and only one camera
+    b.st().scene.get_mut(camera).unwrap().position.x = 70.0;
+    until(&mut b, |b| b.st().scene.find_by_name("Statue").is_some());
+    let statue = b.st().scene.find_by_name("Statue").unwrap();
+    assert!(b.st().scene.get(statue).unwrap().physics.as_ref().unwrap().mesh.is_some());
+    assert!(b.st().assets.cached_model(&model).is_some());
+    assert_eq!(b.st().scene.main_camera(), Some(camera));
+    // and goes, with its model
+    b.st().scene.get_mut(camera).unwrap().position.x = -300.0;
+    b.frames(3);
+    assert!(b.st().scene.find_by_name("Statue").is_none() && b.st().assets.cached_model(&model).is_none());
+    b.st().stop_play();
+    b.frames(2);
+    assert!(b.st().scene.find_by_name("Statue").is_none() && b.st().scene.get(holder).is_some());
+
+    // from here to there
+    b.st().selected = Some(holder);
+    b.st().save_scene();
+    b.frames(2);
+    b.click("Open this scene");
+    b.frames(2);
+    assert_eq!(b.st().scene_path, "scenes/Far.cryoscene");
+    assert_eq!(b.errors(), Vec::<String>::new());
+}

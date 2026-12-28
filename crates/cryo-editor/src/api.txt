@@ -91,6 +91,8 @@ tagged(tag: text<tag>): list<entity> | Every object with this tag | Todos os obj
 all(): list<entity> | Every object of the scene | Todos os objetos da cena
 spawn(shape: text<shape>, position: vec3): entity | Creates a "cube", "sphere", "plane", "cylinder", "cone" or "capsule" | Cria um "cube", "sphere", "plane", "cylinder", "cone" ou "capsule"
 spawn_prefab(file: text<prefab>, position?: vec3): entity | Places a copy of a prefab, with its scripts | Coloca uma cópia de um prefab, com os scripts dele
+add(scene: text<scene>, position?: vec3): entity | Brings another scene to this one, without a loading screen: another thread reads it, and `on scene_added(file)` tells when it is here. Destroying the object it returns takes everything away | Traz outra cena para esta, sem tela de carregamento: outra thread a lê, e `on scene_added(file)` avisa quando ela chegou. Destruir o objeto devolvido leva tudo embora
+added(scene: text<scene>|entity): bool | Whether the objects of an area are here: its scene, or the object that brought it | Se os objetos de uma área estão aqui: a cena dela, ou o objeto que a trouxe
 destroy(object: entity) | Removes an object at the end of the frame | Remove um objeto no fim do quadro
 load(scene: text<scene>) | Goes to another scene at the end of the frame | Vai para outra cena no fim do quadro
 set_camera(camera: entity) | Looks through another camera | Passa a ver por outra câmera
@@ -344,6 +346,8 @@ touch_start(other: entity) | Once, when two bodies begin to touch | Uma vez, qua
 touch_end(other: entity) | Once, when they stop touching | Uma vez, quando deixam de se tocar
 key_down(key: text<key>) | A key or button was pressed | Uma tecla ou botão foi pressionado
 key_up(key: text<key>) | A key or button was let go | Uma tecla ou botão foi solto
+scene_added(scene: text<scene>) | The objects of an area came: of `scene.add`, or of an object with an Area | Os objetos de uma área chegaram: de `scene.add`, ou de um objeto com uma Área
+scene_removed(scene: text<scene>) | The objects of an area went away | Os objetos de uma área foram embora
 arrived() | A walk begun with `move_to` got there | Uma caminhada começada com `move_to` chegou
 animation_end(name: text<clip>) | An animation of the Timeline ended | Uma animação da Linha do tempo terminou
 video_end(file: text<video>) | A video ended or was skipped | Um vídeo terminou ou foi pulado

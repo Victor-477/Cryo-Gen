@@ -18,6 +18,7 @@ mod smooth;
 mod sun;
 
 pub use decals::Painted;
+pub use gpu::{pictures_of, Early};
 pub use renderer::{DrawStats, Renderer};
 pub use shapes::build_mesh;
 
@@ -268,6 +269,28 @@ fn planted(assets: &mut Assets, path: &str, sowing: &crate::plants::Sowing, id: 
 }
 
 impl RenderFrame {
+    /// Adds what is seen in another scene, that is somewhere in this one (`who` tells it from the
+    /// same scene in another place). The frame of the other one is made with the camera in its space.
+    pub fn add_part(&mut self, part: RenderFrame, world: Mat4, who: u64) {
+        let who = who.rotate_left(40);
+        let size = world.determinant().abs().cbrt();
+        self.items.extend(part.items.into_iter().map(|item| DrawItem {
+            id: item.id ^ who,
+            model: world * item.model,
+            center: world.transform_point3(item.center),
+            radius: item.radius * size,
+            fade: item.fade * size,
+            ..item
+        }));
+        self.locals.extend(part.locals.into_iter().map(|l| LocalLight {
+            id: l.id ^ who,
+            pos: world.transform_point3(l.pos),
+            dir: world.transform_vector3(l.dir).normalize_or(l.dir),
+            ..l
+        }));
+        self.decals.extend(part.decals.into_iter().map(|d| Painted { place: world * d.place, ..d }));
+    }
+
     /// Without perspective (Top, Front… views of the editor) things keep their size however far
     /// they are, and the camera has no useful position.
     pub fn flat(&self) -> bool {

@@ -10,6 +10,8 @@ mod i18n;
 mod api;
 mod anim;
 mod app;
+mod area_ui;
+mod areas;
 mod ashen;
 mod assets;
 mod audio;

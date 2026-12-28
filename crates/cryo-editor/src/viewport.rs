@@ -295,7 +295,11 @@ impl State {
                     let oc = origin - c;
                     let b = oc.dot(dir);
                     let disc = b * b - (oc.length_squared() - 0.35 * 0.35);
-                    (disc >= 0.0).then(|| -b - disc.sqrt())
+                    let ball = (disc >= 0.0).then(|| -b - disc.sqrt());
+                    // what an area brings is part of its object here
+                    let brought = e.area.as_ref().filter(|_| self.show_areas).zip(crate::scene::inverse_of(world));
+                    let brought = brought.and_then(|(a, inv)| self.area_views.hit(&a.scene, inv.transform_point3(origin), inv.transform_vector3(dir), min_t));
+                    ball.filter(|t| *t >= min_t).into_iter().chain(brought).min_by(f32::total_cmp)
                 }
             };
             if let Some(t) = t.filter(|t| *t >= min_t) {
@@ -407,6 +411,9 @@ impl State {
 
     /// Approximate world-space centre and radius of an entity.
     fn entity_sphere(&self, id: u64) -> (Vec3, f32) {
+        if let Some(sphere) = self.area_sphere(id) {
+            return sphere;
+        }
         let world = self.scene.world_matrix(id);
         let (scale, _, pos) = world.to_scale_rotation_translation();
         match self.scene.get(id).and_then(|e| e.mesh.as_ref()) {
@@ -514,6 +521,7 @@ impl State {
         ui.checkbox(&mut self.cam.trackpad, tr!("Trackpad gestures", "Gestos de trackpad"))
             .on_hover_text(tr!("Two fingers orbit · Shift + two fingers pan · pinch zooms", "Dois dedos orbitam · Shift + dois dedos desloca · pinça aproxima"));
         ui.checkbox(&mut self.show_grid, tr!("Show grid", "Mostrar grade"));
+        ui.checkbox(&mut self.show_areas, tr!("Show what areas bring", "Mostrar o que as áreas trazem"));
 
         ui.separator();
         if ui.button(tr!("Frame selection              F", "Enquadrar seleção            F")).clicked() {
@@ -952,6 +960,7 @@ impl State {
                 }
             }
         }
+        self.show_areas_in(&mut frame, view, proj);
         self.mesh_edit_lines(&mut frame);
         self.terrain_brush_lines(&mut frame);
         self.paint_3d(ui, rect, frame);
@@ -994,6 +1003,8 @@ impl State {
                 "🔊"
             } else if e.mesh.is_none() && e.echo.is_some() {
                 "📣"
+            } else if e.mesh.is_none() && e.area.is_some() {
+                "🗺"
             } else {
                 continue;
             };

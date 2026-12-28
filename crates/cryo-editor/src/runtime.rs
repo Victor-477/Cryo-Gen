@@ -6,6 +6,7 @@ pub use live::{read_file, read_script, Breakpoints};
 
 use crate::anim::{Action, Playing};
 use crate::api;
+use crate::areas::{Areas, Happened};
 use crate::audio::{Audio, Way};
 use crate::sound::change_way;
 use crate::decal::Decal;
@@ -35,7 +36,12 @@ pub fn log(logs: &mut Vec<LogLine>, level: LogLevel, text: impl Into<String>) {
     if logs.len() > 2000 {
         logs.drain(0..500);
     }
-    logs.push(LogLine { level, text: text.into() });
+    let text = text.into();
+    // (an exported game has no Console)
+    if std::env::var_os("CRYO_LOG").is_some_and(|v| v == "1") {
+        eprintln!("{text}");
+    }
+    logs.push(LogLine { level, text });
 }
 
 #[derive(Default)]
@@ -142,6 +148,8 @@ struct Queues {
     spawned: Vec<u64>,
     /// `scene.load(...)`: the scene to switch to.
     load_scene: Option<String>,
+    /// The areas that are in the scene: the objects that brought them, and their files.
+    areas: Vec<(u64, String)>,
     /// `menu.open(id)` / `menu.close()` (empty text): asked of the game's menus.
     menu_request: Option<String>,
     /// A menu screen is on (told by the app each frame).
@@ -1400,6 +1408,28 @@ impl Host for EngineHost<'_> {
                     self.queues.load_scene = Some(file.to_string());
                     Ok(Value::Nil)
                 }
+                // scene.add("scenes/Cave.cryoscene", position): its objects come to this scene when
+                // another thread has read them, and go away with the object it returns
+                ("scene", "add", [Value::Text(file), rest @ ..]) => {
+                    let position = match rest {
+                        [] => Vec3::ZERO,
+                        [p] => from_v(p, "add")?,
+                        _ => return Err(api::wrong_call(o, name, args)),
+                    };
+                    if !self.project_dir.join(&**file).is_file() {
+                        return Err(tr!("there is no scene `{file}`", "não existe a cena `{file}`"));
+                    }
+                    if self.scene.entities.len() > 5000 {
+                        return Err(tr!("the scene has reached the limit of 5000 objects", "a cena chegou ao limite de 5000 objetos"));
+                    }
+                    let id = self.scene.add_empty(Path::new(&**file).file_stem().and_then(|n| n.to_str()).unwrap_or("Area"));
+                    let holder = self.scene.get_mut(id).unwrap();
+                    holder.position = position;
+                    holder.area = Some(crate::areas::Area { scene: file.to_string(), by_distance: false, ..Default::default() });
+                    Ok(Value::Entity(id))
+                }
+                ("scene", "added", [Value::Text(file)]) => Ok(Value::Bool(self.queues.areas.iter().any(|(_, f)| **f == **file))),
+                ("scene", "added", [Value::Entity(id)]) => Ok(Value::Bool(self.queues.areas.iter().any(|(holder, _)| holder == id))),
                 // menu.open("pause" | "main" | "options" | "credits" | a screen of the game)
                 ("menu", "open", [Value::Text(id)]) => {
                     self.queues.menu_request = Some(id.to_string());
@@ -1719,6 +1749,8 @@ pub struct Runtime {
     pub real_time: f64,
     /// Pairs of entities touching in the last physics step.
     contacts: HashSet<(u64, u64)>,
+    /// The parts of the world that come and go.
+    pub areas: Areas,
     project_dir: std::path::PathBuf,
     /// Scripts already read and parsed, by path.
     scripts: HashMap<String, live::Loaded>,
@@ -1758,26 +1790,20 @@ impl Runtime {
         options: std::collections::BTreeMap<String, Value>,
         logs: &mut Vec<LogLine>,
     ) -> Runtime {
-        Self::start_carrying(scene, project_dir, options, None, logs)
+        Self::start_carrying(scene, project_dir, options, None, Areas::default(), logs)
     }
 
-    /// Starts a level with what the player had on the last one (RPG systems).
+    /// Starts a level with what the player had on the last one (RPG systems), and with what the
+    /// program knows for its areas.
     pub fn start_carrying(
         scene: &mut Scene,
         project_dir: &Path,
         options: std::collections::BTreeMap<String, Value>,
         carried: Option<crate::rpg::RpgState>,
+        areas: Areas,
         logs: &mut Vec<LogLine>,
     ) -> Runtime {
         crate::physics::fill_missing_colliders(scene, project_dir);
-        // bake the walkable area now when the level uses it, not in the middle of the game
-        let wants_nav = scene.entities.iter().any(|e| e.agent.is_some())
-            || scene.entities.iter().filter_map(|e| e.script.as_ref()).any(|s| {
-                std::fs::read_to_string(project_dir.join(&s.path))
-                    .map(|t| t.contains("scene.path(") || t.contains(".move_to(") || t.contains(".chase("))
-                    .unwrap_or(false)
-            });
-        let nav = wants_nav.then(|| std::sync::Arc::new(crate::navmesh::NavMesh::bake(scene, &scene.navigation)));
         let rpg_def = crate::rpg::Rpg::load(project_dir);
         let (rpg_def, rpg) = if rpg_def.enabled {
             let st = carried.unwrap_or_else(|| crate::rpg::RpgState::new(&rpg_def));
@@ -1791,13 +1817,14 @@ impl Runtime {
             hud: String::new(),
             audio: Audio::new(project_dir.to_path_buf()),
             sources: Default::default(),
-            queues: Queues { time_scale: 1.0, options, rpg_def, rpg, nav, ..Default::default() },
+            queues: Queues { time_scale: 1.0, options, rpg_def, rpg, ..Default::default() },
             playing: vec![],
             active_camera: None,
             qte: None,
             qte_result: None,
             real_time: 0.0,
             contacts: HashSet::new(),
+            areas,
             fx: crate::fx::Particles::default(),
             marks: Default::default(),
             saves: Saves::open(crate::settings::save_file(project_dir)),
@@ -1812,6 +1839,17 @@ impl Runtime {
             prof: Profiler::default(),
         };
         let input = InputState::default();
+        rt.follow_areas(scene, true, logs);
+        // bake the walkable area now when the level uses it, not in the middle of the game
+        let wants_nav = scene.entities.iter().any(|e| e.agent.is_some())
+            || scene.entities.iter().filter_map(|e| e.script.as_ref()).any(|s| {
+                std::fs::read_to_string(project_dir.join(&s.path))
+                    .map(|t| t.contains("scene.path(") || t.contains(".move_to(") || t.contains(".chase("))
+                    .unwrap_or(false)
+            });
+        if wants_nav {
+            rt.queues.navmesh(scene);
+        }
         let with_scripts: Vec<u64> = scene.entities.iter().filter(|e| e.script.as_ref().map(|s| !s.path.is_empty()).unwrap_or(false)).map(|e| e.id).collect();
         rt.create_instances(scene, &with_scripts, logs);
 
@@ -2347,10 +2385,53 @@ impl Runtime {
 
     pub fn update(&mut self, scene: &mut Scene, input: &InputState, dt: f32, logs: &mut Vec<LogLine>) {
         self.advance(scene, input, dt, logs);
+        if self.follow_areas(scene, false, logs) {
+            self.flush(scene, &InputState::default(), 0.0, logs);
+        }
         let ears = self.ears(scene);
         for problem in self.sources.update(scene, &mut self.audio, ears, dt) {
             log(logs, LogLevel::Warn, problem);
         }
+    }
+
+    /// Brings the areas that are near and takes away the ones that are far. `start`: the game is
+    /// about to begin, and starts the scripts and the clips of the areas with the others. Returns
+    /// whether anything changed.
+    fn follow_areas(&mut self, scene: &mut Scene, start: bool, logs: &mut Vec<LogLine>) -> bool {
+        // what is on the screen, and where the player is while a cutscene shows something else
+        let cameras = scene.views(self.active_camera).into_iter().map(|v| v.camera).chain(scene.main_camera());
+        let eyes: Vec<Vec3> = cameras.map(|id| scene.world_matrix(id).w_axis.truncate()).collect();
+        let mut changed = false;
+        for what in self.areas.update(scene, &eyes, &self.project_dir, start) {
+            match what {
+                Happened::Came(file, came, solids) => {
+                    if scene.physics_engine == crate::scene::PhysicsEngine::Rapier {
+                        self.rapier.get_or_insert_with(Default::default).know(solids);
+                    }
+                    if !start {
+                        self.queues.spawned.extend(&came.members);
+                        let by_itself = came.clips.iter().filter(|i| scene.animations[**i].autoplay);
+                        self.playing.extend(by_itself.map(|i| Playing { clip: *i, t: 0.0, fresh: true }));
+                    }
+                    self.queues.broadcast.push(("scene_added".into(), vec![Value::text(&file)]));
+                    changed = true;
+                }
+                Happened::Went(file, came) => {
+                    self.playing.retain(|p| !came.clips.contains(&p.clip));
+                    came.clips.iter().for_each(|i| self.audio.stop_clip(*i));
+                    self.rapier.iter_mut().for_each(|w| w.tidy());
+                    self.queues.broadcast.push(("scene_removed".into(), vec![Value::text(&file)]));
+                    changed = true;
+                }
+                Happened::Problem(what) => log(logs, LogLevel::Error, what),
+            }
+        }
+        if changed {
+            self.queues.areas = self.areas.here();
+            // what there is to walk on is another now
+            self.queues.nav = None;
+        }
+        changed
     }
 
     /// Where the game is heard from: the cameras that it is seen through.
