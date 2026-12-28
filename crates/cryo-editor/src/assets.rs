@@ -201,6 +201,8 @@ pub struct Assets {
     card_poses: HashMap<u64, (PoseKey, CardPose)>,
     /// What grows on the terrains, as it is drawn.
     bunches: crate::plants::Bunches,
+    /// The triangles of models with a Mesh collider, by the model and its version.
+    solids: HashMap<(u64, u64), Arc<crate::physics::Tris>>,
 }
 
 type PoseKey = u64;
@@ -330,8 +332,8 @@ impl Assets {
     /// Returns what there is to warn about.
     pub fn colliders(&mut self, scene: &mut crate::scene::Scene) -> Vec<String> {
         let mut warnings = vec![];
-        // (the same model many times is the same triangles)
-        let mut made: HashMap<u64, Arc<Vec<[Vec3; 3]>>> = HashMap::new();
+        // (the same model is the same triangles, many times and while somebody has them)
+        self.solids.retain(|_, t| Arc::strong_count(t) > 1);
         for e in &mut scene.entities {
             let Some(m) = &mut e.mesh else { continue };
             let model = m.model.as_ref().and_then(|path| self.model(path));
@@ -362,7 +364,7 @@ impl Assets {
                 let corner = |s: &SubMesh, i: u32| Vec3::from_slice(&s.vertices[i as usize * 8..][..3]);
                 model.subs.iter().flat_map(|s| s.indices.chunks_exact(3).map(move |t| [corner(s, t[0]), corner(s, t[1]), corner(s, t[2])])).collect()
             };
-            p.mesh = Some(made.entry(model.id).or_insert_with(|| Arc::new(triangles())).clone());
+            p.mesh = Some(self.solids.entry((model.id, model.version)).or_insert_with(|| Arc::new(triangles())).clone());
         }
         warnings
     }
@@ -384,7 +386,7 @@ impl Assets {
     }
 
     fn empty(project_dir: PathBuf) -> Assets {
-        Assets { project_dir, models: HashMap::new(), textures: HashMap::new(), decals: HashMap::new(), overrides: HashMap::new(), errors: vec![], posed: HashMap::new(), card_poses: HashMap::new(), bunches: Default::default() }
+        Assets { project_dir, models: HashMap::new(), textures: HashMap::new(), decals: HashMap::new(), overrides: HashMap::new(), errors: vec![], posed: HashMap::new(), card_poses: HashMap::new(), bunches: Default::default(), solids: HashMap::new() }
     }
 
     /// A model already loaded (never loads anything).

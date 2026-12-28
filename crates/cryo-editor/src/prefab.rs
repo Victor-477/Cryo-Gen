@@ -61,6 +61,7 @@ pub fn field_label(key: &str) -> String {
         "echo" => "Echo zone".into(),
         "area" => "Area".into(),
         "agent" => "Nav Agent".into(),
+        "nav_link" => "Jump link".into(),
         other => other.to_string(),
     }
 }

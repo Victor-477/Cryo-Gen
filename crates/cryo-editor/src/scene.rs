@@ -729,6 +729,9 @@ pub struct Entity {
     /// Walks the baked navigation area by itself (scripts: `move_to`, `chase`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<crate::navmesh::NavAgent>,
+    /// Agents jump from it to another object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nav_link: Option<crate::navmesh::NavLink>,
     /// Placed from a prefab and still linked to it (see `prefab.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefab: Option<crate::prefab::PrefabLink>,
@@ -764,8 +767,11 @@ impl Entity {
         self.rotation_quat() * Vec3::Y
     }
     /// Rewrites what the entity's components say about other entities (the body at the other end
-    /// of a joint) after ids changed. `None` forgets the reference.
+    /// of a joint, the end of a jump link) after ids changed. `None` forgets the reference.
     pub fn remap_refs(&mut self, new_id: impl Fn(u64) -> Option<u64>) {
+        if let Some(l) = self.nav_link.as_mut().filter(|l| l.to != 0) {
+            l.to = new_id(l.to).unwrap_or(0);
+        }
         if let Some(j) = self.physics.as_mut().and_then(|p| p.joint.as_mut()) {
             if j.other != 0 {
                 j.other = new_id(j.other).unwrap_or(0);
@@ -968,6 +974,7 @@ impl Scene {
             echo: None,
             area: None,
             agent: None,
+            nav_link: None,
             prefab: None,
         });
         self.id_index.0.borrow_mut().insert(id, idx);

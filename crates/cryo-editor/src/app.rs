@@ -186,8 +186,7 @@ pub struct State {
     /// The Animator graph window, when open.
     pub anim_graph: Option<crate::anim_ui::GraphUi>,
     /// The walkable area baked in the editor (Scene settings > Navigation), and whether it is drawn.
-    pub nav_preview: Option<std::sync::Arc<crate::navmesh::NavMesh>>,
-    pub show_nav: bool,
+    pub nav: crate::nav_ui::View,
     /// Breakpoints of the scripts (lines from 1), by file.
     pub breakpoints: crate::runtime::Breakpoints,
     /// The debugger window is showing a breakpoint, and which recorded step.
@@ -308,8 +307,7 @@ impl State {
             editor_fx: crate::fx::Particles::default(),
             show_mesh_panel: true,
             anim_graph: None,
-            nav_preview: None,
-            show_nav: false,
+            nav: Default::default(),
             breakpoints: HashMap::new(),
             debug_open: false,
             debug_step: 0,
@@ -2782,6 +2780,14 @@ impl State {
         })
         .response
         .on_hover_text(tr!("A box where every sound echoes, as in a cave or a hall.", "Uma caixa em que todo som ecoa, como numa caverna ou num salão."));
+        if ui
+            .button(tr!("↷  Jump link", "↷  Ligação de salto"))
+            .on_hover_text(tr!("Two places that Nav Agents jump between: over a gap, up a ledge, down a hole.", "Dois lugares entre os quais os agentes saltam: por cima de um vão, para subir numa beirada, para descer num buraco."))
+            .clicked()
+        {
+            self.add_nav_link();
+            ui.close();
+        }
         ui.menu_button(tr!("🗺  Area", "🗺  Área"), |ui| {
             let scenes = self.other_scenes();
             if scenes.is_empty() {
@@ -3338,12 +3344,7 @@ impl App {
             Ok("terrain") => st.terrain_demo(),
             // CRYO_DEMO=nav: the scene's walkable area baked and drawn (screenshots)
             Ok("nav") => {
-                let mut copy = st.scene.clone();
-                crate::physics::fill_missing_colliders(&mut copy, &st.project_dir);
-                let nav = crate::navmesh::NavMesh::bake(&copy, &copy.navigation);
-                eprintln!("nav demo: {} spots", nav.count());
-                st.nav_preview = Some(std::sync::Arc::new(nav));
-                st.show_nav = true;
+                st.nav.show = true;
                 st.selected = None;
                 st.cam.pos = glam::Vec3::new(14.0, 26.0, 70.0);
                 st.cam.yaw = 0.25;
@@ -4016,6 +4017,7 @@ impl App {
         self.st.watch_prefabs();
         self.st.watch_terrains();
         self.st.watch_areas(&ctx);
+        self.st.watch_navigation(&ctx);
         self.st.watch_scripts();
         self.st.keep_prefab_top();
         self.st.track_history(&ctx);

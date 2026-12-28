@@ -142,7 +142,7 @@ enum AnimCmd {
 #[derive(Default)]
 struct Queues {
     /// The walkable area for agents and `scene.path`, baked the first time it is needed.
-    nav: Option<std::sync::Arc<crate::navmesh::NavMesh>>,
+    nav: Option<crate::navbake::Keeper>,
     destroy: Vec<u64>,
     /// Entities placed from prefabs this frame: their scripts start at the end of the frame.
     spawned: Vec<u64>,
@@ -491,7 +491,7 @@ impl EngineHost<'_> {
 impl Queues {
     /// The baked walkable area of the scene (baked now if it was not yet).
     fn navmesh(&mut self, scene: &Scene) -> std::sync::Arc<crate::navmesh::NavMesh> {
-        self.nav.get_or_insert_with(|| std::sync::Arc::new(crate::navmesh::NavMesh::bake(scene, &scene.navigation))).clone()
+        self.nav.get_or_insert_with(|| crate::navbake::Keeper::new(scene)).mesh().clone()
     }
 }
 
@@ -1058,6 +1058,7 @@ impl Host for EngineHost<'_> {
                         a.state.goal = Some(point);
                         a.state.chase = if name == "chase" { follow } else { None };
                         a.state.path.clear();
+                        a.state.blocked = false;
                     }
                     ("stop_moving", []) => {
                         if let Some(a) = &mut self.entity(id)?.agent {
@@ -2271,6 +2272,17 @@ impl Runtime {
         self.queues.messages.push((id, event.to_string(), args));
     }
 
+    /// Waits for what another thread is working out of the walkable area.
+    #[cfg(test)]
+    pub fn settle_navigation(&mut self) {
+        self.queues.nav.iter_mut().for_each(|n| n.settle());
+    }
+
+    /// The walkable area, when the game uses it.
+    pub fn navigation(&self) -> Option<&std::sync::Arc<crate::navmesh::NavMesh>> {
+        self.queues.nav.as_ref().map(|n| n.mesh())
+    }
+
     /// Meters asked by the game with `bar(...)`.
     pub fn bars(&self) -> &[(String, f32, [f32; 3])] {
         &self.queues.bars
@@ -2428,8 +2440,6 @@ impl Runtime {
         }
         if changed {
             self.queues.areas = self.areas.here();
-            // what there is to walk on is another now
-            self.queues.nav = None;
         }
         changed
     }
@@ -2531,12 +2541,18 @@ impl Runtime {
         self.marks.update(scene, dt);
         self.prof.cur.particles += t.elapsed().as_secs_f32() * 1000.0;
 
-        // agents walking the baked area
+        // agents walking the baked area, which follows what opens, closes, comes and goes
         let t = std::time::Instant::now();
+        if let Some(nav) = &mut self.queues.nav {
+            nav.follow(scene, dt);
+        }
         if scene.entities.iter().any(|e| e.agent.as_ref().map(|a| a.moving()).unwrap_or(false)) {
             let nav = self.queues.navmesh(scene);
-            for id in crate::navmesh::step_agents(scene, &nav, dt) {
-                self.queues.messages.push((id, "arrived".into(), vec![]));
+            for (id, what) in crate::navmesh::step_agents(scene, &nav, dt) {
+                self.queues.messages.push(match what {
+                    crate::navmesh::Happened::Arrived => (id, "arrived".into(), vec![]),
+                    crate::navmesh::Happened::Leapt(to, time) => (id, "jump".into(), vec![to_v(to), Value::Num(time as f64)]),
+                });
             }
         }
         self.prof.cur.navigation += t.elapsed().as_secs_f32() * 1000.0;

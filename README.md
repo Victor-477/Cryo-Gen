@@ -57,7 +57,7 @@ cargo test                              # language, physics, import and example-
 | **Modelling** | Edit Mesh mode: select vertices, edges or faces, move, extrude, inset, subdivide, merge, fill, loop cut, bevel, edge loops and rings, live mirror, booleans (union, subtract, intersect), several materials per mesh and texture projection (box, planar, cylinder, sphere); saved as `.obj` + `.mtl`. |
 | **Audio** | Sounds that go along with objects, heard from their side and distance while they play, with pitch and loops; echo zones (cave, hall, tunnel...); channels for effects, music, voices and ambience, with sliders for who plays and fades for scripts (`.wav`, `.ogg`, `.mp3`). |
 | **Effects** | Particles: sparks, smoke, dust, fire, embers, magic, explosions. Decals: pictures projected onto surfaces (bullet holes, blood, cracks, puddles, signs), placed in the editor or left by scripts. |
-| **Gameplay** | Navigation baked from the level (slopes, steps, several floors) with Nav Agents that walk, chase and steer around each other; saving values between sessions. |
+| **Gameplay** | Navigation baked from the level (slopes, steps, several floors) with Nav Agents that walk, chase, steer around each other, jump gaps and drop from ledges; a door that opens in the game becomes a way at once; saving values between sessions. |
 | **Camera tools** | Fly, orbit, pan, zoom, trackpad gestures, orthographic axis views, framing, bookmarks. |
 | **Export** | One menu item (or a command line) produces a standalone game with its own icon, for your system or for another one. |
 | **Tutorials** | Twelve guided tours inside the editor (Help > Tutorials, or F1). |

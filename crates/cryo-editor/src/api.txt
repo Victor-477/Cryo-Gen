@@ -349,6 +349,7 @@ key_up(key: text<key>) | A key or button was let go | Uma tecla ou botão foi so
 scene_added(scene: text<scene>) | The objects of an area came: of `scene.add`, or of an object with an Area | Os objetos de uma área chegaram: de `scene.add`, ou de um objeto com uma Área
 scene_removed(scene: text<scene>) | The objects of an area went away | Os objetos de uma área foram embora
 arrived() | A walk begun with `move_to` got there | Uma caminhada começada com `move_to` chegou
+jump(to: vec3, time: num) | A Nav Agent leaps to go on its way, and is in the air for `time` seconds | Um agente de navegação salta para seguir caminho, e fica `time` segundos no ar
 animation_end(name: text<clip>) | An animation of the Timeline ended | Uma animação da Linha do tempo terminou
 video_end(file: text<video>) | A video ended or was skipped | Um vídeo terminou ou foi pulado
 qte_success(name: text) | The player answered a quick time event | O jogador acertou um evento de reação

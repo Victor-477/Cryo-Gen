@@ -1,17 +1,19 @@
-//! Navigation: where characters can walk, baked from the static colliders of a scene, and
-//! agents that follow paths over it while keeping apart from each other.
+//! Navigation: where characters can walk (worked out by `navbake.rs`), the way from one place to
+//! another, and agents that follow it while keeping apart from each other.
 //!
-//! The walkable area is stored as columns of a grid seen from above. Each column keeps the
-//! heights where a character of the agent's size can stand (several per column for bridges and
-//! floors above floors), so it follows slopes, steps, terrains and mesh colliders. Paths are
-//! found with A* over those spots and then straightened.
+//! The walkable area is stored as columns of a grid seen from above, in square blocks. Each column
+//! keeps the heights where a character of the agent's size can stand (several per column for
+//! bridges and floors above floors), so it follows slopes, steps, terrains and mesh colliders.
+//! Leaps go through the air from one of those spots to another. Paths are found with A* over the
+//! spots and then straightened.
 
-use crate::physics::StaticShape;
 use crate::scene::Scene;
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::sync::atomic::AtomicU64;
+use std::sync::Arc;
 
 /// How navigation is baked (Scene settings > Navigation).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -31,6 +33,12 @@ pub struct NavSettings {
     /// Highest step that can be climbed between two neighbouring spots.
     #[serde(default = "d_step")]
     pub step: f32,
+    /// Agents let themselves fall from edges up to this high; 0: they do not.
+    #[serde(default)]
+    pub drop: f32,
+    /// Agents jump over gaps up to this wide; 0: they do not.
+    #[serde(default)]
+    pub jump: f32,
 }
 
 fn d_cell() -> f32 {
@@ -51,373 +59,396 @@ fn d_step() -> f32 {
 
 impl Default for NavSettings {
     fn default() -> Self {
-        NavSettings { cell: d_cell(), agent_radius: d_radius(), agent_height: d_height(), max_slope: d_slope(), step: d_step() }
+        NavSettings { cell: d_cell(), agent_radius: d_radius(), agent_height: d_height(), max_slope: d_slope(), step: d_step(), drop: 0.0, jump: 0.0 }
     }
 }
 
-/// Most stacked floors kept in one column.
-const MAX_LAYERS: usize = 4;
-/// Most columns along one side (keeps big scenes bakeable).
-const MAX_SIDE: usize = 1600;
+/// Columns along one side of a block.
+pub const SIDE: i32 = 32;
+/// Which block it is: (x, z), from the middle of the world.
+pub type Key = (i32, i32);
+/// A place to stand: the block (its number in the `NavMesh`) and which spot of it.
+pub type Spot = (u32, u16);
 
-/// The baked walkable area.
+const NONE: u32 = u32::MAX;
+
+/// A way through the air, from a spot of a block to one of some block.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Leap {
+    pub from: u16,
+    pub to: (Key, u16),
+    pub cost: f32,
+}
+
+/// A square of the walkable area. A spot is a height of one of its columns.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Block {
+    /// The first spot of each column, and one more at the end.
+    first: Vec<u16>,
+    /// The heights of the spots, the highest first in each column.
+    heights: Vec<f32>,
+    /// The column of each spot.
+    columns: Vec<u16>,
+    /// The part of the block that each spot is in: one can walk inside of the block from any spot of
+    /// a part to the others.
+    part: Vec<u16>,
+    parts: u16,
+    /// From which part one gets to which part of another block (or of this one, with a leap).
+    ways: Vec<(u16, Key, u16)>,
+    /// In the order of the spots that they are from.
+    leaps: Vec<Leap>,
+}
+
+impl Block {
+    pub fn new<'a>(columns: impl Iterator<Item = &'a [f32]>) -> Block {
+        let mut b = Block { first: Vec::with_capacity((SIDE * SIDE) as usize + 1), ..Default::default() };
+        b.first.push(0);
+        for (i, column) in columns.enumerate() {
+            b.heights.extend(column);
+            b.columns.extend(column.iter().map(|_| i as u16));
+            b.first.push(b.heights.len() as u16);
+        }
+        b
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.heights.is_empty()
+    }
+
+    fn spots(&self, column: usize) -> std::ops::Range<usize> {
+        self.first[column] as usize..self.first[column + 1] as usize
+    }
+
+    fn leaps_from(&self, spot: u16) -> &[Leap] {
+        let a = self.leaps.partition_point(|l| l.from < spot);
+        let n = self.leaps[a..].iter().take_while(|l| l.from == spot).count();
+        &self.leaps[a..a + n]
+    }
+}
+
+/// A way that somebody made, between two places of the world: a jump, a ladder, a hole in a wall.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Link {
+    pub from: Vec3,
+    pub to: Vec3,
+    pub both_ways: bool,
+}
+
+impl Link {
+    /// The ones of a scene.
+    pub fn all(scene: &Scene) -> Vec<Link> {
+        let place = |id: u64| scene.world_matrix(id).w_axis.truncate();
+        let one = |e: &crate::scene::Entity| {
+            let l = e.nav_link.as_ref()?;
+            let to = scene.get(l.to).filter(|_| scene.is_visible(e.id))?.id;
+            Some(Link { from: place(e.id), to: place(to), both_ways: l.both_ways })
+        };
+        scene.entities.iter().filter_map(one).collect()
+    }
+}
+
+/// A jump from where the object is to another object (Inspector > Jump link).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NavLink {
+    /// The object where it ends; 0: none yet.
+    #[serde(default)]
+    pub to: u64,
+    #[serde(default = "yes")]
+    pub both_ways: bool,
+}
+
+impl Default for NavLink {
+    fn default() -> Self {
+        NavLink { to: 0, both_ways: true }
+    }
+}
+
+/// How far from the walkable area the ends of a link may be.
+const LINK_REACH: f32 = 1.5;
+
+/// The walkable area.
 #[derive(Clone, Debug, Default)]
 pub struct NavMesh {
-    pub origin: Vec2,
     pub cell: f32,
-    pub w: usize,
-    pub h: usize,
-    /// Heights of the walkable spots of each column (x + z * w), highest first.
-    pub spots: Vec<Vec<f32>>,
-    pub step: f32,
+    step: f32,
+    /// Another one for each that takes the place of another.
+    pub version: u64,
+    keys: Vec<Key>,
+    blocks: Vec<Arc<Block>>,
+    slots: HashMap<Key, u32>,
+    /// The blocks around each one, itself in the middle.
+    around: Vec<[u32; 9]>,
+    /// The numbers of the first spot and of the first part of each block, and one more at the end.
+    spots: Vec<u32>,
+    parts: Vec<u32>,
+    links: HashMap<Spot, Vec<(Spot, f32)>>,
+    /// The same, from part to part.
+    link_ways: HashMap<u32, Vec<u32>>,
 }
 
-/// Where a spot is: column and which floor of it.
-type Node = (usize, u8);
-
-/// A surface crossed by the vertical line of a column.
-struct Hit {
-    y: f32,
-    /// Its normal faces up (a floor); otherwise a ceiling.
-    up: bool,
-    /// How steep: the normal's Y.
-    ny: f32,
+/// A way over the walkable area.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Way {
+    /// Corner points; the first is the start and the last the goal, moved onto the walkable area.
+    pub points: Vec<Vec3>,
+    /// Which points begin a leap to the next one.
+    pub leaps: Vec<usize>,
 }
 
-/// The parts of the static colliders in one bucket of the bake grid.
-struct Shapes<'a> {
-    list: &'a [(u64, StaticShape)],
-    /// Triangles of mesh colliders, flattened, with their normals.
-    tris: Vec<([Vec3; 3], Vec3)>,
-    /// Indices into `tris` per bucket.
-    buckets: Vec<Vec<u32>>,
-    bucket: f32,
-    origin: Vec2,
-    bw: usize,
-    bh: usize,
-}
-
-impl<'a> Shapes<'a> {
-    fn new(list: &'a [(u64, StaticShape)], origin: Vec2, size: Vec2) -> Self {
-        let bucket = 4.0;
-        let bw = ((size.x / bucket).ceil() as usize).max(1);
-        let bh = ((size.y / bucket).ceil() as usize).max(1);
-        let mut tris = vec![];
-        let mut buckets = vec![vec![]; bw * bh];
-        for (_, s) in list {
-            if let StaticShape::Tris(ts) = s {
-                for t in ts {
-                    let n = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero();
-                    if n == Vec3::ZERO {
-                        continue;
-                    }
-                    let i = tris.len() as u32;
-                    tris.push((*t, n));
-                    let lo = t[0].min(t[1]).min(t[2]);
-                    let hi = t[0].max(t[1]).max(t[2]);
-                    let bx0 = (((lo.x - origin.x) / bucket).floor().max(0.0) as usize).min(bw - 1);
-                    let bx1 = (((hi.x - origin.x) / bucket).floor().max(0.0) as usize).min(bw - 1);
-                    let bz0 = (((lo.z - origin.y) / bucket).floor().max(0.0) as usize).min(bh - 1);
-                    let bz1 = (((hi.z - origin.y) / bucket).floor().max(0.0) as usize).min(bh - 1);
-                    for bz in bz0..=bz1 {
-                        for bx in bx0..=bx1 {
-                            buckets[bz * bw + bx].push(i);
-                        }
-                    }
-                }
-            }
-        }
-        Shapes { list, tris, buckets, bucket, origin, bw, bh }
-    }
-
-    /// Every surface the vertical line through (x, z) crosses, and the height spans where a
-    /// steep wall of a mesh passes within `reach` of it.
-    fn column(&self, x: f32, z: f32, reach: f32, hits: &mut Vec<Hit>, walls: &mut Vec<(f32, f32)>) {
-        hits.clear();
-        walls.clear();
-        let p = Vec2::new(x, z);
-        for (_, s) in self.list {
-            match s {
-                StaticShape::Box { center, rot, half } => {
-                    // a vertical line in the box's space
-                    let inv = rot.inverse();
-                    let o = inv * (Vec3::new(x, center.y, z) - *center);
-                    let d = inv * Vec3::Y;
-                    let (mut t0, mut t1) = (f32::NEG_INFINITY, f32::INFINITY);
-                    let (mut n0, mut n1) = (Vec3::ZERO, Vec3::ZERO);
-                    let mut miss = false;
-                    for i in 0..3 {
-                        if d[i].abs() < 1e-6 {
-                            miss |= o[i].abs() > half[i];
-                            continue;
-                        }
-                        let (a, b) = ((-half[i] - o[i]) / d[i], (half[i] - o[i]) / d[i]);
-                        let mut axis = Vec3::ZERO;
-                        axis[i] = 1.0;
-                        let (near, far, nn, nf) = if a < b { (a, b, -axis, axis) } else { (b, a, axis, -axis) };
-                        if near > t0 {
-                            t0 = near;
-                            n0 = nn;
-                        }
-                        if far < t1 {
-                            t1 = far;
-                            n1 = nf;
-                        }
-                    }
-                    if !miss && t0 <= t1 {
-                        // t grows upwards: t1 is where the line leaves through the top
-                        let top = (*rot * n1).y;
-                        hits.push(Hit { y: center.y + t1, up: true, ny: top.abs() });
-                        hits.push(Hit { y: center.y + t0, up: false, ny: (*rot * n0).y.abs() });
-                    }
-                }
-                StaticShape::Sphere { center, r } => {
-                    let d2 = (p - Vec2::new(center.x, center.z)).length_squared();
-                    if d2 < r * r {
-                        let hh = (r * r - d2).sqrt();
-                        hits.push(Hit { y: center.y + hh, up: true, ny: hh / r });
-                        hits.push(Hit { y: center.y - hh, up: false, ny: hh / r });
-                    }
-                }
-                StaticShape::Height { field, world, inv } => {
-                    let l = inv.transform_point3(Vec3::new(x, 0.0, z));
-                    if field.covers(l.x, l.z) {
-                        let top = world.transform_point3(Vec3::new(l.x, field.height(l.x, l.z), l.z));
-                        let n = field.normal(l.x, l.z);
-                        hits.push(Hit { y: top.y, up: true, ny: n.y });
-                    }
-                }
-                StaticShape::Trunks { field, world, inv } => {
-                    let l = inv.transform_point3(Vec3::new(x, 0.0, z));
-                    let scale = inv.x_axis.truncate().length();
-                    let close = field.trunks.around(l.x, l.z, reach * scale).filter(|t| Vec2::new(l.x - t.foot.x, l.z - t.foot.z).length() < t.radius + reach * scale);
-                    walls.extend(close.map(|t| (world.transform_point3(t.foot).y, world.transform_point3(t.foot + Vec3::Y * t.tall).y)));
-                }
-                StaticShape::Tris(_) => {}
-            }
-        }
-        // mesh triangles near the column
-        let bx = ((x - self.origin.x) / self.bucket).floor();
-        let bz = ((z - self.origin.y) / self.bucket).floor();
-        if bx < 0.0 || bz < 0.0 || bx as usize >= self.bw || bz as usize >= self.bh {
-            return;
-        }
-        for &i in &self.buckets[bz as usize * self.bw + bx as usize] {
-            let (t, n) = &self.tris[i as usize];
-            if n.y.abs() > 0.3 {
-                // a floor or a ceiling: where the vertical line pierces it
-                let (a, b, c) = (Vec2::new(t[0].x, t[0].z), Vec2::new(t[1].x, t[1].z), Vec2::new(t[2].x, t[2].z));
-                let area = (b - a).perp_dot(c - a);
-                if area.abs() < 1e-9 {
-                    continue;
-                }
-                let u = (b - p).perp_dot(c - p) / area;
-                let v = (c - p).perp_dot(a - p) / area;
-                let w = 1.0 - u - v;
-                if u >= -1e-5 && v >= -1e-5 && w >= -1e-5 {
-                    let y = t[0].y * u + t[1].y * v + t[2].y * w;
-                    hits.push(Hit { y, up: n.y > 0.0, ny: n.y.abs() });
-                }
-            } else {
-                // a wall: blocks the heights it spans when it passes close to the column
-                let (lo, hi) = (t[0].y.min(t[1].y).min(t[2].y), t[0].y.max(t[1].y).max(t[2].y));
-                let close = [(0, 1), (1, 2), (2, 0)].iter().any(|&(i, j)| {
-                    let (a, b) = (Vec2::new(t[i].x, t[i].z), Vec2::new(t[j].x, t[j].z));
-                    let ab = b - a;
-                    let k = ((p - a).dot(ab) / ab.length_squared().max(1e-9)).clamp(0.0, 1.0);
-                    (a + ab * k).distance(p) <= reach
-                });
-                if close {
-                    walls.push((lo, hi));
-                }
-            }
-        }
-    }
-}
-
-/// Whether a point is inside a solid box or sphere (the floor under a crate is not walkable).
-fn inside_solid(list: &[(u64, StaticShape)], q: Vec3) -> bool {
-    list.iter().any(|(_, s)| match s {
-        StaticShape::Box { center, rot, half } => {
-            let l = rot.inverse() * (q - *center);
-            l.x.abs() < half.x && l.y.abs() < half.y && l.z.abs() < half.z
-        }
-        StaticShape::Sphere { center, r } => q.distance(*center) < *r,
-        _ => false,
-    })
+fn block_of(c: Key) -> (Key, usize) {
+    ((c.0.div_euclid(SIDE), c.1.div_euclid(SIDE)), (c.1.rem_euclid(SIDE) * SIDE + c.0.rem_euclid(SIDE)) as usize)
 }
 
 impl NavMesh {
     /// Bakes the walkable area of the scene's static colliders.
+    #[cfg(test)]
     pub fn bake(scene: &Scene, s: &NavSettings) -> NavMesh {
-        let list = crate::physics::static_shapes(scene);
-        let cell = s.cell.clamp(0.1, 4.0);
-        // area: everything solid, seen from above
-        let (mut lo, mut hi) = (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY));
-        let mut grow = |p: Vec3| {
-            lo = lo.min(Vec2::new(p.x, p.z));
-            hi = hi.max(Vec2::new(p.x, p.z));
+        crate::navbake::bake(scene, s)
+    }
+
+    pub fn of(blocks: &HashMap<Key, Arc<Block>>, cell: f32, step: f32) -> NavMesh {
+        static VERSION: AtomicU64 = AtomicU64::new(1);
+        let mut keys: Vec<Key> = blocks.keys().copied().collect();
+        keys.sort_unstable();
+        let slots: HashMap<Key, u32> = keys.iter().copied().zip(0..).collect();
+        let around = |k: &Key| std::array::from_fn(|i| slots.get(&(k.0 + i as i32 % 3 - 1, k.1 + i as i32 / 3 - 1)).copied().unwrap_or(NONE));
+        let blocks: Vec<Arc<Block>> = keys.iter().map(|k| blocks[k].clone()).collect();
+        let sums = |n: fn(&Block) -> u32| {
+            let mut sum = 0;
+            std::iter::once(0).chain(blocks.iter().map(|b| (sum += n(b), sum).1)).collect::<Vec<u32>>()
         };
-        for (_, sh) in &list {
-            match sh {
-                StaticShape::Box { center, rot, half } => {
-                    for i in 0..8 {
-                        let c = Vec3::new(if i & 1 == 0 { -1.0 } else { 1.0 }, if i & 2 == 0 { -1.0 } else { 1.0 }, if i & 4 == 0 { -1.0 } else { 1.0 });
-                        grow(*center + *rot * (*half * c));
-                    }
-                }
-                StaticShape::Sphere { center, r } => {
-                    grow(*center - Vec3::splat(*r));
-                    grow(*center + Vec3::splat(*r));
-                }
-                StaticShape::Tris(ts) => ts.iter().flatten().for_each(|v| grow(*v)),
-                // (they are on their terrain)
-                StaticShape::Trunks { .. } => {}
-                StaticShape::Height { field, world, .. } => {
-                    for (x, z) in [(-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)] {
-                        grow(world.transform_point3(Vec3::new(field.size.x * x, 0.0, field.size.y * z)));
-                    }
-                }
-            }
-        }
-        if !lo.is_finite() {
-            return NavMesh { cell, step: s.step, ..Default::default() };
-        }
-        let w = (((hi.x - lo.x) / cell).ceil() as usize).clamp(1, MAX_SIDE);
-        let h = (((hi.y - lo.y) / cell).ceil() as usize).clamp(1, MAX_SIDE);
-        let cell = cell.max((hi.x - lo.x) / w as f32).max((hi.y - lo.y) / h as f32);
-        let shapes = Shapes::new(&list, lo, hi - lo + Vec2::splat(cell));
-        let min_ny = s.max_slope.clamp(0.0, 89.0).to_radians().cos();
-        let mut spots = vec![vec![]; w * h];
-        let (mut hits, mut walls) = (vec![], vec![]);
-        for z in 0..h {
-            for x in 0..w {
-                let (px, pz) = (lo.x + (x as f32 + 0.5) * cell, lo.y + (z as f32 + 0.5) * cell);
-                shapes.column(px, pz, cell * 0.5 + s.agent_radius * 0.5, &mut hits, &mut walls);
-                hits.sort_by(|a, b| b.y.total_cmp(&a.y));
-                let column = &mut spots[z * w + x];
-                for (i, f) in hits.iter().enumerate() {
-                    if !f.up || f.ny < min_ny {
-                        continue;
-                    }
-                    // free height: nothing above within the agent's height
-                    let room = hits[..i].iter().all(|o| o.y >= f.y + s.agent_height || o.y <= f.y + 0.02);
-                    let walled = walls.iter().any(|(a, b)| *b > f.y + s.step && *a < f.y + s.agent_height);
-                    if room && !walled && !inside_solid(&list, Vec3::new(px, f.y + 0.1, pz)) {
-                        if column.iter().all(|y: &f32| (y - f.y).abs() > s.agent_height * 0.5) {
-                            column.push(f.y);
-                        }
-                    }
-                    if column.len() >= MAX_LAYERS {
-                        break;
-                    }
-                }
-            }
-        }
-        let mut nav = NavMesh { origin: lo, cell, w, h, spots, step: s.step };
-        nav.erode(s.agent_radius);
-        // drop specks no one can walk around on (tops of posts, gaps between crates)
-        nav.prune((2.0 / (cell * cell)).ceil() as usize);
-        nav
-    }
-
-    /// Removes the spots closer than `radius` to an edge (a wall, a drop, the end of the area).
-    fn erode(&mut self, radius: f32) {
-        let passes = (radius / self.cell).round() as usize;
-        for _ in 0..passes {
-            let mut keep = self.spots.clone();
-            for z in 0..self.h {
-                for x in 0..self.w {
-                    let i = z * self.w + x;
-                    keep[i].retain(|y| {
-                        [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)].iter().all(|(dx, dz)| self.spot_near((x as i32 + dx, z as i32 + dz), *y).is_some())
-                    });
-                }
-            }
-            self.spots = keep;
+        NavMesh {
+            cell,
+            step,
+            version: VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            around: keys.iter().map(around).collect(),
+            spots: sums(|b| b.heights.len() as u32),
+            parts: sums(|b| b.parts as u32),
+            keys,
+            blocks,
+            slots,
+            links: HashMap::new(),
+            link_ways: HashMap::new(),
         }
     }
 
-    /// Removes groups of connected spots smaller than `min` spots.
-    fn prune(&mut self, min: usize) {
-        let key = |n: Node| n.0 * MAX_LAYERS + n.1 as usize;
-        let mut seen = vec![false; self.spots.len() * MAX_LAYERS];
-        let mut remove = vec![];
+    /// Adds the ways that somebody made. (Ends that are not near the walkable area join nothing.)
+    pub fn join(&mut self, links: &[Link]) {
+        for l in links {
+            let (Some((a, p)), Some((b, q))) = (self.nearest(l.from, LINK_REACH), self.nearest(l.to, LINK_REACH)) else { continue };
+            let cost = p.distance(q) / self.cell * 1.5 + 2.0;
+            for (a, b) in [(a, b), (b, a)].into_iter().take(1 + l.both_ways as usize).filter(|(a, b)| a != b) {
+                self.links.entry(a).or_default().push((b, cost));
+                let (a, b) = (self.part_of(a), self.part_of(b));
+                self.link_ways.entry(a).or_default().push(b);
+            }
+        }
+    }
+
+    /// A block without the groups of connected spots smaller than `least`, and with its parts.
+    pub fn without_specks(&self, key: Key, least: usize) -> Block {
+        let Some(slot) = self.slot(key) else { return Block::default() };
+        let old = &self.blocks[slot as usize];
+        // the parts: every spot points at another one of its part, up to the first of them
+        let mut up: Vec<u16> = (0..old.heights.len() as u16).collect();
+        fn top(up: &mut [u16], mut i: u16) -> u16 {
+            while up[i as usize] != i {
+                up[i as usize] = up[up[i as usize] as usize];
+                i = up[i as usize];
+            }
+            i
+        }
         let mut near = vec![];
-        for i in 0..self.spots.len() {
-            for l in 0..self.spots[i].len() {
-                let start = (i, l as u8);
-                if seen[key(start)] {
-                    continue;
-                }
-                seen[key(start)] = true;
-                let mut group = vec![start];
-                let mut k = 0;
-                while k < group.len() {
-                    self.neighbours(group[k], &mut near);
-                    for &(m, _) in &near {
-                        if !seen[key(m)] {
-                            seen[key(m)] = true;
-                            group.push(m);
-                        }
-                    }
-                    k += 1;
-                }
-                if group.len() < min {
-                    remove.extend(group);
-                }
+        for n in self.spots_of(slot) {
+            self.neighbours(n, &mut near);
+            for (m, _) in near.iter().filter(|(m, _)| m.0 == slot) {
+                let (a, b) = (top(&mut up, n.1), top(&mut up, m.1));
+                up[a.max(b) as usize] = a.min(b);
             }
         }
-        // highest layer index first, so the indices of the others stay valid
-        remove.sort_by(|a, b| b.1.cmp(&a.1));
-        for (i, l) in remove {
-            self.spots[i].remove(l as usize);
+        let tops: Vec<u16> = (0..up.len() as u16).map(|i| top(&mut up, i)).collect();
+        let mut sizes = vec![0; up.len()];
+        tops.iter().for_each(|t| sizes[*t as usize] += 1);
+        // the small ones may go on in the next blocks
+        let mut number: Vec<Option<u16>> = vec![None; up.len()];
+        let mut b = Block::default();
+        for (i, t) in tops.iter().enumerate().filter(|(i, t)| *i == **t as usize) {
+            if sizes[i] >= least || self.at_least((slot, *t), least) {
+                number[i] = Some(b.parts);
+                b.parts += 1;
+            }
         }
+        b.first.push(0);
+        for c in 0..(SIDE * SIDE) as usize {
+            for i in old.spots(c) {
+                if let Some(part) = number[tops[i] as usize] {
+                    b.heights.push(old.heights[i]);
+                    b.columns.push(c as u16);
+                    b.part.push(part);
+                }
+            }
+            b.first.push(b.heights.len() as u16);
+        }
+        b
     }
 
-    fn index(&self, c: (i32, i32)) -> Option<usize> {
-        (c.0 >= 0 && c.1 >= 0 && (c.0 as usize) < self.w && (c.1 as usize) < self.h).then(|| c.1 as usize * self.w + c.0 as usize)
+    /// Whether one can walk from a spot to so many others.
+    fn at_least(&self, from: Spot, least: usize) -> bool {
+        let (mut group, mut near) = (vec![from], vec![]);
+        let mut k = 0;
+        while k < group.len() && group.len() < least {
+            self.neighbours(group[k], &mut near);
+            for (m, _) in &near {
+                if !group.contains(m) {
+                    group.push(*m);
+                }
+            }
+            k += 1;
+        }
+        group.len() >= least
+    }
+
+    /// A block with the ways from it to others.
+    pub fn with_ways(&self, key: Key, leaps: Vec<Leap>) -> Block {
+        let Some(slot) = self.slot(key) else { return Block::default() };
+        let mut b = Block::clone(&self.blocks[slot as usize]);
+        let mut near = vec![];
+        for n in self.spots_of(slot) {
+            let c = b.columns[n.1 as usize] as i32;
+            let inside = |v: i32| v > 0 && v < SIDE - 1;
+            if inside(c % SIDE) && inside(c / SIDE) {
+                continue;
+            }
+            self.neighbours(n, &mut near);
+            for (m, _) in near.iter().filter(|(m, _)| m.0 != slot) {
+                b.ways.push((b.part[n.1 as usize], self.key(m.0), self.blocks[m.0 as usize].part[m.1 as usize]));
+            }
+        }
+        for l in &leaps {
+            let Some(to) = self.slot(l.to.0) else { continue };
+            b.ways.push((b.part[l.from as usize], l.to.0, self.blocks[to as usize].part[l.to.1 as usize]));
+        }
+        b.ways.sort_unstable();
+        b.ways.dedup();
+        b.leaps = leaps;
+        b
+    }
+
+    pub fn slot(&self, key: Key) -> Option<u32> {
+        self.slots.get(&key).copied()
+    }
+
+    pub fn key(&self, slot: u32) -> Key {
+        self.keys[slot as usize]
+    }
+
+    pub fn spots_of(&self, slot: u32) -> impl Iterator<Item = Spot> {
+        (0..self.blocks[slot as usize].heights.len() as u16).map(move |i| (slot, i))
+    }
+
+    fn number(&self, n: Spot) -> usize {
+        self.spots[n.0 as usize] as usize + n.1 as usize
+    }
+
+    fn part_of(&self, n: Spot) -> u32 {
+        self.parts[n.0 as usize] + self.blocks[n.0 as usize].part[n.1 as usize] as u32
+    }
+
+    /// The column and the height of a spot.
+    pub fn place(&self, n: Spot) -> (Key, f32) {
+        let (b, k) = (&self.blocks[n.0 as usize], self.keys[n.0 as usize]);
+        let c = b.columns[n.1 as usize] as i32;
+        ((k.0 * SIDE + c % SIDE, k.1 * SIDE + c / SIDE), b.heights[n.1 as usize])
+    }
+
+    fn point(&self, n: Spot) -> Vec3 {
+        let (c, y) = self.place(n);
+        Vec3::new((c.0 as f32 + 0.5) * self.cell, y, (c.1 as f32 + 0.5) * self.cell)
+    }
+
+    fn column_of(&self, p: Vec3) -> Key {
+        ((p.x / self.cell).floor() as i32, (p.z / self.cell).floor() as i32)
+    }
+
+    /// The spots of a column, with their heights.
+    pub fn floors_at(&self, c: Key) -> impl Iterator<Item = (Spot, f32)> + '_ {
+        let (key, column) = block_of(c);
+        self.slot(key).into_iter().flat_map(move |s| {
+            let b = &self.blocks[s as usize];
+            b.spots(column).map(move |i| ((s, i as u16), b.heights[i]))
+        })
     }
 
     /// The floor of column `c` reachable from height `y` by one step.
-    fn spot_near(&self, c: (i32, i32), y: f32) -> Option<u8> {
-        let i = self.index(c)?;
-        self.spots[i].iter().position(|h| (h - y).abs() <= self.step).map(|l| l as u8)
+    pub fn spot_near(&self, c: Key, y: f32) -> Option<(Spot, f32)> {
+        self.floors_at(c).find(|(_, h)| (h - y).abs() <= self.step)
     }
 
-    fn column_of(&self, p: Vec3) -> (i32, i32) {
-        (((p.x - self.origin.x) / self.cell).floor() as i32, ((p.z - self.origin.y) / self.cell).floor() as i32)
+    /// The same, for a column of a block or right beside it.
+    fn beside(&self, slot: u32, x: i32, z: i32, y: f32) -> Option<Spot> {
+        let (i, x, z) = ((x >= 0) as usize + (x >= SIDE) as usize + 3 * ((z >= 0) as usize + (z >= SIDE) as usize), x & (SIDE - 1), z & (SIDE - 1));
+        let slot = if i == 4 { slot } else { self.around[slot as usize][i] };
+        let b = self.blocks.get(slot as usize)?;
+        b.spots((z * SIDE + x) as usize).find(|i| (b.heights[*i] - y).abs() <= self.step).map(|i| (slot, i as u16))
     }
 
-    fn point(&self, n: Node) -> Vec3 {
-        let (x, z) = (n.0 % self.w, n.0 / self.w);
-        Vec3::new(self.origin.x + (x as f32 + 0.5) * self.cell, self.spots[n.0][n.1 as usize], self.origin.y + (z as f32 + 0.5) * self.cell)
+    #[cfg(test)]
+    pub fn blocks_count(&self) -> usize {
+        self.blocks.len()
+    }
+
+    #[cfg(test)]
+    pub fn same(&self, o: &NavMesh) -> bool {
+        (self.cell, &self.keys, &self.blocks) == (o.cell, &o.keys, &o.blocks)
+    }
+
+    /// How many blocks are the very same in another one.
+    #[cfg(test)]
+    pub fn shared_with(&self, o: &NavMesh) -> usize {
+        self.keys.iter().zip(&self.blocks).filter(|(k, b)| o.slot(**k).is_some_and(|s| Arc::ptr_eq(b, &o.blocks[s as usize]))).count()
     }
 
     /// Number of walkable spots.
     pub fn count(&self) -> usize {
-        self.spots.iter().map(|s| s.len()).sum()
+        self.spots.last().map_or(0, |n| *n as usize)
     }
 
-    /// Every walkable spot (for drawing).
-    pub fn points(&self) -> impl Iterator<Item = Vec3> + '_ {
-        self.spots.iter().enumerate().flat_map(move |(i, s)| (0..s.len()).map(move |l| self.point((i, l as u8))))
+    /// Every walkable spot of the blocks near a place (for drawing).
+    pub fn points(&self, eye: Vec3, far: f32) -> impl Iterator<Item = Vec3> + '_ {
+        self.near_blocks(eye, far).flat_map(|s| self.spots_of(s).map(|n| self.point(n)))
     }
 
-    /// The walkable spot nearest to `p` (searching up to `reach` metres around it).
-    pub fn nearest(&self, p: Vec3, reach: f32) -> Option<(Node, Vec3)> {
+    /// The leaps that begin in the blocks near a place (for drawing).
+    pub fn leaps(&self, eye: Vec3, far: f32) -> impl Iterator<Item = (Vec3, Vec3)> + '_ {
+        self.near_blocks(eye, far).flat_map(move |s| {
+            self.blocks[s as usize].leaps.iter().filter_map(move |l| Some((self.point((s, l.from)), self.point((self.slot(l.to.0)?, l.to.1)))))
+        })
+    }
+
+    fn near_blocks(&self, eye: Vec3, far: f32) -> impl Iterator<Item = u32> + '_ {
+        let size = self.cell * SIDE as f32;
+        let eye = Vec2::new(eye.x, eye.z);
+        let near = move |k: &Key| {
+            let lo = Vec2::new(k.0 as f32, k.1 as f32) * size;
+            eye.clamp(lo, lo + size).distance(eye) <= far
+        };
+        self.keys.iter().zip(0..).filter(move |(k, _)| near(k)).map(|(_, s)| s)
+    }
+
+    /// The walkable spot nearest to `p` (searching up to `reach` metres around it), and the place
+    /// of it to go to: `p` itself where that is walkable.
+    pub fn nearest(&self, p: Vec3, reach: f32) -> Option<(Spot, Vec3)> {
         let c = self.column_of(p);
         let r = (reach / self.cell).ceil() as i32;
-        let mut best: Option<(f32, Node)> = None;
+        let mut best: Option<(f32, Spot)> = None;
         for dz in -r..=r {
             for dx in -r..=r {
-                let Some(i) = self.index((c.0 + dx, c.1 + dz)) else { continue };
-                for (l, y) in self.spots[i].iter().enumerate() {
-                    let q = self.point((i, l as u8));
+                for (n, y) in self.floors_at((c.0 + dx, c.1 + dz)) {
+                    let q = if (dx, dz) == (0, 0) { p } else { self.point(n) };
                     // prefer the floor at the point's own height
                     let d = Vec2::new(q.x - p.x, q.z - p.z).length() + (y - p.y).abs() * 2.0;
                     if (y - p.y).abs() < 3.0 && best.map(|b| d < b.0).unwrap_or(true) {
-                        best = Some((d, (i, l as u8)));
+                        best = Some((d, n));
                     }
                 }
             }
@@ -425,30 +456,60 @@ impl NavMesh {
                 break;
             }
         }
-        best.map(|(_, n)| (n, self.point(n)))
+        let (_, n) = best?;
+        let (at, y) = self.place(n);
+        Some((n, if at == c { Vec3::new(p.x, y, p.z) } else { self.point(n) }))
     }
 
     /// Height of the walkable floor under `p` (the one closest to its height).
     pub fn height_at(&self, p: Vec3) -> Option<f32> {
-        let i = self.index(self.column_of(p))?;
-        self.spots[i].iter().copied().min_by(|a, b| (a - p.y).abs().total_cmp(&(b - p.y).abs())).filter(|y| (y - p.y).abs() < 2.0)
+        self.floors_at(self.column_of(p)).map(|(_, y)| y).min_by(|a, b| (a - p.y).abs().total_cmp(&(b - p.y).abs())).filter(|y| (y - p.y).abs() < 2.0)
     }
 
-    fn neighbours(&self, n: Node, out: &mut Vec<(Node, f32)>) {
+    /// Where one can step to from a spot.
+    fn neighbours(&self, n: Spot, out: &mut Vec<(Spot, f32)>) {
         out.clear();
-        let (x, z) = ((n.0 % self.w) as i32, (n.0 / self.w) as i32);
-        let y = self.spots[n.0][n.1 as usize];
-        for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)] {
-            let Some(l) = self.spot_near((x + dx, z + dz), y) else { continue };
-            if dx != 0 && dz != 0 {
-                // no cutting corners past a wall
-                if self.spot_near((x + dx, z), y).is_none() || self.spot_near((x, z + dz), y).is_none() {
-                    continue;
-                }
+        let b = &self.blocks[n.0 as usize];
+        let c = b.columns[n.1 as usize] as i32;
+        let (x, z, y) = (c % SIDE, c / SIDE, b.heights[n.1 as usize]);
+        let at = |dx: i32, dz: i32| self.beside(n.0, x + dx, z + dz, y);
+        let sides = [(-1, 0), (1, 0), (0, -1), (0, 1)].map(|(dx, dz)| at(dx, dz));
+        out.extend(sides.iter().flatten().map(|m| (*m, 1.0)));
+        for (dx, dz) in [(-1, -1), (1, -1), (-1, 1), (1, 1)] {
+            // no cutting corners past a wall
+            if sides[(dx > 0) as usize].is_some() && sides[2 + (dz > 0) as usize].is_some() {
+                out.extend(at(dx, dz).map(|m| (m, std::f32::consts::SQRT_2)));
             }
-            let i = self.index((x + dx, z + dz)).unwrap();
-            out.push(((i, l), if dx != 0 && dz != 0 { std::f32::consts::SQRT_2 } else { 1.0 }));
         }
+    }
+
+    /// Where one can jump to from a spot.
+    fn leaps_from(&self, n: Spot, out: &mut Vec<(Spot, f32)>) {
+        let leaps = self.blocks[n.0 as usize].leaps_from(n.1);
+        out.extend(leaps.iter().filter_map(|l| Some(((self.slot(l.to.0)?, l.to.1), l.cost))));
+        out.extend(self.links.get(&n).into_iter().flatten());
+    }
+
+    /// Whether there may be a way, without looking for it: from part to part of the blocks.
+    fn may_reach(&self, from: Spot, to: Spot) -> bool {
+        let goal = self.part_of(to);
+        let mut seen = HashSet::from([self.part_of(from)]);
+        let mut next = vec![(from.0, self.blocks[from.0 as usize].part[from.1 as usize])];
+        while let Some((slot, part)) = next.pop() {
+            let number = self.parts[slot as usize] + part as u32;
+            if number == goal {
+                return true;
+            }
+            let b = &self.blocks[slot as usize];
+            let first = b.ways.partition_point(|w| w.0 < part);
+            let ways = b.ways[first..].iter().take_while(|w| w.0 == part).filter_map(|w| Some((self.slot(w.1)?, w.2)));
+            let links = self.link_ways.get(&number).into_iter().flatten().map(|p| {
+                let slot = self.parts.partition_point(|first| first <= p) - 1;
+                (slot as u32, (p - self.parts[slot]) as u16)
+            });
+            next.extend(ways.chain(links).filter(|(s, p)| seen.insert(self.parts[*s as usize] + *p as u32)));
+        }
+        false
     }
 
     /// A walk in a straight line from `a` to `b` stays on connected floors and ends on `b`'s
@@ -469,7 +530,7 @@ impl NavMesh {
                 return false;
             }
             match self.spot_near(c, y) {
-                Some(l) => y = self.spots[self.index(c).unwrap()][l as usize],
+                Some((_, h)) => y = h,
                 None => return false,
             }
             col = c;
@@ -477,16 +538,24 @@ impl NavMesh {
         (y - b.y).abs() < 0.05
     }
 
-    /// A path over the walkable area from `from` to `to`: corner points, the first being the
-    /// start and the last the goal (moved onto the walkable area). `None` when unreachable.
+    /// The corner points of a path over the walkable area from `from` to `to`. `None` when
+    /// unreachable.
     pub fn find_path(&self, from: Vec3, to: Vec3) -> Option<Vec<Vec3>> {
+        self.find_way(from, to).map(|w| w.points)
+    }
+
+    /// The same, and where it goes through the air.
+    pub fn find_way(&self, from: Vec3, to: Vec3) -> Option<Way> {
         let (start, sp) = self.nearest(from, 3.0)?;
         let (goal, gp) = self.nearest(to, 3.0)?;
         if start == goal {
-            return Some(vec![sp, gp]);
+            return Some(Way { points: vec![sp, gp], leaps: vec![] });
+        }
+        if !self.may_reach(start, goal) {
+            return None;
         }
         #[derive(PartialEq)]
-        struct Open(f32, f32, Node);
+        struct Open(f32, f32, Spot);
         impl Eq for Open {}
         impl Ord for Open {
             fn cmp(&self, o: &Self) -> Ordering {
@@ -501,7 +570,7 @@ impl NavMesh {
         struct Scratch {
             stamp: Vec<u32>,
             cost: Vec<f32>,
-            came: Vec<u32>,
+            came: Vec<Spot>,
             gen: u32,
         }
         thread_local! {
@@ -509,20 +578,20 @@ impl NavMesh {
                 std::cell::RefCell::new(Scratch { stamp: Vec::new(), cost: Vec::new(), came: Vec::new(), gen: 0 })
             };
         }
-        let key = |n: Node| n.0 * MAX_LAYERS + n.1 as usize;
-        let size = self.spots.len() * MAX_LAYERS;
+        const NOWHERE: Spot = (NONE, 0);
+        let size = self.count();
         let target = self.point(goal);
-        let guess = |n: Node| {
+        let guess = |n: Spot| {
             let p = self.point(n);
             let (dx, dz) = ((p.x - target.x).abs() / self.cell, (p.z - target.z).abs() / self.cell);
             dx.max(dz) + (std::f32::consts::SQRT_2 - 1.0) * dx.min(dz)
         };
-        let cells = SCRATCH.with(|cell| {
+        let spots = SCRATCH.with(|cell| {
             let mut sc = cell.borrow_mut();
             if sc.stamp.len() < size {
                 sc.stamp.resize(size, 0);
                 sc.cost.resize(size, f32::INFINITY);
-                sc.came.resize(size, u32::MAX);
+                sc.came.resize(size, NOWHERE);
             }
             sc.gen = sc.gen.wrapping_add(1);
             if sc.gen == 0 {
@@ -531,17 +600,15 @@ impl NavMesh {
             }
             let gen = sc.gen;
             let mut open = BinaryHeap::new();
-            let sk = key(start);
-            sc.stamp[sk] = gen;
-            sc.cost[sk] = 0.0;
-            sc.came[sk] = u32::MAX;
+            let first = self.number(start);
+            (sc.stamp[first], sc.cost[first], sc.came[first]) = (gen, 0.0, NOWHERE);
             open.push(Open(guess(start), 0.0, start));
             let mut near = vec![];
             let mut found = false;
             let mut budget = 400_000;
             while let Some(Open(_, g, n)) = open.pop() {
-                let nk = key(n);
-                if sc.stamp[nk] == gen && g > sc.cost[nk] + 1e-5 {
+                let k = self.number(n);
+                if sc.stamp[k] == gen && g > sc.cost[k] + 1e-5 {
                     continue;
                 }
                 if n == goal {
@@ -553,14 +620,13 @@ impl NavMesh {
                     return None;
                 }
                 self.neighbours(n, &mut near);
+                self.leaps_from(n, &mut near);
                 for &(m, step) in &near {
-                    let mk = key(m);
+                    let mk = self.number(m);
                     let c = g + step;
                     let cur = if sc.stamp[mk] == gen { sc.cost[mk] } else { f32::INFINITY };
                     if c < cur {
-                        sc.stamp[mk] = gen;
-                        sc.cost[mk] = c;
-                        sc.came[mk] = nk as u32;
+                        (sc.stamp[mk], sc.cost[mk], sc.came[mk]) = (gen, c, n);
                         open.push(Open(c + guess(m), c, m));
                     }
                 }
@@ -568,29 +634,43 @@ impl NavMesh {
             if !found {
                 return None;
             }
-            let mut cells = vec![goal];
-            let mut k = key(goal);
-            while sc.stamp[k] == gen && sc.came[k] != u32::MAX {
-                k = sc.came[k] as usize;
-                cells.push((k / MAX_LAYERS, (k % MAX_LAYERS) as u8));
+            let mut spots = vec![goal];
+            let mut n = sc.came[self.number(goal)];
+            while n != NOWHERE {
+                spots.push(n);
+                n = sc.came[self.number(n)];
             }
-            cells.reverse();
-            Some(cells)
+            spots.reverse();
+            Some(spots)
         })?;
-        let raw: Vec<Vec3> = cells.iter().map(|n| self.point(*n)).collect();
-        // straighten: from each corner, go to the farthest point still in plain sight
-        let mut path = vec![sp];
+        let raw: Vec<Vec3> = spots.iter().map(|n| self.point(*n)).collect();
+        let mut near = vec![];
+        let mut leaps = vec![];
+        for (i, w) in spots.windows(2).enumerate() {
+            self.neighbours(w[0], &mut near);
+            if near.iter().all(|(m, _)| *m != w[1]) {
+                leaps.push(i);
+            }
+        }
+        // straighten: from each corner, go to the farthest point still in plain sight, and no
+        // farther than the next leap
+        let mut way = Way { points: vec![sp], leaps: vec![] };
         let mut i = 0;
         while i < raw.len() - 1 {
-            let mut j = raw.len() - 1;
+            let leap = leaps.iter().copied().find(|l| *l >= i);
+            let mut j = leap.unwrap_or(raw.len() - 1);
+            if leap == Some(i) {
+                way.leaps.push(way.points.len() - 1);
+                j = i + 1;
+            }
             while j > i + 1 && !self.clear(raw[i], raw[j]) {
                 j -= 1;
             }
-            path.push(raw[j]);
+            way.points.push(raw[j]);
             i = j;
         }
-        *path.last_mut().unwrap() = gp;
-        Some(path)
+        *way.points.last_mut().unwrap() = gp;
+        Some(way)
     }
 }
 
@@ -622,12 +702,59 @@ pub struct AgentState {
     /// Follows this entity, finding a new path when it moves.
     pub chase: Option<u64>,
     pub path: Vec<Vec3>,
+    /// Which corners of the path begin a leap to the next one.
+    pub leaps: Vec<usize>,
     pub next: usize,
     pub repath: f32,
+    /// The walkable area that the path was found in.
+    pub version: u64,
     /// The goal could not be reached.
     pub blocked: bool,
     pub velocity: Vec3,
+    pub flight: Option<Flight>,
 }
+
+/// On the way through the air.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Flight {
+    from: Vec3,
+    to: Vec3,
+    /// How long it lasted already, and how long it lasts in all.
+    time: f32,
+    total: f32,
+    /// The speed upwards at the start, and how much of it is lost each second.
+    up: f32,
+    pull: f32,
+}
+
+impl Flight {
+    fn new(from: Vec3, to: Vec3, gravity: f32) -> Flight {
+        let pull = if gravity < -0.5 { -gravity } else { 9.81 };
+        let rise = to.y - from.y;
+        // a low hop to come down, a higher one to go far or up
+        let top = rise.max(0.0) + 0.2 + if rise > -0.5 { 0.1 + 0.08 * Vec2::new(to.x - from.x, to.z - from.z).length() } else { 0.0 };
+        let up = (2.0 * pull * top).sqrt();
+        Flight { from, to, time: 0.0, total: up / pull + (2.0 * (top - rise) / pull).sqrt(), up, pull }
+    }
+
+    /// Where who has no body is.
+    fn place(&self) -> Vec3 {
+        let mut p = self.from.lerp(self.to, (self.time / self.total).min(1.0));
+        p.y = if self.time < self.total { self.from.y + self.up * self.time - self.pull * self.time * self.time * 0.5 } else { self.to.y };
+        p
+    }
+}
+
+/// What happened to an agent.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Happened {
+    Arrived,
+    /// It jumps to a place, and will be in the air for some seconds.
+    Leapt(Vec3, f32),
+}
+
+/// Paths looked for in one frame, at most.
+const PLANS: usize = 8;
 
 fn d_speed() -> f32 {
     3.5
@@ -651,10 +778,22 @@ impl NavAgent {
     }
 }
 
+/// Turns to face a direction (forward is -Z), smoothly.
+fn face(e: &mut crate::scene::Entity, way: Vec3, dt: f32) {
+    if way.x * way.x + way.z * way.z > 1e-4 {
+        let want = (-way.x).atan2(-way.z).to_degrees();
+        let diff = (want - e.rotation.y + 540.0).rem_euclid(360.0) - 180.0;
+        e.rotation.y += diff * (dt * 10.0).min(1.0);
+    }
+}
+
 /// Moves every agent with a goal one step: plans a path when needed, walks to the next corner,
-/// keeps apart from other agents, turns to face its way. Returns the agents that arrived.
-pub fn step_agents(scene: &mut Scene, nav: &NavMesh, dt: f32) -> Vec<u64> {
-    let mut arrived = vec![];
+/// jumps where the path does, keeps apart from other agents, turns to face its way.
+pub fn step_agents(scene: &mut Scene, nav: &NavMesh, dt: f32) -> Vec<(u64, Happened)> {
+    let mut happened = vec![];
+    let mut plans = PLANS;
+    let gravity = scene.gravity;
+    let flat = |v: Vec3| Vec3::new(v.x, 0.0, v.z);
     // positions of every agent, for keeping apart
     let others: Vec<(u64, Vec3, f32)> = scene
         .entities
@@ -676,39 +815,75 @@ pub fn step_agents(scene: &mut Scene, nav: &NavMesh, dt: f32) -> Vec<u64> {
             a.state.velocity = Vec3::ZERO;
             continue;
         };
+        // in the air there is nothing to decide
+        if let Some(f) = &mut a.state.flight {
+            f.time += dt;
+            let left = f.total - f.time;
+            let landed;
+            if let Some(p) = e.physics.as_mut().filter(|_| dynamic) {
+                let v = flat(f.to - pos) / left.max(dt * 4.0).max(0.05);
+                (p.velocity.x, p.velocity.z) = (v.x, v.z);
+                if !p.use_gravity {
+                    p.velocity.y = f.up - f.pull * f.time;
+                }
+                landed = (f.time > f.total * 0.5 && p.grounded) || f.time > f.total + 1.0;
+            } else {
+                landed = left <= 0.0;
+                if let Some(inv) = crate::scene::inverse_of(parent) {
+                    e.position = inv.transform_point3(f.place());
+                }
+            }
+            let (from, to) = (f.from, f.to);
+            a.state.velocity = flat(to - from) / f.total;
+            if landed {
+                a.state.flight = None;
+                if flat(to - pos).length() > 1.0 {
+                    // it fell somewhere else
+                    a.state.path.clear();
+                }
+            }
+            if a.turn {
+                face(e, to - from, dt);
+            }
+            continue;
+        }
         a.state.repath -= dt;
         let goal_moved = a.state.path.last().map(|l| Vec2::new(l.x - goal.x, l.z - goal.z).length() > 0.75 || (l.y - goal.y).abs() > 2.0).unwrap_or(true);
-        if a.state.path.is_empty() || (goal_moved && a.state.repath <= 0.0) {
+        // (the way to where nobody gets is looked for again now and then, not in every frame)
+        let new = a.state.path.is_empty() && !a.state.blocked;
+        if plans > 0 && (new || ((goal_moved || a.state.version != nav.version) && a.state.repath <= 0.0)) {
+            plans -= 1;
             a.state.repath = 0.4;
-            match nav.find_path(pos, goal) {
-                Some(p) => {
-                    a.state.path = p;
-                    a.state.next = 1;
+            a.state.version = nav.version;
+            match nav.find_way(pos, goal) {
+                Some(way) => {
+                    a.state.path = way.points;
+                    // (one that begins with a leap begins where the leap does)
+                    a.state.next = 1 - way.leaps.contains(&0) as usize;
+                    a.state.leaps = way.leaps;
                     a.state.blocked = false;
                 }
                 None => {
                     a.state.blocked = true;
                     a.state.path.clear();
-                    a.state.velocity = Vec3::ZERO;
-                    if dynamic {
-                        if let Some(p) = &mut e.physics {
-                            p.velocity.x = 0.0;
-                            p.velocity.z = 0.0;
-                        }
-                    }
-                    continue;
                 }
             }
         }
-        let end = *a.state.path.last().unwrap();
-        let flat = |v: Vec3| Vec3::new(v.x, 0.0, v.z);
+        let Some(&end) = a.state.path.last() else {
+            a.state.velocity = Vec3::ZERO;
+            if let Some(p) = e.physics.as_mut().filter(|_| dynamic) {
+                p.velocity.x = 0.0;
+                p.velocity.z = 0.0;
+            }
+            continue;
+        };
         // (right under or over the goal, on another floor, the way is not done yet)
         let same_floor = (end.y - pos.y).abs() < 2.0 || a.state.next + 1 >= a.state.path.len();
         if same_floor && flat(end - pos).length() <= a.stop_distance.max(0.05) {
             if a.state.chase.is_none() {
                 a.state.goal = None;
                 a.state.path.clear();
-                arrived.push(id);
+                happened.push((id, Happened::Arrived));
             }
             a.state.velocity = Vec3::ZERO;
             if let Some(p) = e.physics.as_mut().filter(|_| dynamic) {
@@ -718,8 +893,25 @@ pub fn step_agents(scene: &mut Scene, nav: &NavMesh, dt: f32) -> Vec<u64> {
             continue;
         }
         // next corner: skip the ones already reached
-        while a.state.next < a.state.path.len() - 1 && flat(a.state.path[a.state.next] - pos).length() < a.radius.max(0.2) {
+        let mut leaps = false;
+        while !leaps && a.state.next < a.state.path.len() - 1 {
+            let edge = a.state.leaps.contains(&a.state.next);
+            let near = if edge { (a.speed * dt * 1.5).max(0.25) } else { a.radius.max(0.2) };
+            if flat(a.state.path[a.state.next] - pos).length() >= near {
+                break;
+            }
             a.state.next += 1;
+            leaps = edge;
+        }
+        if leaps {
+            let (from, to) = (a.state.path[a.state.next - 1], a.state.path[a.state.next]);
+            let flight = Flight::new(from, to, gravity);
+            happened.push((id, Happened::Leapt(to, flight.total)));
+            if let Some(p) = e.physics.as_mut().filter(|_| dynamic) {
+                p.velocity = flat(to - pos) / flight.total + Vec3::Y * flight.up;
+            }
+            a.state.flight = Some(flight);
+            continue;
         }
         let target = a.state.path[a.state.next.min(a.state.path.len() - 1)];
         let mut dir = flat(target - pos).normalize_or_zero();
@@ -763,14 +955,11 @@ pub fn step_agents(scene: &mut Scene, nav: &NavMesh, dt: f32) -> Vec<u64> {
                 e.position = inv.transform_point3(next);
             }
         }
-        if turn && v.length_squared() > 1e-4 {
-            // forward is -Z: face the way it walks, turning smoothly
-            let want = (-v.x).atan2(-v.z).to_degrees();
-            let diff = (want - e.rotation.y + 540.0).rem_euclid(360.0) - 180.0;
-            e.rotation.y += diff * (dt * 10.0).min(1.0);
+        if turn {
+            face(e, v, dt);
         }
     }
-    arrived
+    happened
 }
 
 #[cfg(test)]

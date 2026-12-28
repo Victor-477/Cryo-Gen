@@ -27,7 +27,7 @@ struct WorldMesh {
     hi: Vec3,
 }
 
-type Tris = Vec<[Vec3; 3]>;
+pub type Tris = Vec<[Vec3; 3]>;
 
 thread_local! {
     /// The last world-space triangles of each entity: what does not move is not worked out again
@@ -687,31 +687,48 @@ fn carry(scene: &mut Scene, dt: f32) {
     }
 }
 
-/// A solid, unmoving collider in world space (what navigation is baked from).
+/// A solid, unmoving collider in the world (what navigation is baked from).
 pub enum StaticShape {
     Box { center: Vec3, rot: Quat, half: Vec3 },
     Sphere { center: Vec3, r: f32 },
-    Tris(Vec<[Vec3; 3]>),
+    /// Triangles, in the space of their entity.
+    Tris { mesh: Arc<Tris>, world: Mat4 },
+    /// A terrain, and the trunks that grow on it.
     Height { field: Arc<Heightfield>, world: Mat4, inv: Mat4 },
-    Trunks { field: Arc<Heightfield>, world: Mat4, inv: Mat4 },
 }
 
-/// Every static, solid (not trigger) collider of the scene, with its entity.
-pub fn static_shapes(scene: &Scene) -> Vec<(u64, StaticShape)> {
-    gather(scene)
-        .into_iter()
-        .filter(|b| !b.dynamic && !b.trigger)
-        .map(|b| {
-            let shape = match b.col {
-                Col::Box { half } => StaticShape::Box { center: b.pos, rot: b.rot, half },
-                Col::Sphere { r } => StaticShape::Sphere { center: b.pos, r },
-                Col::Mesh(mesh) => StaticShape::Tris(mesh.tris.clone()),
-                Col::Height { field, world, inv } => StaticShape::Height { field, world, inv },
-                Col::Trunks { field, world, inv } => StaticShape::Trunks { field, world, inv },
-            };
-            (b.id, shape)
-        })
-        .collect()
+/// Where a static, solid (not trigger) collider is, or `None` for what is something else.
+fn still(scene: &Scene, e: &Entity) -> Option<Mat4> {
+    e.physics.as_ref().filter(|p| p.kind == BodyKind::Static && !p.is_trigger && !p.fallen)?;
+    scene.is_visible(e.id).then(|| scene.world_matrix(e.id))
+}
+
+/// The static, solid collider of an entity.
+pub fn static_shape(scene: &Scene, e: &Entity) -> Option<StaticShape> {
+    let world = still(scene, e)?;
+    let inv = crate::scene::inverse_of(world)?;
+    let p = e.physics.as_ref()?;
+    let (scale, rot, _) = world.to_scale_rotation_translation();
+    let (center, base) = collider_box(e);
+    let (center, half) = (world.transform_point3(center), base * scale.abs());
+    Some(match (p.collider, &p.mesh, &p.terrain) {
+        (ColliderShape::Sphere, _, _) => StaticShape::Sphere { center, r: half.max_element() },
+        (ColliderShape::Mesh, _, Some(field)) => StaticShape::Height { field: field.clone(), world, inv },
+        (ColliderShape::Mesh, Some(mesh), _) => StaticShape::Tris { mesh: mesh.clone(), world },
+        _ => StaticShape::Box { center, rot, half },
+    })
+}
+
+/// A number that changes when `static_shape` does (by more than a millimetre).
+pub fn static_mark(scene: &Scene, e: &Entity) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let world = still(scene, e)?;
+    let p = e.physics.as_ref()?;
+    let (center, base) = collider_box(e);
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    world.to_cols_array().into_iter().chain(center.to_array()).chain(base.to_array()).for_each(|v| ((v * 1000.0).round() as i64).hash(&mut h));
+    (p.collider as u8, p.mesh.as_ref().map(|m| Arc::as_ptr(m) as usize), p.terrain.as_ref().map(|t| Arc::as_ptr(t) as usize)).hash(&mut h);
+    Some(h.finish())
 }
 
 /// The first solid collider a ray meets: (entity, distance, surface normal).

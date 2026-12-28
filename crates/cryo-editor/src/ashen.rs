@@ -977,12 +977,22 @@ mod tests {
         let t = std::time::Instant::now();
         let nav = crate::navmesh::NavMesh::bake(&g.scene, &g.scene.navigation);
         let ms = t.elapsed().as_secs_f32() * 1000.0;
-        eprintln!("Ashen Keep navigation: {} spots, {}x{} columns, {ms:.0} ms", nav.count(), nav.w, nav.h);
+        eprintln!("Ashen Keep navigation: {} spots, {ms:.0} ms", nav.count());
         assert!(nav.count() > 20_000, "{}", nav.count());
         // from the knight's start to the bailey: a path exists over the ground
         let hero = g.pos("Hero");
         let path = nav.find_path(hero, Vec3::new(0.0, 0.0, 30.0)).expect("the bailey is reachable");
         assert!(path.len() >= 2);
+        // the courtyard is behind a gate: there is a way when it opens
+        let mut scene = g.scene.clone();
+        let foe = scene.get(g.foes("courtyard")[0]).unwrap().position;
+        let mut keeper = crate::navbake::Keeper::new(&scene);
+        assert!(keeper.mesh().find_path(hero, foe).is_none());
+        let gate = scene.find_by_name("Bailey Gate").unwrap();
+        scene.get_mut(gate).unwrap().position.y += 6.0;
+        keeper.follow(&scene, 1.0);
+        keeper.settle();
+        assert!(keeper.mesh().find_path(hero, foe).is_some());
     }
 
     #[test]

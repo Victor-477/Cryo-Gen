@@ -561,7 +561,7 @@ fn tour(mut b: Bot) {
     let st = b.st();
     st.show_about = true;
     st.show_profiler = true;
-    st.show_nav = true;
+    st.nav.show = true;
     b.frames(2);
     b.st().show_about = false;
     b.st().show_profiler = false;
@@ -2745,5 +2745,56 @@ fn an_area_is_seen_in_the_editor_and_comes_in_the_game() {
     b.click("Open this scene");
     b.frames(2);
     assert_eq!(b.st().scene_path, "scenes/Far.cryoscene");
+    assert_eq!(b.errors(), Vec::<String>::new());
+}
+
+#[test]
+fn the_walkable_area_follows_the_editor_and_the_game() {
+    let mut b = Bot::new("nav_view");
+    b.st().new_scene();
+    b.st().selected = None;
+    b.frames(2);
+    b.st().nav.show = true;
+    b.frames(3);
+    let count = |b: &mut Bot| b.st().navigation_shown().map_or(0, |n| n.count());
+    let empty = count(&mut b);
+    assert!(empty > 500, "{empty}");
+    // a wall put there is left out, and undone it is floor again
+    let id = b.st().scene.add_mesh(crate::scene::Shape::Cube);
+    let e = b.st().scene.get_mut(id).unwrap();
+    (e.position, e.scale) = (Vec3::new(4.0, 1.0, 4.0), Vec3::new(6.0, 4.0, 2.0));
+    e.physics = Some(crate::scene::Physics::new(crate::scene::BodyKind::Static, crate::scene::ColliderShape::Box));
+    until(&mut b, |b| count(b) < empty);
+    b.st().scene.remove(id);
+    until(&mut b, |b| count(b) == empty);
+    // other settings, another area
+    b.st().scene.navigation.agent_radius = 1.0;
+    until(&mut b, |b| count(b) < empty);
+
+    // a link, from the menu, with an end of its own
+    b.click("+ Create");
+    b.click("↷  Jump link");
+    b.frames(2);
+    let id = b.st().selected.unwrap();
+    let end = b.st().scene.get(id).unwrap().nav_link.as_ref().unwrap().to;
+    assert_eq!(b.st().scene.get(end).unwrap().parent, Some(id));
+    assert!(b.sees("Both ways") && b.sees("End"), "{:?}", b.texts);
+    b.cmd(Key::Z);
+    b.frames(2);
+    assert!(b.st().scene.get(id).is_none() && b.st().scene.get(end).is_none());
+
+    // in the game it is the game's own, when the game has one
+    b.st().start_play();
+    b.frames(3);
+    assert!(b.st().navigation_shown().is_none());
+    let cube = b.st().scene.find_by_name("Cube").unwrap();
+    let e = b.st().scene.get_mut(cube).unwrap();
+    e.agent = Some(Default::default());
+    e.agent.as_mut().unwrap().state.goal = Some(Vec3::new(5.0, 0.0, 5.0));
+    b.frames(3);
+    assert!(count(&mut b) > 100);
+    b.st().stop_play();
+    b.frames(2);
+    assert!(count(&mut b) > 100);
     assert_eq!(b.errors(), Vec::<String>::new());
 }

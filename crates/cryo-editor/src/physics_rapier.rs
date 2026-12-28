@@ -1318,8 +1318,8 @@ mod tests {
     fn no_one_is_sent_through_a_trunk() {
         let s = grove(crate::scene::PhysicsEngine::Classic, &[Vec3::new(3.0, 0.0, 0.0)]);
         let nav = crate::navmesh::NavMesh::bake(&s, &Default::default());
-        assert!(nav.points().all(|p| glam::Vec2::new(p.x - 3.0, p.z).length() > 0.4 && (p.y + 1.0).abs() < 0.01));
-        assert!(nav.points().any(|p| glam::Vec2::new(p.x - 3.0, p.z).length() < 1.6), "beside it there is a way");
+        assert!(nav.points(Vec3::ZERO, 100.0).all(|p| glam::Vec2::new(p.x - 3.0, p.z).length() > 0.4 && (p.y + 1.0).abs() < 0.01));
+        assert!(nav.points(Vec3::ZERO, 100.0).any(|p| glam::Vec2::new(p.x - 3.0, p.z).length() < 1.6), "beside it there is a way");
         let path = nav.find_path(Vec3::new(0.0, -1.0, 0.0), Vec3::new(6.0, -1.0, 0.0)).unwrap();
         assert!(path.len() > 2 || path.iter().any(|p| p.z.abs() > 0.5), "{path:?}");
     }

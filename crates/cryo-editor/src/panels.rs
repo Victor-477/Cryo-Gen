@@ -25,6 +25,8 @@ fn entity_icon(e: &Entity) -> &'static str {
         "📣"
     } else if e.area.is_some() {
         "🗺"
+    } else if e.nav_link.is_some() {
+        "↷"
     } else {
         "○"
     }
@@ -467,6 +469,7 @@ impl State {
                 .unwrap_or_default();
             let mut open_graph = false;
             let rapier = self.scene.physics_engine == crate::scene::PhysicsEngine::Rapier;
+            let others: Vec<(u64, String)> = if self.scene.get(id).is_some_and(|e| e.nav_link.is_some()) { self.scene.entities.iter().filter(|o| o.id != id).map(|o| (o.id, o.name.clone())).collect() } else { vec![] };
             let bodies: Vec<(u64, String)> = self.scene.entities.iter().filter(|o| o.id != id && o.physics.is_some()).map(|o| (o.id, o.name.clone())).collect();
             let e = self.scene.get_mut(id).unwrap();
             ui.horizontal(|ui| {
@@ -802,6 +805,12 @@ impl State {
                 }
             }
 
+            if let Some(l) = &mut e.nav_link {
+                if component(ui, "nav_link", tr!("↷ Jump link", "↷ Ligação de salto"), |ui| crate::nav_ui::link_rows(ui, l, &others)) {
+                    e.nav_link = None;
+                }
+            }
+
             if let Some(a) = &mut e.area {
                 let view = self.area_views.get(&a.scene);
                 let mut open = false;
@@ -991,6 +1000,10 @@ impl State {
                         e.agent = Some(Default::default());
                         ui.close();
                     }
+                    if e.nav_link.is_none() && ui.button(tr!("↷ Jump link", "↷ Ligação de salto")).clicked() {
+                        e.nav_link = Some(Default::default());
+                        ui.close();
+                    }
                 });
             });
 
@@ -1116,35 +1129,7 @@ impl State {
         });
 
         ui.add_space(8.0);
-        egui::CollapsingHeader::new(tr!("🚶 Navigation", "🚶 Navegação")).id_salt("nav_settings").default_open(self.show_nav).show(ui, |ui| {
-            ui.label(RichText::new(tr!(
-                "Where Nav Agents can walk, baked from the static colliders. Scripts: self.move_to(point), self.chase(entity), scene.path(a, b).",
-                "Onde os Nav Agents podem andar, calculado dos colisores estáticos. Scripts: self.move_to(ponto), self.chase(entidade), scene.path(a, b)."
-            )).weak().small());
-            let n = &mut self.scene.navigation;
-            let before = n.clone();
-            row(ui, tr!("Agent radius", "Raio do agente"), |ui| ui.add(num(&mut n.agent_radius).speed(0.01).range(0.0..=3.0).suffix(" m")));
-            row(ui, tr!("Agent height", "Altura do agente"), |ui| ui.add(num(&mut n.agent_height).speed(0.02).range(0.2..=10.0).suffix(" m")));
-            row(ui, tr!("Steepest slope", "Rampa máxima"), |ui| ui.add(num(&mut n.max_slope).speed(0.5).range(0.0..=89.0).suffix("°")));
-            row(ui, tr!("Highest step", "Degrau máximo"), |ui| ui.add(num(&mut n.step).speed(0.01).range(0.0..=3.0).suffix(" m")));
-            row(ui, tr!("Detail", "Detalhe"), |ui| ui.add(num(&mut n.cell).speed(0.01).range(0.1..=2.0).suffix(" m")))
-                .on_hover_text(tr!("Size of a column of the grid: smaller follows walls more closely but bakes slower.", "Tamanho de uma coluna da grade: menor segue as paredes de perto, mas calcula mais devagar."));
-            let changed = *n != before;
-            ui.horizontal(|ui| {
-                if ui.button(tr!("Bake and show", "Calcular e mostrar")).clicked() || (changed && self.show_nav) {
-                    let t = std::time::Instant::now();
-                    let mut copy = self.scene.clone();
-                    crate::physics::fill_missing_colliders(&mut copy, &self.project_dir);
-                    let nav = crate::navmesh::NavMesh::bake(&copy, &copy.navigation);
-                    self.info(tr!("Navigation baked: {} walkable spots in {:.0} ms", "Navegação calculada: {} pontos de chão em {:.0} ms", nav.count(), t.elapsed().as_secs_f32() * 1000.0));
-                    self.nav_preview = Some(std::sync::Arc::new(nav));
-                    self.show_nav = true;
-                }
-                if self.nav_preview.is_some() {
-                    ui.checkbox(&mut self.show_nav, tr!("Show", "Mostrar"));
-                }
-            });
-        });
+        egui::CollapsingHeader::new(tr!("🚶 Navigation", "🚶 Navegação")).id_salt("nav_settings").default_open(self.nav.show).show(ui, |ui| self.navigation_settings(ui));
     }
 
     // ------------------------------------------------------------------

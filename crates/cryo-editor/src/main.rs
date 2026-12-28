@@ -42,6 +42,8 @@ mod texcomp;
 mod nav;
 #[cfg(all(test, target_os = "linux"))]
 mod offscreen;
+mod nav_ui;
+mod navbake;
 mod navmesh;
 mod prefab;
 mod prefab_edit;

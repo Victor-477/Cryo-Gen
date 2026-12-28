@@ -986,12 +986,23 @@ talents.rank(<span class="s">"keen_edge"</span>)   talents.open()
 <p>Other events: <code>item_added(id, count)</code>, <code>equipped(slot, id)</code>, <code>unequipped(slot, id)</code>, <code>talent_learned(id, rank)</code>, <code>skill_learned(id)</code>. Ashen Keep uses all of it: experience and loot from each enemy, gear from the armoury, the Bone Brute and the Warden, and 11 talents in three columns (Blade, Bulwark, Ember) that teach Whirlwind, Shield Bash, War Cry, Ember Burst and Second Wind.</p>
 
 <h2 id="navigation">Navigation and agents</h2>
-<p>Characters can find their way around a level by themselves. With nothing selected, <b>Scene settings &gt; Navigation</b> sets the size of the characters (radius, height), the steepest slope and the highest step, then <b>Bake and show</b> draws in green where they can walk. It is baked from every static collider (boxes, spheres, mesh colliders, terrains), follows slopes, steps and floors above floors, keeps away from walls by the radius and leaves out specks too small to stand on. Games bake it when the level starts if any script walks.</p>
+<p>Characters can find their way around a level by themselves. With nothing selected, <b>Scene settings &gt; Navigation</b> sets the size of the characters (radius, height), the steepest slope and the highest step, and <b>Show where they walk</b> draws in green where they can go. It comes from every static collider (boxes, spheres, mesh colliders, terrains), follows slopes, steps and floors above floors, keeps away from walls by the radius and leaves out specks too small to stand on. What you change in the scene shows at once. Games work it out by themselves when something first walks.</p>
+<figure><img src="img/navigation.png" alt="A yard in the Scene tab with green dots where characters can walk and blue arcs where they jump">
+<figcaption>Green: where they walk. Blue: where they jump, over the ditch, down from the ledge, and up to it by a jump link.</figcaption></figure>
 <ul>
   <li><b>+ Add component &gt; Nav Agent</b>: speed, radius, how close it stops, whether it steers around other agents and turns to face its way. A dynamic body is moved by its velocity (it still collides); an entity without a body glides over the floor.</li>
   <li><code>self.move_to(point)</code> walks there; <code>self.chase(player)</code> keeps following, finding a new path when the player moves; <code>on arrived()</code> fires at the goal.</li>
   <li><code>scene.path(from, to)</code> returns the corner points of the way, using the baked area.</li>
 </ul>
+<h3 id="navigation-doors">Doors, bridges and other things that move</h3>
+<p>The walkable area follows the game. A door that opens, a bridge that comes down, a wall that a script removes or an <a href="#areas">area</a> that arrives becomes part of it a moment later, and who was walking looks for a way again. Only the pieces of ground around what changed are worked out, in the background, so the game does not stop for it. While a thing moves there is no ground on it and no wall in its place; it counts again when it rests. Who has no way to go stops where it is, and goes on by itself when a way opens.</p>
+<h3 id="navigation-jumps">Jumps</h3>
+<ul>
+  <li><b>Drop down</b> and <b>Jump over</b>, in the same settings, say from how high characters let themselves fall and how wide a gap they jump over. Both begin at zero: nobody leaves the ground. A jump needs room for the head, and is taken only when walking around is a longer way.</li>
+  <li><b>+ Create &gt; Jump link</b> makes a jump where you want one: up to a ledge, through a window, across a wide river. It has two ends to put near where characters walk, and goes both ways unless you say otherwise.</li>
+  <li>Whoever jumps flies over in an arc, with the gravity of the scene. Its script hears <code>on jump(to, time)</code>, with where it lands and how long it is in the air: the moment to play a clip or a sound.</li>
+</ul>
+<pre><code><span class="k">on</span> jump(to, time) { self.animate(<span class="s">"Jump"</span>, <span class="n">1</span>, <span class="k">false</span>) }</code></pre>
 <pre><code><span class="k">state</span> hunt {
     <span class="k">on</span> enter() { self.chase(scene.find(<span class="s">"Hero"</span>)) }
     <span class="k">on</span> update(dt) { <span class="k">if</span> self.distance_to(hero) &lt; <span class="n">2</span> { <span class="k">goto</span> strike } }
