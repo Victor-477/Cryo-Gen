@@ -1,6 +1,6 @@
 //! Voices: a mouth that follows a recording, and a voice without words for the examples.
 
-use crate::anim::{Clip, Name, Property};
+use crate::anim::{Action, Clip, Marker, Name, Property};
 use crate::app::State;
 use crate::runtime::{log, LogLevel};
 use eframe::egui::{self, RichText};
@@ -157,6 +157,44 @@ pub fn babble(sounds: &str, each: f32, pitch: f32) -> Vec<u8> {
         let ends = (t / 0.03).min((count as f32 * each - t) / 0.03).clamp(0.0, 1.0);
         voice * 0.42 * (ends * PI / 2.0).sin()
     })
+}
+
+/// Sentences said one after the other by a voice without words.
+pub struct Speech {
+    /// The sounds of each one (as in [`babble`]), and what is read meanwhile.
+    pub lines: Vec<(&'static str, String)>,
+    /// Seconds of each sound.
+    pub each: f32,
+    pub pitch: f32,
+}
+
+impl Speech {
+    /// What is between a sentence and the next.
+    const PAUSE: &str = "     ";
+
+    pub fn sounds(&self) -> String {
+        self.lines.iter().map(|l| l.0).collect::<Vec<_>>().join(Self::PAUSE)
+    }
+
+    pub fn seconds(&self) -> f32 {
+        self.sounds().len() as f32 * self.each
+    }
+
+    pub fn wav(&self) -> Vec<u8> {
+        babble(&self.sounds(), self.each, self.pitch)
+    }
+
+    /// The sound, that is in a file, and the subtitles, for a clip in which it begins at an instant.
+    pub fn markers(&self, start: f32, file: &str) -> Vec<Marker> {
+        let mut out = vec![Marker { t: start, action: Action::Sound { file: file.into(), volume: 1.0 } }];
+        let mut t = start;
+        for (sounds, text) in &self.lines {
+            let seconds = (sounds.len() + Self::PAUSE.len()) as f32 * self.each;
+            out.push(Marker { t, action: Action::Subtitle { text: text.clone(), seconds } });
+            t += seconds;
+        }
+        out
+    }
 }
 
 #[cfg(test)]

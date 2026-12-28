@@ -6,7 +6,7 @@ pub use live::{read_file, read_script, Breakpoints};
 
 use crate::anim::{Action, Playing};
 use crate::api;
-use crate::audio::Audio;
+use crate::audio::{Audio, Way};
 use crate::decal::Decal;
 use crate::physics;
 use crate::qte::{Outcome, Qte, QteKind};
@@ -1156,7 +1156,7 @@ impl Host for EngineHost<'_> {
                     if fall > 0.01 {
                         let right = ear.x_axis.truncate().normalize_or(Vec3::X);
                         let pan = if d > 1e-4 { (delta / d).dot(right) } else { 0.0 };
-                        if let Some(w) = self.audio.play_panned(file, volume * fall, pan)? {
+                        if let Some(w) = self.audio.play_as(file, Way { volume: volume * fall, pan, ..Default::default() })? {
                             log(self.logs, LogLevel::Warn, w);
                         }
                     }
@@ -2064,13 +2064,13 @@ impl Runtime {
         self.playing.iter().any(|p| scene.animations.get(p.clip).map(|c| c.cutscene).unwrap_or(false))
     }
 
-    fn run_action(&mut self, action: &Action, logs: &mut Vec<LogLine>) {
+    fn run_action(&mut self, action: &Action, clip: Option<usize>, logs: &mut Vec<LogLine>) {
         match action {
             Action::Send { entity, event, arg } => {
                 let args = if arg.is_empty() { vec![] } else { vec![Value::text(arg)] };
                 self.queues.messages.push((*entity, event.clone(), args));
             }
-            Action::Sound { file, volume } => match self.audio.play(file, *volume) {
+            Action::Sound { file, volume } => match self.audio.play_as(file, Way { volume: *volume, clip, ..Default::default() }) {
                 Ok(Some(warn)) => log(logs, LogLevel::Warn, warn),
                 Ok(None) => {}
                 Err(e) => log(logs, LogLevel::Error, e),
@@ -2210,10 +2210,11 @@ impl Runtime {
     }
 
     /// Advances the playing clips: moves the animated entities and fires the markers crossed.
-    /// `skip` jumps every cutscene straight to its end (still firing its remaining markers).
+    /// `skip` jumps every cutscene straight to its end: what is left in it to hear or to read is
+    /// over, and what changes the game still happens.
     fn advance_clips(&mut self, scene: &mut Scene, dt: f32, skip: bool, logs: &mut Vec<LogLine>) {
         let mut finished: Vec<String> = vec![];
-        let mut actions: Vec<Action> = vec![];
+        let mut actions: Vec<(usize, Action)> = vec![];
         let mut playing = std::mem::take(&mut self.playing);
         // (out of the scene while they move its entities, instead of a copy every frame)
         let clips = std::mem::take(&mut scene.animations);
@@ -2223,22 +2224,31 @@ impl Runtime {
             let from = p.t;
             let fresh = std::mem::replace(&mut p.fresh, false);
             let mut to = from + dt;
-            if skip && clip.cutscene && !clip.looping {
+            let skipped = skip && clip.cutscene && !clip.looping;
+            if skipped {
                 to = duration;
+                self.audio.stop_clip(p.clip);
+                if clip.markers.iter().any(|m| matches!(&m.action, Action::Subtitle { text, .. } if *text == self.queues.subtitle.0)) {
+                    self.queues.subtitle = Default::default();
+                }
             }
+            let mut pass = |from: f32, to: f32, start: bool| {
+                let passed = clip.markers_between(from, to, start).into_iter().map(|m| (p.clip, m.action.clone()));
+                actions.extend(passed.filter(|(_, a)| !skipped || !matches!(a, Action::Sound { .. } | Action::Subtitle { .. } | Action::Video { .. })));
+            };
             let mut keep = true;
             if to >= duration {
-                actions.extend(clip.markers_between(from, duration, fresh).into_iter().map(|m| m.action.clone()));
+                pass(from, duration, fresh);
                 if clip.looping {
                     to %= duration;
-                    actions.extend(clip.markers_between(0.0, to, true).into_iter().map(|m| m.action.clone()));
+                    pass(0.0, to, true);
                 } else {
                     to = duration;
                     keep = false;
                     finished.push(clip.name.clone());
                 }
             } else {
-                actions.extend(clip.markers_between(from, to, fresh).into_iter().map(|m| m.action.clone()));
+                pass(from, to, fresh);
             }
             p.t = to;
             clip.apply(scene, to);
@@ -2248,8 +2258,8 @@ impl Runtime {
         // clips started by the actions below must not be lost
         playing.append(&mut self.playing);
         self.playing = playing;
-        for a in &actions {
-            self.run_action(a, logs);
+        for (clip, action) in &actions {
+            self.run_action(action, Some(*clip), logs);
         }
         // every script hears `on animation_end(name)`
         for name in finished {
@@ -2371,8 +2381,7 @@ impl Runtime {
         let t = std::time::Instant::now();
         let mut moved = vec![];
         for e in &mut scene.entities {
-            // (the clips of who fell wait until it gets up)
-            if let Some(m) = e.mesh.as_mut().filter(|m| m.anim.limp.is_none()) {
+            if let Some(m) = &mut e.mesh {
                 let d = m.advance_animation(dt);
                 if d != Vec3::ZERO {
                     moved.push((e.id, d));
@@ -3651,6 +3660,43 @@ mod tests {
     }
 
     #[test]
+    fn a_skipped_cutscene_is_not_heard_any_more() {
+        let (dir, mut scene, _) = one_script("skipped", "script T {\n var heard = \"\"\n on hint(text) { heard += text }\n on update(dt) { hud(heard) }\n}");
+        std::fs::create_dir_all(dir.join("sounds")).unwrap();
+        std::fs::write(dir.join("sounds/tone.wav"), crate::audio::synth_wav(5.0, |t| (t * 2800.0).sin() * 0.5)).unwrap();
+        let mut clip = crate::anim::Clip::new("Intro");
+        (clip.duration, clip.cutscene, clip.autoplay) = (10.0, true, true);
+        let sound = Action::Sound { file: "sounds/tone.wav".into(), volume: 1.0 };
+        for (t, action) in [
+            (0.0, sound.clone()),
+            (0.1, Action::Subtitle { text: "Once upon a time".into(), seconds: 9.0 }),
+            (5.0, sound),
+            (6.0, Action::Subtitle { text: "The end".into(), seconds: 3.0 }),
+            (7.0, Action::Broadcast { event: "hint".into(), arg: "run!".into() }),
+        ] {
+            clip.markers.push(crate::anim::Marker { t, action });
+        }
+        scene.animations = vec![clip];
+        let (mut logs, mut input) = (vec![], InputState::default());
+        let mut rt = Runtime::start(&mut scene, &dir, &mut logs);
+        let (audio, mut out) = Audio::with_mixer(dir.clone());
+        rt.audio = audio;
+        let mut loud = |frames: usize| ((0..frames * 2).map(|_| out.next().unwrap_or(0.0).powi(2)).sum::<f32>() / frames as f32).sqrt() > 0.1;
+        for _ in 0..10 {
+            rt.update(&mut scene, &input, 0.05, &mut logs);
+        }
+        assert!(rt.in_cutscene(&scene) && rt.subtitle() == Some("Once upon a time") && rt.audio.played == 1 && loud(4410));
+        input.pressed.insert("enter".into());
+        rt.update(&mut scene, &input, 0.05, &mut logs);
+        input.pressed.clear();
+        rt.update(&mut scene, &input, 0.05, &mut logs);
+        loud(4410);
+        assert!(!rt.in_cutscene(&scene) && rt.subtitle().is_none() && rt.audio.played == 1 && !loud(4410), "{:?} {}", rt.subtitle(), rt.audio.played);
+        assert_eq!(rt.hud, "run!", "what the rest of it does to the game still happens");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
     fn video_cutscenes_pause_the_game_and_subtitles_and_fades_show() {
         let dir = std::env::temp_dir().join(format!("cryo_film_{}", std::process::id()));
         std::fs::create_dir_all(dir.join("scripts")).unwrap();
@@ -3714,8 +3760,8 @@ mod tests {
         assert!(rt.film.is_none());
         assert!(logs.iter().any(|l| l.level == LogLevel::Error && l.text.contains("none.cryovid")));
         // the same from the Timeline
-        rt.run_action(&Action::Video { file: "videos/intro.cryovid".into() }, &mut logs);
-        rt.run_action(&Action::Subtitle { text: "Now".into(), seconds: 1.0 }, &mut logs);
+        rt.run_action(&Action::Video { file: "videos/intro.cryovid".into() }, None, &mut logs);
+        rt.run_action(&Action::Subtitle { text: "Now".into(), seconds: 1.0 }, None, &mut logs);
         rt.update(&mut scene, &idle, 0.02, &mut logs);
         assert!(rt.film.is_some() && rt.subtitle() == Some("Now"));
         std::fs::remove_dir_all(dir).ok();
@@ -3994,8 +4040,8 @@ mod tests {
         let (dir, mut scene, cube) = one_script("face_speech", crate::project::TALKING_FACE);
         a_face(&dir, &mut scene, cube);
         std::fs::create_dir_all(dir.join("sounds")).unwrap();
-        std::fs::write(dir.join("sounds/Speech.wav"), crate::puppet::voice()).unwrap();
-        scene.animations.push(crate::puppet::speech("Speech", cube, "sounds/Speech.wav"));
+        std::fs::write(dir.join("sounds/Speech.wav"), crate::puppet::speech().wav()).unwrap();
+        scene.animations.push(crate::puppet::speaking("Speech", cube, "sounds/Speech.wav"));
         let player = scene.add_empty("Someone");
         let e = scene.get_mut(player).unwrap();
         (e.tag, e.position) = ("player".into(), Vec3::new(3.0, 0.0, -20.0));

@@ -4,8 +4,9 @@
 //! It is measured in heads (its radius is 1), with the face towards +Z; what is written is a model of
 //! a metre and a half that looks to the front, as the engine has it (-Z).
 
-use crate::anim::{Action, Clip as Scene, Marker, Property};
+use crate::anim::{Clip as Scene, Property};
 use crate::made::File;
+use crate::voice::Speech;
 use glam::{Quat, Vec3};
 use serde_json::{json, Value};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
@@ -487,43 +488,29 @@ pub fn model() -> String {
 // What it says
 // ----------------------------------------------------------------------
 
-/// Seconds of each sound of its speech, and the ones of the pause after each sentence.
-const EACH: f32 = 0.115;
-const PAUSE: &str = "     ";
-
-/// The sentences: the sounds of the voice, and what is read below.
-fn sentences() -> [(&'static str, String); 3] {
-    [
+/// What it says, and the voice it has.
+pub fn speech() -> Speech {
+    let lines = vec![
         ("aeo ", tr!("Hello!", "Olá!")),
         ("aeama maoe eoma omoe", tr!("I am a face made of morphs.", "Eu sou um rosto feito de morphs.")),
-        ("maeo mea oeama ameoa maeoe", tr!("Drag them in the Inspector, or give them keys here.", "Arraste-os no Inspector, ou dê chaves a eles aqui.")),
-    ]
+        ("maeo mea oeama ameoa maeoe", tr!("Drag them in the Inspector, or give them keys here.", "Arraste-os no Inspetor, ou dê chaves a eles aqui.")),
+    ];
+    Speech { lines, each: 0.115, pitch: 185.0 }
 }
 
-/// The voice of its speech, as a WAV file.
-pub fn voice() -> Vec<u8> {
-    crate::voice::babble(&sentences().map(|s| s.0).join(PAUSE), EACH, 185.0)
-}
-
-/// A clip of the Timeline in which the puppet `who` speaks with that voice, kept in a file.
-pub fn speech(name: &str, who: u64, sound: &str) -> Scene {
+/// A clip of the Timeline in which the puppet `who` says it, with the voice kept in a file.
+pub fn speaking(name: &str, who: u64, file: &str) -> Scene {
     const START: f32 = 0.4;
-    let sentences = sentences();
-    let sounds = sentences.each_ref().map(|s| s.0).join(PAUSE);
+    let speech = speech();
+    let each = speech.each;
     let mut clip = Scene::new(name);
-    clip.duration = ((START + sounds.len() as f32 * EACH + 1.0) * 10.0).round() / 10.0;
-    clip.markers.push(Marker { t: START, action: Action::Sound { file: sound.into(), volume: 1.0 } });
-    let mut from = 0;
-    for (sounds, text) in &sentences {
-        let long = sounds.len() + PAUSE.len();
-        clip.markers.push(Marker { t: START + from as f32 * EACH, action: Action::Subtitle { text: text.clone(), seconds: long as f32 * EACH } });
-        from += long;
-    }
+    clip.duration = ((START + speech.seconds() + 1.0) * 10.0).round() / 10.0;
+    clip.markers = speech.markers(START, file);
     // the mouth is in each shape a little after its sound begins
-    let mut said = saying(&sounds, EACH);
-    said.push((sounds.len() as f32 * EACH, REST));
+    let mut said = saying(&speech.sounds(), each);
+    said.push((speech.seconds(), REST));
     for (i, morph) in MORPHS.iter().enumerate().take(3) {
-        let mut keys: Vec<(f32, f32)> = said.iter().map(|(t, look)| (START + t + 0.3 * EACH, look[i])).collect();
+        let mut keys: Vec<(f32, f32)> = said.iter().map(|(t, look)| (START + t + 0.3 * each, look[i])).collect();
         keys.insert(0, (0.0, 0.0));
         // (what stays as it was needs no key)
         let still = |k: usize| k > 0 && k + 1 < keys.len() && keys[k - 1].1 == keys[k].1 && keys[k + 1].1 == keys[k].1;
@@ -540,13 +527,13 @@ pub fn speech(name: &str, who: u64, sound: &str) -> Scene {
         let track = clip.track_mut(who, Property::morph(morph));
         keys.iter().for_each(|(t, weight)| _ = track.set_key(*t, [*weight, 0.0, 0.0]));
     }
-    clip.markers.sort_by(|a, b| a.t.total_cmp(&b.t));
     clip
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::anim::Action;
 
     #[test]
     fn the_puppet_has_its_expressions_and_clips() {
@@ -572,11 +559,11 @@ mod tests {
 
     #[test]
     fn its_speech_moves_the_mouth_with_the_voice() {
-        let clip = speech("Speech", 7, "sounds/Speech.wav");
+        let clip = speaking("Speech", 7, "sounds/Speech.wav");
         let heard = clip.markers.iter().find_map(|m| if let Action::Sound { .. } = m.action { Some(m.t) } else { None }).unwrap();
         let keys = &clip.tracks.iter().find(|t| t.property == Property::morph("Open")).unwrap();
         // what the loudness of the voice says, and what the clip does, are about the same
-        let loud = crate::voice::mouth(&voice()).unwrap();
+        let loud = crate::voice::mouth(&speech().wav()).unwrap();
         let (mut same, mut all) = (0, 0);
         for i in 0..(loud.last().unwrap().0 / 0.05) as usize {
             let t = i as f32 * 0.05;

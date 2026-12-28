@@ -255,6 +255,12 @@ fn menus() -> crate::menus::Menus {
     }
 }
 
+/// What one of the dead says when the knight comes in.
+fn herald() -> crate::voice::Speech {
+    let lines = [("amoma mae  oma moe aom", "Another knight, come for the crown..."), ("mea mamo  oe maeo ma o eam", "Turn back. Or stay with us, for ever.")];
+    crate::voice::Speech { lines: lines.map(|(sounds, text)| (sounds, text.to_string())).to_vec(), each: 0.13, pitch: 92.0 }
+}
+
 fn sounds() -> Vec<(&'static str, Vec<u8>)> {
     use crate::audio::synth_wav;
     use std::f32::consts::TAU;
@@ -274,6 +280,7 @@ fn sounds() -> Vec<(&'static str, Vec<u8>)> {
         ("heal", synth_wav(0.7, move |t| (tone(660.0, t) + tone(990.0, t) * (t * 6.0).min(1.0)) * fade(t, 0.7) * 0.3)),
         ("gate", synth_wav(2.6, move |t| (hiss(t) * 0.25 + tone(55.0, t) * 0.5) * ((t * 9.0).sin() * 0.3 + 0.7) * fade(t, 2.6))),
         ("roar", synth_wav(1.5, move |t| (tone(70.0 + (t * 30.0).sin() * 12.0, t) + hiss(t) * 0.35) * (t * 6.0).min(1.0) * fade(t, 1.5) * 0.7)),
+        ("herald", herald().wav()),
         ("slam", synth_wav(0.6, move |t| (tone(48.0, t) + hiss(t) * 0.5 * (-t * 20.0).exp()) * (-t * 6.0).exp())),
         (
             "victory",
@@ -551,7 +558,7 @@ pub fn build_scene(dir: &Path) -> Scene {
     }
     let foes = group(&mut s, "Enemies");
     let num = PropValue::Num;
-    let mut enemy = |s: &mut Scene, kind: &str, at: Vec3, area: &str| {
+    let mut enemy = |s: &mut Scene, kind: &str, at: Vec3, area: &str| -> u64 {
         let (file, size, props): (&str, f32, Vec<(&str, PropValue)>) = match kind {
             "archer" => ("archer.gltf", 1.0, vec![("max_health", num(40.0)), ("damage", num(14.0)), ("speed", num(2.6)), ("sight", num(19.0)), ("ranged", PropValue::Bool(true)), ("rest", num(1.4)), ("xp", num(35.0))]),
             "brute" => ("brute.gltf", 1.4, vec![("max_health", num(190.0)), ("damage", num(24.0)), ("speed", num(2.7)), ("reach", num(2.9)), ("windup", num(0.7)), ("rest", num(1.5)), ("xp", num(90.0)), ("loot", PropValue::Text("knight_blade".into()))]),
@@ -571,9 +578,12 @@ pub fn build_scene(dir: &Path) -> Scene {
         e.tag = "enemy".into();
         e.parent = Some(foes);
         e.script = script("Enemy", &props);
+        id
     };
     // outer bailey: two patrols and an archer by the gate
-    for (kind, x, z) in [("skeleton", -3.0, 32.0), ("skeleton", 3.5, 30.0), ("skeleton", 0.0, 27.0), ("skeleton", -6.0, 14.0), ("skeleton", 5.0, 12.0), ("archer", 0.0, 8.0)] {
+    let herald_root = enemy(&mut s, "skeleton", v(0.0, 0.0, 27.0), "bailey");
+    s.get_mut(herald_root).unwrap().name = "Skeleton Herald".into();
+    for (kind, x, z) in [("skeleton", -3.0, 32.0), ("skeleton", 3.5, 30.0), ("skeleton", -6.0, 14.0), ("skeleton", 5.0, 12.0), ("archer", 0.0, 8.0)] {
         enemy(&mut s, kind, v(x, 0.0, z), "bailey");
     }
     // courtyard: soldiers, an archer up on the walk, another at the back and the brute guarding the hall
@@ -656,7 +666,7 @@ pub fn build_scene(dir: &Path) -> Scene {
     {
         let e = s.get_mut(cam).unwrap();
         e.name = "Camera".into();
-        e.position = v(0.0, 3.4, 57.0);
+        e.position = v(0.0, 3.4, 55.2);
         e.rotation = v(-14.0, 0.0, 0.0);
         let c = e.camera.as_mut().unwrap();
         c.fov = 62.0;
@@ -681,7 +691,7 @@ pub fn build_scene(dir: &Path) -> Scene {
         let t = intro.track_mut(intro_cam, Property::Position);
         t.set_key(0.0, [10.0, 24.0, -44.0]);
         t.set_key(3.5, [-6.0, 15.0, 6.0]);
-        t.set_key(7.0, [0.0, 3.6, 57.5]);
+        t.set_key(7.0, [0.0, 3.4, 55.2]);
         for k in &mut t.keys {
             k.ease = Ease::Smooth;
         }
@@ -692,9 +702,40 @@ pub fn build_scene(dir: &Path) -> Scene {
     }
     intro.markers.push(Marker { t: 0.0, action: Action::Camera { entity: intro_cam } });
     intro.markers.push(Marker { t: 0.6, action: Action::Broadcast { event: "title".into(), arg: String::new() } });
-    intro.markers.push(Marker { t: 6.95, action: Action::Camera { entity: cam } });
-    s.animations.push(intro);
     settle_on_land(&mut s, dir, land, &[walls, world], props);
+
+    // one of the dead saw the knight, and speaks: its jaw follows the voice
+    let speech = herald();
+    let (cut, said) = (7.0, 7.7);
+    let end = said + speech.seconds() + 0.6;
+    let skull = s.children(Some(herald_root))[0];
+    let face = s.world_matrix(skull).transform_point3(v(0.0, 1.61, -0.15));
+    let close = s.add_camera();
+    {
+        let e = s.get_mut(close).unwrap();
+        e.name = "Herald Camera".into();
+        let c = e.camera.as_mut().unwrap();
+        c.fov = 30.0;
+        c.far = 400.0;
+    }
+    for (t, from) in [(cut, v(0.75, -0.12, 2.1)), (end, v(0.4, -0.16, 1.5))] {
+        s.get_mut(close).unwrap().position = face + from;
+        s.look_at(close, face);
+        let e = s.get(close).unwrap();
+        intro.track_mut(close, Property::Position).set_key(t, e.position.to_array());
+        intro.track_mut(close, Property::Rotation).set_key(t, e.rotation.to_array());
+    }
+    let voice = std::fs::read(dir.join("sounds/herald.wav")).unwrap_or_default();
+    let jaw = intro.track_mut(skull, Property::morph("Jaw"));
+    for (t, open) in crate::voice::mouth(&voice).unwrap_or_default() {
+        jaw.set_key(said + t, [open * 0.85, 0.0, 0.0]);
+    }
+    intro.markers.push(Marker { t: cut, action: Action::Camera { entity: close } });
+    intro.markers.push(Marker { t: cut + 0.1, action: Action::Sound { file: "sounds/bones.wav".into(), volume: 0.5 } });
+    intro.markers.extend(speech.markers(said, "sounds/herald.wav"));
+    intro.markers.push(Marker { t: end - 0.05, action: Action::Camera { entity: cam } });
+    intro.duration = end;
+    s.animations.push(intro);
     s
 }
 
@@ -819,6 +860,48 @@ mod tests {
             e.position.x = x;
             e.position.z = z;
         }
+    }
+
+    #[test]
+    fn a_skull_speaks_in_the_opening() {
+        let dir = std::env::temp_dir().join(format!("cryo_ashen_herald_{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let rel = create(&dir).unwrap();
+        let mut scene = Scene::from_json(&std::fs::read_to_string(dir.join(rel)).unwrap()).unwrap();
+        let mut logs = vec![];
+        let mut rt = Runtime::start(&mut scene, &dir, &mut logs);
+        let id = |scene: &Scene, name: &str| scene.find_by_name(name).unwrap();
+        let (close, skull) = (id(&scene, "Herald Camera"), scene.children(Some(id(&scene, "Skeleton Herald")))[0]);
+        let sk = crate::skel::of_file(&dir.join("models/skeleton.gltf")).unwrap();
+        let walls: Vec<u64> = scene.entities.iter().filter(|e| e.name == "Wall").map(|e| e.id).collect();
+        let (mut open, mut read, mut frames) = (vec![], std::collections::BTreeSet::new(), 0);
+        while rt.in_cutscene(&scene) {
+            rt.update(&mut scene, &InputState::default(), 0.05, &mut logs);
+            frames += 1;
+            assert!(frames < 400, "it ends");
+            let lens = scene.world_matrix(rt.active_camera.unwrap()).w_axis.truncate();
+            for wall in &walls {
+                let (middle, half) = scene.get(*wall).unwrap().mesh.as_ref().unwrap().local_bounds();
+                let inside = (scene.world_matrix(*wall).inverse().transform_point3(lens) - middle).abs();
+                assert!((inside - half).max_element() > 0.2, "the camera goes through a wall at {lens}");
+            }
+            if rt.active_camera == Some(close) {
+                // (the head that speaks is in front of its camera)
+                let m = scene.get(skull).unwrap().mesh.as_ref().unwrap();
+                let head = scene.world_matrix(skull) * crate::pose::globals(&sk, m, None)[sk.node("Head").unwrap()];
+                let seen = scene.world_matrix(close).inverse().transform_point3(head.transform_point3(Vec3::Y * 0.12));
+                assert!(seen.z < -1.2 && seen.x.abs() < 0.1 && seen.y.abs() < 0.12, "{seen}");
+                open.push(crate::pose::morphs(&sk, m)[0]);
+                read.extend(rt.subtitle().map(String::from));
+            }
+        }
+        // the jaw goes up and down with the voice, and ends shut
+        let turns = open.windows(2).filter(|w| (w[0] < 0.3) != (w[1] < 0.3)).count();
+        assert!(turns > 12 && open.iter().any(|x| *x > 0.7) && *open.last().unwrap() < 0.05, "{turns} {open:.1?}");
+        assert_eq!(read.len(), 2);
+        assert_eq!(rt.active_camera, Some(id(&scene, "Camera")));
+        assert!(logs.iter().all(|l| l.level != LogLevel::Error), "{:?}", logs.iter().map(|l| &l.text).collect::<Vec<_>>());
+        std::fs::remove_dir_all(dir).ok();
     }
 
     impl Drop for Game {
@@ -988,6 +1071,7 @@ mod tests {
         let m = e.mesh.as_ref().unwrap();
         let file = crate::assets::load_model(&g.dir.join(m.model.as_ref().unwrap())).unwrap();
         let sk = file.skeleton.as_ref().unwrap();
+        assert_eq!(crate::pose::morphs(sk, m), [0.8], "with its mouth open");
         // (its first node is the mesh, and not a bone)
         let bones = crate::pose::globals(sk, m, None).iter().skip(sk.node("Hips").unwrap()).map(|b| (world * *b).w_axis.truncate()).collect();
         (g, model, bones)

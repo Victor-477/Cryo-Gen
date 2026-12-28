@@ -2436,7 +2436,7 @@ impl State {
     pub fn add_face_example(&mut self) {
         let (model, sound, script) = ("models/Face.gltf", "sounds/Speech.wav", "scripts/TalkingFace.cryo");
         let files = self.example_file(model, || crate::puppet::model().into())
-            && self.example_file(sound, crate::puppet::voice)
+            && self.example_file(sound, || crate::puppet::speech().wav())
             && self.example_file(script, || crate::project::TALKING_FACE.into());
         if !files {
             return;
@@ -2453,7 +2453,7 @@ impl State {
         let gone: Vec<String> = scene.animations.iter().filter(|c| c.name == name && c.tracks.iter().all(|t| scene.get(t.entity).is_none())).map(|c| c.name.clone()).collect();
         scene.animations.retain(|c| !gone.contains(&c.name));
         if !scene.animations.iter().any(|c| c.name == name) {
-            scene.animations.push(crate::puppet::speech(name, id, sound));
+            scene.animations.push(crate::puppet::speaking(name, id, sound));
         }
         self.leave_preview();
         self.timeline.clip = self.scene.animations.iter().position(|c| c.name == name).unwrap_or(0);

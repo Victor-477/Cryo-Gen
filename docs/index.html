@@ -272,7 +272,7 @@ footer { margin-top: 70px; color: var(--muted); font-size: .86rem; border-top: 1
 <h3>Keyframes</h3>
 <ol>
   <li>Click <b>+ New animation</b> and set its <b>Length</b>.</li>
-  <li>Select an object and click <b>+ Position</b> (or Rotation, Scale, Colour, Field of view) to record its current value at the playhead.</li>
+  <li>Select an object and click <b>+ Position</b> (or Rotation, Scale, Colour, Field of view, <a href="#morphs">Morph</a>) to record its current value at the playhead.</li>
   <li>Drag the ruler to another time, change the object in the Scene or the Inspector, and add another key.</li>
   <li>Press <b>Preview</b> to play it in the editor.</li>
 </ol>
@@ -282,7 +282,7 @@ footer { margin-top: 70px; color: var(--muted); font-size: .86rem; border-top: 1
 <div class="table-wrap"><table>
 <tr><th>Event</th><th>What it does at that instant</th></tr>
 <tr><td><b>Script event</b></td><td>Runs <code>on &lt;event&gt;(argument)</code> in the chosen object's script.</td></tr>
-<tr><td><b>Sound</b></td><td>Plays a sound file from the project.</td></tr>
+<tr><td><b>Sound</b></td><td>Plays a sound file from the project. <b>☺ Mouth…</b> makes a face <a href="#mouth">follow the voice</a> in it.</td></tr>
 <tr><td><b>Camera cut</b></td><td>Switches the game to another camera.</td></tr>
 <tr><td><b>Screen text</b></td><td>Shows text on the game screen.</td></tr>
 <tr><td><b>Event for everyone</b></td><td>Runs <code>on &lt;event&gt;(argument)</code> in every script of the scene.</td></tr>
@@ -294,7 +294,7 @@ footer { margin-top: 70px; color: var(--muted); font-size: .86rem; border-top: 1
 <div class="table-wrap"><table>
 <tr><td><b>Loop</b></td><td>Starts again when it reaches the end.</td></tr>
 <tr><td><b>Autoplay</b></td><td>Starts by itself when the game starts.</td></tr>
-<tr><td><b>Cutscene</b></td><td>Blocks the player's input and shows cinema bars while playing. <kbd>Enter</kbd> skips it, still firing its remaining events so the game ends up in the right state.</td></tr>
+<tr><td><b>Cutscene</b></td><td>Blocks the player's input and shows cinema bars while playing. <kbd>Enter</kbd> skips it: its sounds and subtitles end, and the events that were left still happen, so the game ends up in the right state.</td></tr>
 <tr><td><b>Play video</b></td><td>Plays a video cutscene over the game screen; the game and the clip wait until it ends. <kbd>Enter</kbd>, <kbd>Space</kbd> or <kbd>Esc</kbd> skips it.</td></tr>
 <tr><td><b>Subtitle</b></td><td>A line of dialogue or narration at the bottom of the screen, for some seconds.</td></tr>
 <tr><td><b>Fade</b></td><td>Fades the picture to black or back, over some seconds.</td></tr>
@@ -603,6 +603,8 @@ fade(<span class="n">1</span>, <span class="n">0.5</span>)   <span class="c">// 
 <tr><td><code>set_param("name", value)</code>, <code>trigger("name")</code>, <code>param("name")</code></td><td>Parameters of the model's Animator (numbers or true/false; a trigger lasts until a transition uses it).</td></tr>
 <tr><td><code>ik_look(target)</code>, <code>ik_reach("left"|"right", target)</code>, <code>foot_ik(on)</code></td><td>Inverse kinematics: head towards an entity or point, a hand to a point (<code>nil</code> stops), feet on the ground.</td></tr>
 <tr><td><code>ragdoll(true)</code>, <code>ragdoll(true, speed)</code>, <code>ragdoll(false)</code></td><td>Let a rigged model fall like a <a href="#ragdoll">rag doll</a>, thrown at a speed if you like, and get it up. Answers whether it is falling (needs the Rapier physics).</td></tr>
+<tr><td><code>set_morph("Smile", weight)</code>, <code>set_morph("Smile", weight, seconds)</code></td><td>How much there is of a <a href="#morphs">morph</a> of the model (0 to 1), at once or little by little. <code>nil</code> gives it back to the clips.</td></tr>
+<tr><td><code>morph("Smile")</code>, <code>morphs()</code></td><td>How much there is of a morph now, and the list of the names of all of them.</td></tr>
 <tr><td><code>add_impulse(v)</code>, <code>add_force(v)</code>, <code>add_torque(v)</code></td><td>Push a dynamic body: at once, all the time (every frame), or making it spin. With Rapier heavier bodies move less with the same impulse; characters are thrown too.</td></tr>
 <tr><td><code>move_to(point)</code>, <code>chase(entity)</code>, <code>stop_moving()</code></td><td>Walk over the baked walkable area (adds a Nav Agent if it has none); <code>on arrived()</code> when it gets there. <code>chase</code> keeps following.</td></tr>
 <tr><td><code>destroy()</code>, <code>exists()</code></td><td>Remove at the end of the frame / check it is still there. Once destroyed, it takes part in no more contacts: a coin is picked up once.</td></tr>
@@ -757,6 +759,24 @@ model.foot_ik(<span class="k">false</span>)                 <span class="c">// e
   <li>The entity, or its first parent with Physics, goes with the body: <code>self.position</code> is where it lies, and rays and contacts find it there. It falls on floors, stairs and loose things; living characters walk through it.</li>
   <li><code>ragdoll(false)</code> gets it up where it lies, back to its clip in less than half a second.</li>
 </ul>
+<h3 id="morphs">Faces and other morphs</h3>
+<p>A <b>morph</b> is another shape of the same mesh: a smile, shut eyes, a door with a dent. Blender calls them shape keys, and other programs blend shapes or morph targets. The <code>.gltf</code>, <code>.glb</code> and <code>.fbx</code> models that have them keep them, with or without a skeleton. Each one has a weight, from 0 (none of it) to 1 (all of it), and several of them add up.</p>
+<figure><img src="img/faces.png" alt="The same puppet face with eight expressions">
+<figcaption>The morphs of <b>+ Create &gt; Talking face (example)</b>. The example also has a voice, a clip in the Timeline that makes it speak, and a script that plays it when the player comes near.</figcaption></figure>
+<pre><code>self.set_morph(<span class="s">"Smile"</span>, <span class="n">1</span>, <span class="n">0.3</span>)      <span class="c">// all of it, a third of a second from now</span>
+self.set_morph(<span class="s">"Blink"</span>, <span class="n">0.5</span>)         <span class="c">// half of it, at once</span>
+self.set_morph(<span class="s">"Smile"</span>, <span class="k">nil</span>, <span class="n">0.3</span>)    <span class="c">// back to what the clips of the model say</span>
+<span class="k">if</span> self.morph(<span class="s">"Open"</span>) &gt; <span class="n">0.5</span> {         <span class="c">// how much of it there is now</span>
+    log(<span class="s">"its mouth is open: "</span> + self.morphs())   <span class="c">// all of their names</span>
+}</code></pre>
+<ul>
+  <li><b>Inspector</b>: <b>Mesh &gt; Morphs</b> has a slider for each one. What is set there stays, whatever the clips do; ✖ gives it back to them.</li>
+  <li><b>Clips of the model</b> move their morphs along with the bones. A clip holds only the ones that change in it, so a clip "Talk" in a layer moves the mouth while "Idle" goes on blinking.</li>
+  <li><b>Timeline</b>: <b>+ Morph…</b> gives one of them a track, with a key of how much of it there is at the playhead. It offers together the ones set by hand: shape the expression with the sliders and record it all at once.</li>
+</ul>
+<p id="mouth"><b>A mouth that follows a voice.</b> Put the recording in the Timeline as a <b>Sound</b> event. Click the event, choose <b>☺ Mouth…</b> and the morph that opens the mouth: it gets the keys that make it follow how loud the voice is, and they can be corrected by hand like any others. <b>▶ Preview</b> plays the sounds and shows the subtitles, also when it starts in the middle of a sentence.</p>
+<figure><img src="img/herald.png" alt="A skeleton with embers in its eyes speaking to the camera in front of the gate of a castle, with a subtitle">
+<figcaption>The opening of Ashen Keep. The jaw of the skeleton is a morph, and its keys were made from its voice.</figcaption></figure>
 
 <h2 id="controls">Gamepads and controls</h2>
 <p>Plug in a gamepad (Xbox, PlayStation, Switch Pro and most others) and games answer to it with no changes:</p>

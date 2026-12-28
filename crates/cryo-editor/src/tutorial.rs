@@ -525,6 +525,14 @@ pub fn all() -> Vec<Tutorial> {
                     Focus::Tab(Tab::Inspector),
                 ),
                 step(
+                    tr!("Faces that speak", "Rostos que falam"),
+                    tr!(
+                        "Models can also have morphs: other shapes of the mesh, like a smile or shut eyes. Try + Create > Talking face (example): Mesh > Morphs in the Inspector has a slider for each one, and ▶ Preview in the Timeline makes it speak. For a voice of your own, put it in the Timeline as a Sound event and use ☺ Mouth… to make a mouth follow it.",
+                        "Modelos também podem ter morphs: outras formas da malha, como um sorriso ou os olhos fechados. Experimente + Criar > Rosto que fala (exemplo): Malha > Morphs, no Inspetor, tem um controle para cada um, e ▶ Prévia, na Linha do tempo, o faz falar. Para uma voz sua, coloque-a na Linha do tempo como evento de Som e use ☺ Boca… para uma boca acompanhá-la."
+                    ),
+                    Focus::Tab(Tab::Timeline),
+                ),
+                step(
                     tr!("Levels as colliders, bodies that tumble", "Fases como colisor, corpos que tombam"),
                     tr!(
                         "In Physics, the Mesh collider makes a static imported model solid triangle by triangle, so the player walks on the real shape of a level. Can rotate lets a dynamic body spin, roll and tip over when hit.",

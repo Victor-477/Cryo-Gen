@@ -322,6 +322,10 @@ impl MeshRenderer {
     pub fn advance_animation(&mut self, dt: f32) -> Vec3 {
         self.anim.turns.iter_mut().for_each(|t| t.time += dt);
         self.anim.turns.retain(|t| t.time < t.seconds);
+        // the clips of who fell wait until it gets up, and its face still moves
+        if self.anim.limp.is_some() {
+            return Vec3::ZERO;
+        }
         if self.animator.is_some() {
             crate::animator::step(self, dt);
         }

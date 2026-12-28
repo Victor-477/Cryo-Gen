@@ -188,7 +188,7 @@ impl State {
         for m in passed {
             if let Action::Sound { file, volume } = &m.action {
                 let skip = if to < from { 0.0 } else { from - m.t };
-                match audio.play_from(file, *volume, 0.0, skip) {
+                match audio.play_as(file, crate::audio::Way { volume: *volume, skip, ..Default::default() }) {
                     Ok(None) => {}
                     Ok(Some(warning)) => crate::runtime::log(&mut self.logs, crate::runtime::LogLevel::Warn, warning),
                     Err(e) => crate::runtime::log(&mut self.logs, crate::runtime::LogLevel::Error, e),

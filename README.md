@@ -50,7 +50,7 @@ cargo test                              # language, physics, import and example-
 | **Physics** | Two engines per scene: Cryo's classic physics or Rapier (stable stacks, joints, character controller for steps and slopes, rag dolls made from any skeleton, continuous collision detection). Box, sphere, triangle-mesh and terrain colliders, triggers, collision layers, contact events with normals. |
 | **Scripting** | The Cryo language: typed, with maps, `match`, state machines, global events and files shared between scripts. A script saved while the game runs changes it at once. Script properties are editable in the Inspector. A debugger with breakpoints (with conditions too) that records every step of the event to walk through, and a profiler of every part of the frame. |
 | **Script editor** | Suggestions with help for everything the engine has and the project's own names, errors as you type, go to definition, find and replace in every script, a tab for each file. |
-| **Animation** | Timeline with keyframes, real-time clips started from scripts, cutscenes with camera cuts, and events fired at exact instants. Timers in scripts (`after`, `every`). Skeletal animation from rigged glTF models: cross-fades, mixing two clips (walk/run), layers masked to part of the skeleton, an Animator state machine with a graph editor and 2D mixes, root motion, and inverse kinematics (feet on the ground, head looking at a target, hands reaching). Timeline curves with Bézier handles, copy/paste of keys and the motion path in the Scene. |
+| **Animation** | Timeline with keyframes, real-time clips started from scripts, cutscenes with camera cuts, and events fired at exact instants. Timers in scripts (`after`, `every`). Skeletal animation from rigged glTF and FBX models: cross-fades, mixing two clips (walk/run), layers masked to part of the skeleton, an Animator state machine with a graph editor and 2D mixes, root motion, and inverse kinematics (feet on the ground, head looking at a target, hands reaching). Faces: the morphs of a model (smiles, blinks) moved by its clips, scripts, sliders and the Timeline, and mouths that follow a recording. Timeline curves with Bézier handles, copy/paste of keys and the motion path in the Scene. |
 | **Quick time events** | `qte.press("e", 1.5)` shows the prompt and answers with `on qte_success` / `on qte_fail`; also mash, hold and sequences, from scripts or from the Timeline. |
 | **First person** | One menu item creates a first-person player: mouse look, walk, run, jump. |
 | **Modelling** | Edit Mesh mode: select vertices, edges or faces, move, extrude, inset, subdivide, merge, fill, loop cut, bevel, edge loops and rings, live mirror, booleans (union, subtract, intersect), several materials per mesh and texture projection (box, planar, cylinder, sphere); saved as `.obj` + `.mtl`. |
@@ -198,7 +198,7 @@ The example games ship free fonts (Cinzel Decorative, Alegreya Sans, Orbitron, R
 
 What comes next is in the [development plan](docs/plano.md) (in Portuguese).
 
-- Skeletal animation: up to 1,024 joints on the graphics card (more fall back to the CPU); no morph targets. IK is two-bone (legs and arms) plus the head; no full-body solver, and bones are found by name unless chosen in the Inspector.
+- Skeletal animation: up to 1,024 joints on the graphics card (more fall back to the CPU). IK is two-bone (legs and arms) plus the head; no full-body solver, and bones are found by name unless chosen in the Inspector.
 - Modelling: `.obj` models. Booleans work on closed solids and may leave thin slivers on faces that touch exactly; UVs are projections (no seam unwrapping or UV editor yet).
 - Bounced light is screen-space: light from things outside the view, or hidden behind others, does not bounce.
 - Terrains blend two textures by slope (ground and rock); no texture painting yet.
@@ -210,7 +210,7 @@ What comes next is in the [development plan](docs/plano.md) (in Portuguese).
 - Video cutscenes: MP4/MOV/WebM need ffmpeg on the computer where the game is made (GIFs and folders of pictures do not); videos are kept at up to 1280 x 720, 24 frames a second.
 - Gamepads: the first one connected is used. Tested with a recorded controller (`CRYO_FAKE_PAD`), not yet with every brand.
 - Particles are simulated on the CPU (up to 12 000 at once).
-- FBX: animation-only files cannot be added to another model yet; morph targets are not read. KTX2 textures in Basis Universal are not supported (BC formats are).
+- FBX: animation-only files cannot be added to another model yet. KTX2 textures in Basis Universal are not supported (BC formats are).
 
 ## License
 

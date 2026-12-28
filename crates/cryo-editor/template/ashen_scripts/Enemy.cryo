@@ -59,6 +59,13 @@ script Enemy {
         arrows = keep
     }
 
+    // the dead open their mouths to strike, and when they fall
+    fn jaw(open: num) {
+        if model.morphs().contains("Jaw") {
+            model.set_morph("Jaw", open, 0.2)
+        }
+    }
+
     on hit(amount, from) {
         if current_state() == "dead" {
             return
@@ -105,6 +112,7 @@ script Enemy {
     state chase {
         on enter() {
             model.animate("Walk", speed / 2.4, true)
+            jaw(0)
         }
         on update(dt) {
             let d = to_hero()
@@ -153,6 +161,7 @@ script Enemy {
             face(to_hero())
             // the clip strikes at 45% of its length: stretch it so the blow lands at `windup`
             model.animate("Attack1", 0.225 / windup, false)
+            jaw(1)
         }
         on update(dt) {
             drive(vec3(0))
@@ -201,6 +210,7 @@ script Enemy {
     state recover {
         on enter() {
             model.animate("Idle", 1, true)
+            jaw(0)
         }
         on update(dt) {
             drive(vec3(0))
@@ -214,6 +224,7 @@ script Enemy {
     state stagger {
         on enter() {
             model.animate("Hit", 1, false)
+            jaw(0.4)
         }
         on update(dt) {
             if state_time() >= 0.4 {
@@ -250,6 +261,7 @@ script Enemy {
             if not model.ragdoll(true) {
                 model.animate("Die", 1, false)
             }
+            jaw(0.8)
             audio.play_at("sounds/bones.wav", self.position, 0.8)
             fx.burst(self.position, "dust", 30)
             emit("enemy_down", area)

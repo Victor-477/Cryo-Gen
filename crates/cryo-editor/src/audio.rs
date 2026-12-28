@@ -23,13 +23,36 @@ impl Output {
     }
 }
 
+/// A sound effect that is playing.
+struct Effect {
+    player: Player,
+    way: Way,
+}
+
+/// How a sound effect is played.
+#[derive(Clone, Copy)]
+pub struct Way {
+    pub volume: f32,
+    /// From -1 (left) to 1 (right).
+    pub pan: f32,
+    /// Seconds of its beginning that are left out: as when it began that long ago.
+    pub skip: f32,
+    /// The clip of the Timeline that it is part of.
+    pub clip: Option<usize>,
+}
+
+impl Default for Way {
+    fn default() -> Self {
+        Way { volume: 1.0, pan: 0.0, skip: 0.0, clip: None }
+    }
+}
+
 pub struct Audio {
     project_dir: PathBuf,
     sink: Option<Output>,
     tried: bool,
     files: HashMap<String, Arc<[u8]>>,
-    /// Sound effects playing, with the volume each was asked for.
-    playing: Vec<(Player, f32)>,
+    playing: Vec<Effect>,
     music: Option<(Player, f32)>,
     /// The main menu's own music; the game's waits, paused, until it ends.
     menu_music: Option<(Player, f32)>,
@@ -159,36 +182,37 @@ impl Audio {
 
     /// Plays a sound effect once. Returns a (non-fatal) warning if there is no sound output.
     pub fn play(&mut self, rel: &str, volume: f32) -> Result<Option<String>, String> {
-        self.play_panned(rel, volume, 0.0)
+        self.play_as(rel, Way { volume, ..Default::default() })
     }
 
-    /// Plays a sound effect with equal-power stereo panning (`pan` in `-1.0` left .. `+1.0` right).
-    pub fn play_panned(&mut self, rel: &str, volume: f32, pan: f32) -> Result<Option<String>, String> {
-        self.play_from(rel, volume, pan, 0.0)
-    }
-
-    /// The same, without its first seconds: as when it began that long ago.
-    pub fn play_from(&mut self, rel: &str, volume: f32, pan: f32, skip: f32) -> Result<Option<String>, String> {
+    /// Plays a sound effect in some way.
+    pub fn play_as(&mut self, rel: &str, way: Way) -> Result<Option<String>, String> {
         let data = self.bytes(rel)?;
         self.played += 1;
         let warn = self.open().err();
         let Some(sink) = &self.sink else { return Ok(warn) };
         let source = Decoder::new(Cursor::new(data)).map_err(|e| tr!("invalid sound `{rel}` ({e})", "som inválido `{rel}` ({e})"))?;
-        let source = source.skip_duration(std::time::Duration::from_secs_f32(skip.clamp(0.0, 3600.0)));
+        let source = source.skip_duration(std::time::Duration::from_secs_f32(way.skip.clamp(0.0, 3600.0)));
         let (player, queue_rx) = Player::new();
-        player.set_volume((volume * self.volume * self.mix[0] * self.mix[2]).clamp(0.0, 4.0));
-        if pan.abs() > 1e-3 {
-            player.append(StereoPan::new(source, pan));
+        player.set_volume((way.volume * self.volume * self.mix[0] * self.mix[2]).clamp(0.0, 4.0));
+        if way.pan.abs() > 1e-3 {
+            // (equal power: as loud on a side as in the middle)
+            player.append(StereoPan::new(source, way.pan));
         } else {
             player.append(source);
         }
         sink.mixer().add(queue_rx);
-        self.playing.retain(|p| !p.0.empty());
+        self.playing.retain(|p| !p.player.empty());
         if self.playing.len() > 48 {
             self.playing.remove(0);
         }
-        self.playing.push((player, volume));
+        self.playing.push(Effect { player, way });
         Ok(warn)
+    }
+
+    /// Ends the sounds that a clip of the Timeline started.
+    pub fn stop_clip(&mut self, clip: usize) {
+        self.playing.retain(|p| p.way.clip != Some(clip));
     }
 
     /// Plays looping music (replaces the previous track).
@@ -252,10 +276,10 @@ impl Audio {
     /// Sets the script-controlled master volume (0..=2) and updates all playing sounds immediately.
     pub fn set_volume(&mut self, volume: f32) {
         self.volume = volume.clamp(0.0, 2.0);
-        self.playing.retain(|p| !p.0.empty());
+        self.playing.retain(|p| !p.player.empty());
         let mix = self.mix;
-        for (p, v) in &self.playing {
-            p.set_volume((v * self.volume * mix[0] * mix[2]).clamp(0.0, 4.0));
+        for p in &self.playing {
+            p.player.set_volume((p.way.volume * self.volume * mix[0] * mix[2]).clamp(0.0, 4.0));
         }
         for (p, v) in self.music.iter().chain(&self.menu_music) {
             p.set_volume((v * self.volume * mix[0] * mix[1]).clamp(0.0, 4.0));
@@ -273,9 +297,9 @@ impl Audio {
             return;
         }
         self.mix = mix;
-        self.playing.retain(|p| !p.0.empty());
-        for (p, v) in &self.playing {
-            p.set_volume((v * self.volume * mix[0] * mix[2]).clamp(0.0, 4.0));
+        self.playing.retain(|p| !p.player.empty());
+        for p in &self.playing {
+            p.player.set_volume((p.way.volume * self.volume * mix[0] * mix[2]).clamp(0.0, 4.0));
         }
         for (p, v) in self.music.iter().chain(&self.menu_music) {
             p.set_volume((v * self.volume * mix[0] * mix[1]).clamp(0.0, 4.0));
@@ -303,7 +327,7 @@ impl Audio {
     pub fn set_paused(&mut self, paused: bool) {
         // under the menu's music the game's stays paused
         let music = if self.menu_music.is_some() { &self.menu_music } else { &self.music };
-        for (p, _) in self.playing.iter().chain(music.iter()) {
+        for p in self.playing.iter().map(|e| &e.player).chain(music.iter().map(|m| &m.0)) {
             if paused {
                 p.pause();
             } else {
@@ -497,7 +521,7 @@ mod tests {
         for (skip, heard) in [(0.0, false), (1.1, true), (2.5, false)] {
             a.stop_all();
             let _ = rms(&mut out, 2205);
-            a.play_from("sounds/late.wav", 1.0, 0.0, skip).unwrap();
+            a.play_as("sounds/late.wav", Way { skip, ..Default::default() }).unwrap();
             assert_eq!(rms(&mut out, 8820) > 0.2, heard, "{skip}");
         }
         // a missing file is an error, not a crash
@@ -527,13 +551,13 @@ mod tests {
         };
 
         // Hard left pan (-1.0): left channel loud, right channel silent
-        a.play_panned("sounds/tone.wav", 1.0, -1.0).unwrap();
+        a.play_as("sounds/tone.wav", Way { pan: -1.0, ..Default::default() }).unwrap();
         let (l, r) = channel_rms(&mut out, 4410);
         assert!(l > 0.2 && r < 0.01, "hard left pan failed: L={l}, R={r}");
 
         // Hard right pan (+1.0): right channel loud, left channel silent
         a.stop_all();
-        a.play_panned("sounds/tone.wav", 1.0, 1.0).unwrap();
+        a.play_as("sounds/tone.wav", Way { pan: 1.0, ..Default::default() }).unwrap();
         let (l, r) = channel_rms(&mut out, 4410);
         assert!(r > 0.2 && l < 0.01, "hard right pan failed: L={l}, R={r}");
 
