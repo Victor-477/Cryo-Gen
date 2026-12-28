@@ -142,6 +142,8 @@ pub struct ModelData {
     pub lods: Vec<Arc<ModelData>>,
     /// Height field of a terrain (`.terrain` models), for its collider.
     pub terrain: Option<Arc<crate::terrain::Heightfield>>,
+    /// What went wrong with parts of its file, for the Console.
+    pub notes: Vec<String>,
 }
 
 impl ModelData {
@@ -279,6 +281,7 @@ impl Assets {
         }
         let loaded = match load_model(&self.project_dir.join(rel)) {
             Ok(m) => {
+                self.errors.extend(m.notes.iter().map(|note| format!("{rel}: {note}")));
                 register_clips(rel, &m);
                 let m = Arc::new(m);
                 crate::ragdoll::remember(&self.project_dir.join(rel), &m);
@@ -416,6 +419,7 @@ impl Assets {
             triangles: base.triangles,
             lods: vec![],
             terrain: None,
+            notes: vec![],
         });
         if self.posed.len() > 512 {
             self.posed.clear();
@@ -424,9 +428,10 @@ impl Assets {
         model
     }
 
-    /// Forgets an asset so it is read from disk again (after re-importing).
+    /// Forgets an asset so it is read from disk again (after re-importing), and the models with clips of it.
     pub fn invalidate(&mut self, rel: &str) {
-        self.models.remove(rel);
+        let takes = |name: &str, m: &ModelData| m.skeleton.iter().flat_map(|sk| &sk.files).any(|f| crate::clips::follow(name, f) == rel);
+        self.models.retain(|name, m| name != rel && !m.as_ref().is_some_and(|m| takes(name, m)));
         self.textures.remove(rel);
         self.decals.clear();
     }
@@ -513,10 +518,11 @@ pub fn is_pixel_art(img: &image::RgbaImage) -> bool {
 pub fn load_model(path: &Path) -> Result<ModelData, String> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
     let mut terrain = None;
+    let mut notes = vec![];
     let (subs, skeleton) = match ext.as_str() {
         "obj" => (load_obj(path)?, None),
-        "gltf" | "glb" => load_gltf(path)?,
-        "fbx" => crate::fbx::load(path)?,
+        "gltf" | "glb" => load_gltf(path, &mut notes)?,
+        "fbx" => crate::fbx::load(path, &mut notes)?,
         "terrain" => {
             let (field, subs) = crate::terrain::load(path)?;
             terrain = Some(Arc::new(field));
@@ -525,6 +531,7 @@ pub fn load_model(path: &Path) -> Result<ModelData, String> {
         other => return Err(tr!("format `.{other}` is not supported (use .obj, .gltf, .glb, .fbx or .terrain)", "o formato `.{other}` não é aceito (use .obj, .gltf, .glb, .fbx ou .terrain)")),
     };
     let mut model = model_of(subs)?;
+    model.notes = notes;
     if terrain.is_some() {
         model.terrain = terrain;
         return Ok(model);
@@ -547,6 +554,26 @@ pub fn load_model(path: &Path) -> Result<ModelData, String> {
         }
     }
     Ok(model)
+}
+
+/// What moves in a file, for the ones that take clips from it.
+pub fn movers(path: &Path) -> Result<Skeleton, String> {
+    match ext_of(&path.to_string_lossy()).as_str() {
+        "fbx" => crate::fbx::movers(path),
+        "gltf" | "glb" => {
+            let (doc, buffers) = open_gltf(path).map_err(invalid_gltf)?;
+            Ok(read_skeleton(&doc, &buffers).0)
+        }
+        other => Err(tr!("format `.{other}` has no clips (use .fbx, .glb or .gltf)", "o formato `.{other}` não tem clipes (use .fbx, .glb ou .gltf)")),
+    }
+}
+
+/// Whether a glTF has clips and no meshes.
+pub fn is_bare(path: &Path) -> bool {
+    std::fs::read(path).ok().and_then(|bytes| gltf::Gltf::from_slice_without_validation(&bytes).ok()).is_some_and(|f| {
+        let root = f.document.as_json();
+        root.meshes.is_empty() && !root.animations.is_empty()
+    })
 }
 
 /// A coarser copy of a model by vertex clustering: vertices in the same cell of a grid
@@ -702,8 +729,9 @@ pub fn morph_named(all: &mut Vec<Morph>, name: String, own: &[usize]) -> usize {
     all.len() - 1
 }
 
-/// Reads the node tree, the skins, the morphs and the animation clips of a glTF document.
-fn read_movers(doc: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Movers {
+/// Reads the node tree, the skins, the morphs and the animation clips of a glTF document, and which morph
+/// each target of each mesh is.
+fn read_skeleton(doc: &gltf::Document, buffers: &[gltf::buffer::Data]) -> (Skeleton, Vec<Vec<usize>>) {
     let count = doc.nodes().count();
     let mut sk = Skeleton {
         names: vec![String::new(); count],
@@ -719,9 +747,9 @@ fn read_movers(doc: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Movers {
             sk.parents[child.index()] = Some(node.index());
         }
     }
-    // parents before children; a malformed file with a cycle simply leaves nodes out
+    // parents before children
     let mut placed = vec![false; count];
-    for _ in 0..count {
+    while sk.order.len() < count {
         let before = sk.order.len();
         for i in 0..count {
             if !placed[i] && sk.parents[i].is_none_or(|p| placed[p]) {
@@ -730,7 +758,8 @@ fn read_movers(doc: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Movers {
             }
         }
         if sk.order.len() == before {
-            break;
+            // a malformed file, with nodes that hang from each other
+            (0..count).filter(|i| !placed[*i]).for_each(|i| sk.parents[i] = None);
         }
     }
     for skin in doc.skins() {
@@ -744,16 +773,27 @@ fn read_movers(doc: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Movers {
     let (morphs, targets) = read_morphs(doc);
     sk.morphs = morphs;
     for (i, anim) in doc.animations().enumerate() {
-        let channels: Vec<Channel> = anim.channels().flat_map(|ch| read_channel(&ch, buffers, &targets)).collect();
+        let mut channels: Vec<Channel> = anim.channels().flat_map(|ch| read_channel(&ch, buffers, &targets)).collect();
+        // (Blender counts frames from 1: without this each turn of a loop would stop for a moment)
+        let start = channels.iter().map(|c| c.times[0]).fold(f32::INFINITY, f32::min);
+        if start > 0.0 {
+            channels.iter_mut().flat_map(|c| &mut c.times).for_each(|t| *t -= start);
+        }
         if !channels.is_empty() {
             let name = anim.name().map(|n| n.to_string()).unwrap_or_else(|| format!("Animation {}", i + 1));
             let duration = channels.iter().filter_map(|c| c.times.last().copied()).fold(0.0, f32::max);
-            sk.clips.push(SkClip { name, duration, channels });
+            sk.clips.push(SkClip { name, duration, channels, file: None });
         }
     }
+    (sk, targets)
+}
+
+fn read_movers(doc: &gltf::Document, buffers: &[gltf::buffer::Data], path: &Path, notes: &mut Vec<String>) -> Movers {
+    let (mut skeleton, targets) = read_skeleton(doc, buffers);
+    crate::clips::add_to(&mut skeleton, path, notes);
     let on_nodes = doc.nodes().filter(|n| n.mesh().is_some() && n.skin().is_none());
-    let whole = carry_whole(&mut sk, on_nodes.map(|n| (n.index(), Mat4::IDENTITY)).collect());
-    Movers { skeleton: sk, targets, whole }
+    let whole = carry_whole(&mut skeleton, on_nodes.map(|n| (n.index(), Mat4::IDENTITY)).collect());
+    Movers { skeleton, targets, whole }
 }
 
 /// What a channel of a glTF animation moves: a node, or each of the morphs of its mesh.
@@ -838,6 +878,7 @@ pub fn model_of(subs: Vec<SubMesh>) -> Result<ModelData, String> {
         triangles,
         lods: vec![],
         terrain: None,
+        notes: vec![],
     })
 }
 
@@ -1226,7 +1267,7 @@ fn to_rgba8(img: &gltf::image::Data) -> Option<Vec<u8>> {
 
 /// The materials of a glTF file, each read once.
 struct GltfLooks<'a> {
-    images: &'a [gltf::image::Data],
+    images: &'a [Option<gltf::image::Data>],
     /// Which of them are relief maps of the old examples.
     old_relief: Vec<bool>,
     /// The same picture can be used in different ways: one copy for each.
@@ -1246,7 +1287,8 @@ struct GltfLook {
 impl GltfLooks<'_> {
     fn picture(&mut self, texture: &gltf::Texture, alpha: TexAlpha) -> Option<Arc<TextureData>> {
         use gltf::texture::WrappingMode;
-        let index = texture.source().index();
+        // (one kept only in a format that came after glTF has none here)
+        let index = texture.source()?.index();
         let images = self.images;
         let past_edge = [texture.sampler().wrap_s(), texture.sampler().wrap_t()].map(|w| match w {
             WrappingMode::Repeat => PastEdge::Repeat,
@@ -1256,7 +1298,7 @@ impl GltfLooks<'_> {
         self.pictures
             .entry((index, alpha, past_edge))
             .or_insert_with(|| {
-                let img = images.get(index)?;
+                let img = images.get(index)?.as_ref()?;
                 let mut rgba = to_rgba8(img)?;
                 alpha.apply(&mut rgba);
                 Some(Arc::new(TextureData { past_edge, green_down: self.old_relief[index], ..TextureData::new(img.width, img.height, rgba) }))
@@ -1326,9 +1368,13 @@ impl GltfLooks<'_> {
     }
 }
 
-/// Opens a glTF with its buffers and pictures. Corners without data are all zeros, as morphs that do
-/// not touch a part of the mesh: the standard lets them be, and the library does not.
-fn open_gltf(path: &Path) -> Result<(gltf::Document, Vec<gltf::buffer::Data>, Vec<gltf::image::Data>), gltf::Error> {
+fn invalid_gltf(e: gltf::Error) -> String {
+    tr!("invalid glTF ({e})", "glTF inválido ({e})")
+}
+
+/// Opens a glTF with its buffers. Corners without data are all zeros, as morphs that do not touch a part
+/// of the mesh: the standard lets them be, and the library does not.
+fn open_gltf(path: &Path) -> Result<(gltf::Document, Vec<gltf::buffer::Data>), gltf::Error> {
     use gltf::json::validation::{Error, Validate};
     let gltf::Gltf { document, blob } = gltf::Gltf::from_slice_without_validation(&std::fs::read(path)?)?;
     let (root, mut wrong) = (document.as_json(), vec![]);
@@ -1338,13 +1384,34 @@ fn open_gltf(path: &Path) -> Result<(gltf::Document, Vec<gltf::buffer::Data>, Ve
         return Err(gltf::Error::Validation(wrong));
     }
     let buffers = gltf::import_buffers(&document, path.parent(), blob)?;
-    let images = gltf::import_images(&document, path.parent(), &buffers)?;
-    Ok((document, buffers, images))
+    Ok((document, buffers))
 }
 
-fn load_gltf(path: &Path) -> Result<(Vec<SubMesh>, Option<Skeleton>), String> {
-    let (doc, buffers, images) = open_gltf(path).map_err(|e| tr!("invalid glTF ({e})", "glTF inválido ({e})"))?;
-    let movers = read_movers(&doc, &buffers);
+/// The pictures of a glTF. A model without one of them is worth more than none.
+fn gltf_pictures(doc: &gltf::Document, buffers: &[gltf::buffer::Data], path: &Path, notes: &mut Vec<String>) -> Vec<Option<gltf::image::Data>> {
+    let mut out = vec![];
+    for image in doc.images() {
+        let read = gltf::image::Data::from_source(image.source(), path.parent(), buffers);
+        if let Err(e) = &read {
+            let name = match image.source() {
+                gltf::image::Source::Uri { uri, .. } if !uri.starts_with("data:") => uri.to_string(),
+                _ => image.name().map_or_else(|| (image.index() + 1).to_string(), str::to_string),
+            };
+            notes.push(tr!("the picture {name} could not be read ({e}), and the model is shown without it", "não foi possível ler a imagem {name} ({e}), e o modelo aparece sem ela"));
+        }
+        out.push(read.ok());
+    }
+    if doc.textures().any(|t| t.source().is_none()) {
+        notes.push(tr!("some of its pictures are in a format that is not supported (use .png or .jpg)", "algumas das imagens dele estão em um formato que não é aceito (use .png ou .jpg)"));
+    }
+    out
+}
+
+/// Loads the sub-meshes, and what moves in the model. `notes`: what went wrong with a part of it.
+fn load_gltf(path: &Path, notes: &mut Vec<String>) -> Result<(Vec<SubMesh>, Option<Skeleton>), String> {
+    let (doc, buffers) = open_gltf(path).map_err(invalid_gltf)?;
+    let images = gltf_pictures(&doc, &buffers, path, notes);
+    let movers = read_movers(&doc, &buffers, path, notes);
     let rest_mats = movers.skeleton.skin_matrices(&movers.skeleton.globals(&movers.skeleton.rest));
     let old_relief = doc.images().map(|image| match image.source() {
         gltf::image::Source::Uri { uri, .. } => path.parent().is_some_and(|dir| of_old_examples(&dir.join(uri))),
@@ -1658,6 +1725,68 @@ mod tests {
         mesh.advance_animation(0.3);
         assert_eq!(mesh.anim.fade, 0.0);
         std::fs::remove_file(path).ok();
+    }
+
+    /// The stalk with something changed in it.
+    fn other_stalk(d: &Path, name: &str, change: impl Fn(&mut serde_json::Value)) -> PathBuf {
+        let mut doc: serde_json::Value = serde_json::from_str(&crate::made::stalk()).unwrap();
+        change(&mut doc);
+        let path = d.join(name);
+        std::fs::write(&path, doc.to_string()).unwrap();
+        path
+    }
+
+    #[test]
+    fn clips_that_begin_late_are_brought_to_the_start() {
+        let d = tmp("late");
+        // three keys at 1, 1.5 and 2 seconds: the last one is the first again
+        let mut f = crate::made::File::default();
+        let times = f.times(&[1.0, 1.5, 2.0]);
+        let turn = |a: f32| glam::Quat::from_rotation_x(a).to_array();
+        let turns = f.decimals("VEC4", &[turn(0.0), turn(1.0), turn(0.0)].concat());
+        let later = f.times(&[1.25, 1.5]);
+        let two = f.decimals("VEC4", &[turn(0.0), turn(1.0)].concat());
+        let text = f.done(serde_json::json!({
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{"name": "Hips", "children": [1]}, {"name": "Head", "translation": [0, 1, 0]}],
+            "animations": [{"name": "Nod", "samplers": [{"input": times, "output": turns}, {"input": later, "output": two}],
+                "channels": [{"sampler": 0, "target": {"node": 0, "path": "rotation"}}, {"sampler": 1, "target": {"node": 1, "path": "rotation"}}]}],
+        }));
+        let path = d.join("Nod.gltf");
+        std::fs::write(&path, text).unwrap();
+        assert!(is_bare(&path), "clips, and nothing to see");
+        let sk = movers(&path).unwrap();
+        let clip = &sk.clips[0];
+        assert_eq!((clip.duration, clip.channels[0].times.as_slice()), (1.0, [0.0, 0.5, 1.0].as_slice()));
+        assert_eq!(clip.channels[1].times, [0.25, 0.5], "what comes later in it still does");
+        std::fs::remove_dir_all(d).ok();
+    }
+
+    #[test]
+    fn gltf_files_that_are_not_as_they_should_still_load() {
+        let d = tmp("odd");
+        // bones that hang from each other in a ring (nothing can be drawn, but nothing hangs either)
+        let ring = other_stalk(&d, "ring.gltf", |doc| {
+            doc["nodes"][5]["children"] = serde_json::json!([1]);
+            doc["scenes"][0]["nodes"] = serde_json::json!([0]);
+        });
+        let model = load_model(&ring).unwrap();
+        assert!(model.triangles > 100 && model.skeleton.unwrap().order.len() == 6);
+        // pictures: one that is lost, one that is not a picture, and one that is right
+        let right = format!("data:image/png;base64,{}", crate::made::base64(&png(&[[200, 100, 50]; 2])));
+        let painted = other_stalk(&d, "painted.gltf", |doc| {
+            doc["images"] = serde_json::json!([{"uri": "lost.png"}, {"uri": "data:image/png;base64,AAAA", "name": "Skin"}, {"uri": right}]);
+            doc["textures"] = serde_json::json!([{"source": 0}, {"source": 1}, {"source": 2}]);
+            doc["materials"][0]["normalTexture"] = serde_json::json!({"index": 0});
+            doc["materials"][0]["occlusionTexture"] = serde_json::json!({"index": 1});
+            doc["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"] = serde_json::json!({"index": 2});
+        });
+        let model = load_model(&painted).unwrap();
+        let look = &model.subs[0].material;
+        assert!(look.normal.is_none() && look.texture.is_some());
+        assert_eq!(model.notes.len(), 2, "{:?}", model.notes);
+        assert!(model.notes[0].contains("lost.png") && model.notes[1].contains("Skin"), "{:?}", model.notes);
+        std::fs::remove_dir_all(d).ok();
     }
 
     #[test]

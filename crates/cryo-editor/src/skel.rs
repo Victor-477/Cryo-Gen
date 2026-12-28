@@ -28,7 +28,8 @@ pub struct Channel {
 }
 
 impl Channel {
-    fn sample(&self, t: f32) -> [f32; 4] {
+    /// Its value at a time.
+    pub fn sample(&self, t: f32) -> [f32; 4] {
         let n = self.times.len().min(self.values.len());
         if n == 0 {
             return [0.0, 0.0, 0.0, 1.0];
@@ -55,10 +56,13 @@ impl Channel {
     }
 }
 
+#[derive(Default)]
 pub struct SkClip {
     pub name: String,
     pub duration: f32,
     pub channels: Vec<Channel>,
+    /// Which of the files of `Skeleton::files` it came in. `None` for the ones of the model itself.
+    pub file: Option<usize>,
 }
 
 impl SkClip {
@@ -88,6 +92,8 @@ pub struct Skeleton {
     pub skins: Vec<Skin>,
     pub morphs: Vec<Morph>,
     pub clips: Vec<SkClip>,
+    /// Other files that gave it clips: the way to each from the folder of the model (see `clips.rs`).
+    pub files: Vec<String>,
 }
 
 /// What moves in each model seen so far, by its file: for scripts, which have no `Assets` at hand.

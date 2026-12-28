@@ -15,6 +15,7 @@ mod assets;
 mod audio;
 mod autosave;
 mod check;
+mod clips;
 mod mesh_edit;
 mod mesh_ops;
 mod pose;
@@ -57,6 +58,7 @@ mod ragdoll;
 mod render;
 #[cfg(all(test, target_os = "linux"))]
 mod render_tests;
+mod retarget;
 mod runtime;
 mod scene;
 mod select;

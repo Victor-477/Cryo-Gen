@@ -425,7 +425,8 @@ impl State {
                 v.sort();
                 v
             };
-            let models = list_any(crate::assets::MODEL_EXTS);
+            let mut models = list_any(crate::assets::MODEL_EXTS);
+            models.retain(|m| !crate::clips::is_clip(&self.project_dir, m));
             let images = list_any(crate::assets::IMAGE_EXTS);
             let model_info = self
                 .scene
@@ -442,6 +443,10 @@ impl State {
             let clips: Vec<String> = match self.scene.get(id).and_then(|e| e.mesh.as_ref()).and_then(|m| m.model.clone()) {
                 Some(path) => self.assets.clip_names(&path),
                 None => vec![],
+            };
+            let (clip_rows, mut clips_asked) = match self.scene.get(id).and_then(|e| e.mesh.as_ref()).and_then(|m| m.model.clone()) {
+                Some(path) => (crate::clips::Rows::new(self, &path), None),
+                None => (None, None),
             };
             let bones: Vec<String> = model_info
                 .as_ref()
@@ -542,6 +547,9 @@ impl State {
                     }
                     if !clips.is_empty() && crate::anim_ui::rig_rows(ui, m, &clips, &bones) {
                         open_graph = true;
+                    }
+                    if let Some(rows) = &clip_rows {
+                        clips_asked = rows.show(ui).map(|ask| (m.model.clone().unwrap_or_default(), ask));
                     }
                     if let Some(sk) = model_info.as_ref().and_then(|md| md.skeleton.as_ref()).filter(|sk| !sk.morphs.is_empty()) {
                         crate::anim_ui::morph_rows(ui, m, sk);
@@ -927,6 +935,9 @@ impl State {
             if place_decal {
                 self.start_placing(id);
             }
+            if let Some((model, ask)) = clips_asked {
+                self.answer_clips(id, &model, ask);
+            }
             if open_graph {
                 self.anim_graph = Some(crate::anim_ui::GraphUi { entity: id, ..Default::default() });
             }
@@ -1103,6 +1114,7 @@ impl State {
                 for entry in &entries {
                     let ext = crate::assets::ext_of(&entry.name);
                     let ext = ext.as_str();
+                    let clips = crate::clips::is_clip(&self.project_dir, &entry.rel);
                     let (icon, color) = if entry.is_dir {
                         ("📁", Color32::from_rgb(230, 190, 90))
                     } else if ext == SCRIPT_EXT {
@@ -1111,6 +1123,8 @@ impl State {
                         ("🎬", Color32::from_rgb(160, 220, 140))
                     } else if ext == crate::scene::PREFAB_EXT {
                         ("🔗", crate::prefab_ui::PREFAB_BLUE)
+                    } else if clips {
+                        (crate::clips::ICON, Color32::from_rgb(150, 235, 150))
                     } else if crate::assets::MODEL_EXTS.contains(&ext) {
                         ("◆", Color32::from_rgb(120, 230, 240))
                     } else if crate::assets::IMAGE_EXTS.contains(&ext) {
@@ -1150,7 +1164,9 @@ impl State {
                         egui::FontId::proportional(11.5),
                         Color32::from_gray(215),
                     );
-                    let tip = if crate::assets::MODEL_EXTS.contains(&ext) {
+                    let tip = if clips {
+                        tr!("{}\nDouble-click: give its clips to the selected character\nOr drag it onto a character", "{}\nDuplo clique: dar os clipes dele ao personagem selecionado\nOu arraste para cima de um personagem", entry.rel)
+                    } else if crate::assets::MODEL_EXTS.contains(&ext) {
                         tr!("{}\nDouble-click: add to the scene", "{}\nDuplo clique: adicionar à cena", entry.rel)
                     } else if ext == "dds" || ext == "ktx2" {
                         let fmt = self.assets.texture(&entry.rel).map(|t| match &t.gpu {
@@ -1237,7 +1253,9 @@ impl State {
                 }
             } else {
                 let ext = crate::assets::ext_of(&rel);
-                if crate::assets::MODEL_EXTS.contains(&ext.as_str()) {
+                if crate::clips::only_clips(&self.project_dir.join(&rel)) {
+                    self.use_clips(&[rel]);
+                } else if crate::assets::MODEL_EXTS.contains(&ext.as_str()) {
                     // double-click on a model: place it in the scene
                     if self.playing() {
                         self.info(tr!("Stop the game before adding objects to the scene.", "Pare o jogo antes de adicionar objetos à cena."));

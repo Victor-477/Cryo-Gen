@@ -587,6 +587,7 @@ impl EditMesh {
             skeleton: None,
             lods: vec![],
             terrain: None,
+            notes: vec![],
             subs,
             center: (min + max) * 0.5,
             half: ((max - min) * 0.5).max(Vec3::splat(0.001)),

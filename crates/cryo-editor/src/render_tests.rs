@@ -303,7 +303,7 @@ fn ribbon(skeleton: &mut Skeleton, joints: usize, y: f32, color: [f32; 3]) -> Su
 fn the_card_poses_long_skeletons_like_the_processor() {
     let Some(mut s) = Stage::sized(240, 180) else { return };
     s.scene.ambient = [1.0; 3];
-    let mut skeleton = Skeleton { clips: vec![SkClip { name: "Curl".into(), duration: 1.0, channels: vec![] }], ..Default::default() };
+    let mut skeleton = Skeleton { clips: vec![SkClip { name: "Curl".into(), duration: 1.0, ..Default::default() }], ..Default::default() };
     let subs = vec![ribbon(&mut skeleton, 100, 0.0, [1.0, 0.2, 0.2]), ribbon(&mut skeleton, 70, -0.6, [0.2, 0.2, 1.0])];
     let mut model = model_of(subs).unwrap();
     model.skeleton = Some(Arc::new(skeleton));
@@ -437,7 +437,7 @@ fn the_card_bends_meshes_like_the_processor() {
 fn morphs_go_before_the_bones() {
     let Some(mut s) = Stage::sized(240, 180) else { return };
     s.scene.ambient = [1.0; 3];
-    let mut skeleton = Skeleton { clips: vec![SkClip { name: "Curl".into(), duration: 1.0, channels: vec![] }], ..Default::default() };
+    let mut skeleton = Skeleton { clips: vec![SkClip { name: "Curl".into(), duration: 1.0, ..Default::default() }], ..Default::default() };
     let mut strip = ribbon(&mut skeleton, 60, 0.0, [1.0, 0.2, 0.2]);
     let corners = strip.vertices.len() / 8;
     // its last half gets wider

@@ -1295,6 +1295,114 @@ fn files_dragged_from_content_land_under_the_pointer() {
     assert_eq!(e.script.as_ref().unwrap().path, "scripts/Player.cryo");
 }
 
+/// The bar of the FBX tests in a folder of its own, and files with nothing but clips for it.
+fn a_bar_and_its_clips(b: &Bot) -> [PathBuf; 3] {
+    let dir = b.dir.join("downloads");
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |name: &str, text: String| {
+        std::fs::write(dir.join(name), text).unwrap();
+        dir.join(name)
+    };
+    [
+        write("Bend.fbx", crate::fbx::tests::bare_fbx()),
+        write("Swing.fbx", crate::fbx::tests::bare_fbx()),
+        write("Bar.fbx", crate::fbx::tests::bar_fbx()),
+    ]
+}
+
+#[test]
+fn a_character_takes_the_clips_of_other_files() {
+    let mut b = Bot::new("take_clips");
+    let [bend, swing, bar] = a_bar_and_its_clips(&b);
+    // (the clip comes first in the list of what was dropped on the window)
+    b.st().import_paths(&[bend, bar]);
+    b.frames(2);
+    let bar = b.st().selected.unwrap();
+    let mesh = |b: &mut Bot| b.st().scene.get(bar).unwrap().mesh.clone().unwrap();
+    assert_eq!(mesh(&mut b).model.as_deref(), Some("models/Bar.fbx"));
+    assert_eq!(mesh(&mut b).animation, "Bend", "it is seen doing the new one");
+    let names = |b: &mut Bot| b.st().assets.clip_names("models/Bar.fbx");
+    assert_eq!(names(&mut b), ["Wave", "Bend"]);
+    let list = |b: &Bot| std::fs::read_to_string(b.dir.join("models/Bar.fbx.clips")).unwrap_or_default();
+    assert!(list(&b).contains("\"../animations/Bend.fbx\""), "{}", list(&b));
+    assert_eq!(b.st().browser_dir, "animations");
+
+    // one more, dropped on it from Content
+    b.st().import_paths(&[swing]);
+    b.st().drop_content("animations/Swing.fbx", None, glam::Vec3::ZERO);
+    assert_eq!(names(&mut b).len(), 3, "the import gave it to the one that was selected");
+    b.st().drop_content("animations/Swing.fbx", Some((bar, glam::Vec3::ZERO)), glam::Vec3::ZERO);
+    assert_eq!(names(&mut b), ["Wave", "Bend", "Swing"], "never twice");
+
+    // the rows of the Inspector: one file goes, and comes back from the list of the project
+    b.size.y = 2200.0;
+    b.frames(3);
+    assert!(b.sees("Bend.fbx") && b.sees("Swing.fbx"), "{:?}", b.texts);
+    let row = b.texts.iter().find(|(t, _)| t.contains("🏃 Bend.fbx")).unwrap().1;
+    let cross = b.texts.iter().find(|(t, r)| t.trim() == "✖" && (r.center().y - row.center().y).abs() < 4.0).unwrap().1;
+    b.click_at(cross.center());
+    assert_eq!(names(&mut b), ["Wave", "Swing"]);
+    b.click("+ Clips…");
+    b.click("🏃 Bend.fbx");
+    assert_eq!(names(&mut b), ["Wave", "Swing", "Bend"]);
+
+    // nothing of this while the game runs
+    b.st().start_play();
+    b.frames(2);
+    b.st().answer_clips(bar, "models/Bar.fbx", crate::clips::Ask::Remove("animations/Bend.fbx".into()));
+    assert_eq!(names(&mut b).len(), 3);
+    b.st().stop_play();
+    assert_eq!(b.errors(), Vec::<String>::new());
+}
+
+#[test]
+fn a_file_of_clips_finds_who_it_is_for() {
+    let mut b = Bot::new("clips_for");
+    let [bend, swing, bar] = a_bar_and_its_clips(&b);
+    b.st().import_paths(&[bar.clone()]);
+    let one = b.st().selected.unwrap();
+    // nobody is selected: there is one body like that in the scene
+    b.st().selected = None;
+    b.st().import_paths(&[bend.clone()]);
+    b.frames(2);
+    assert_eq!((b.st().selected, b.st().assets.clip_names("models/Bar.fbx").len()), (Some(one), 2));
+    // the same model again in the scene is still the same one, and with another there are two
+    b.st().scene.duplicate(one);
+    b.st().selected = None;
+    b.st().use_clips(&["animations/Bend.fbx".into()]);
+    assert!(b.st().selected.is_some());
+    std::fs::copy(&bar, bar.with_file_name("Pole.fbx")).unwrap();
+    b.st().import_paths(&[bar.with_file_name("Pole.fbx")]);
+    b.st().selected = None;
+    let models = b.st().scene.entities.len();
+    b.st().import_paths(&[swing]);
+    b.frames(2);
+    assert_eq!((b.st().selected, b.st().scene.entities.len()), (None, models), "it says how to choose");
+    assert!(b.st().logs.last().unwrap().text.contains("select a character"), "{}", b.st().logs.last().unwrap().text);
+
+    // an object of the scene that has no bones
+    let cube = b.st().scene.add_mesh(Shape::Cube);
+    b.st().drop_content("animations/Swing.fbx", Some((cube, glam::Vec3::ZERO)), glam::Vec3::ZERO);
+    assert!(b.st().logs.last().unwrap().text.contains("on a character"));
+    // a double click in Content, with who it is for selected
+    b.st().selected = Some(one);
+    b.st().focus_tab = Some(Tab::Content);
+    b.st().browser_dir = "animations".into();
+    b.frames(60);
+    let at = b.find("Swing.fbx").unwrap().center();
+    b.click_at(at);
+    b.click_at(at);
+    assert!(b.st().assets.clip_names("models/Bar.fbx").contains(&"Swing".to_string()));
+    // a clip that is imported again with something else in it
+    let text = std::fs::read_to_string(&bend).unwrap().replace("a: 0,90", "a: 0,45");
+    std::fs::write(&bend, text).unwrap();
+    b.st().import_paths(&[bend]);
+    let sk = b.st().assets.model("models/Bar.fbx").unwrap().skeleton.clone().unwrap();
+    let turned = sk.locals(sk.clip_index("Bend"), 1.0)[sk.node("Tip").unwrap()].1;
+    assert!((turned.to_axis_angle().1.to_degrees() - 45.0).abs() < 1.0, "{turned}");
+    assert_eq!(b.errors(), Vec::<String>::new());
+}
+
 #[test]
 fn a_double_click_on_a_folder_does_not_open_what_is_inside() {
     let mut b = Bot::new("double_folder");

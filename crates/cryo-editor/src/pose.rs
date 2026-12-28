@@ -259,32 +259,36 @@ pub fn locals(sk: &Skeleton, m: &MeshRenderer, world: Option<&World>) -> Vec<Trs
 // finding bones by name
 // ----------------------------------------------------------------------
 
-/// `Some(true)` for left, `Some(false)` for right, from names like LeftFoot, foot_l, ShinL, L_Hand.
+/// The words of a bone's name, in small letters: `mixamorig:LeftUpLeg` has left, up and leg.
+pub fn words(name: &str) -> Vec<String> {
+    let chars: Vec<char> = name.rsplit(':').next().unwrap_or(name).chars().collect();
+    let mut out = vec![String::new()];
+    for (i, c) in chars.iter().enumerate() {
+        let another = i.checked_sub(1).map(|i| chars[i]).is_some_and(|before| {
+            // LegL, and the last capital of several: LArm
+            let capital = c.is_uppercase() && (!before.is_uppercase() || chars.get(i + 1).is_some_and(|after| after.is_lowercase()));
+            capital || before.is_ascii_digit() != c.is_ascii_digit()
+        });
+        if another || !c.is_alphanumeric() {
+            out.push(String::new());
+        }
+        if c.is_alphanumeric() {
+            out.last_mut().unwrap().extend(c.to_lowercase());
+        }
+    }
+    out.retain(|w| !w.is_empty());
+    out
+}
+
+/// `Some(true)` for left, `Some(false)` for right, from names like LeftFoot, foot_l, ShinL, Bip01 L Hand.
 pub fn side(name: &str) -> Option<bool> {
-    let base = name.rsplit(':').next().unwrap_or(name);
-    let low = base.to_lowercase();
-    if low.contains("left") {
-        return Some(true);
+    let words = words(name);
+    let has = |word: &str, letter: &str| words.iter().any(|w| w.contains(word) || w == letter);
+    if has("left", "l") {
+        Some(true)
+    } else {
+        has("right", "r").then_some(false)
     }
-    if low.contains("right") {
-        return Some(false);
-    }
-    for (c, left) in [('l', true), ('r', false)] {
-        for sep in ['_', '.', ' ', '-'] {
-            if low.ends_with(&format!("{sep}{c}")) || low.starts_with(&format!("{c}{sep}")) {
-                return Some(left);
-            }
-        }
-    }
-    // camel case: LegL, ShinR
-    let chars: Vec<char> = base.chars().collect();
-    if chars.len() >= 2 {
-        let (prev, last) = (chars[chars.len() - 2], chars[chars.len() - 1]);
-        if prev.is_lowercase() && (last == 'L' || last == 'R') {
-            return Some(last == 'L');
-        }
-    }
-    None
 }
 
 fn find_bone(sk: &Skeleton, left: bool, words: &[&str], avoid: &[&str]) -> Option<usize> {
@@ -534,6 +538,11 @@ mod tests {
         for (n, s) in [("LeftFoot", Some(true)), ("mixamorig:RightHand", Some(false)), ("foot_l", Some(true)), ("ShinR", Some(false)), ("L_Hand", Some(true)), ("Head", None), ("Hips", None)] {
             assert_eq!(side(n), s, "{n}");
         }
+        for (n, s) in [("Bip001 L Thigh", Some(true)), ("DEF-shin.R.001", Some(false)), ("LArm", Some(true)), ("leftfoot", Some(true)), ("Skull", None), ("IKTarget", None)] {
+            assert_eq!(side(n), s, "{n}");
+        }
+        assert_eq!(words("mixamorig9:LeftHandThumb1"), ["left", "hand", "thumb", "1"]);
+        assert_eq!(words("upperarm_twist_01_l"), ["upperarm", "twist", "01", "l"]);
         let sk = knight();
         let name = |i: usize| sk.names[i].as_str();
         let (u, l, e) = limb(&sk, "", true, true).unwrap();

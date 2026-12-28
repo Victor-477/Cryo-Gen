@@ -37,6 +37,9 @@ fn read(path: &Path) -> Result<ufbx::SceneRoot, String> {
         // of files where Z points the other way, everything is turned around, and not only the nodes at
         // the top: a mirror there would leave the faces inside out
         handedness_conversion_axis: ufbx::MirrorAxis::X,
+        // some programs write bones that do not take the scale of the one above them: here every bone does,
+        // and the ones below are scaled back
+        inherit_mode_handling: ufbx::InheritModeHandling::Compensate,
         generate_missing_normals: true,
         load_external_files: true,
         ignore_missing_external_files: true,
@@ -49,23 +52,29 @@ fn read(path: &Path) -> Result<ufbx::SceneRoot, String> {
     ufbx::load_file(name, opts).map_err(|e| tr!("invalid FBX ({})", "FBX inválido ({})", e.description.as_ref() as &str))
 }
 
-/// Loads the sub-meshes, and what moves in the model.
-pub fn load(path: &Path) -> Result<(Vec<SubMesh>, Option<Skeleton>), String> {
-    let scene = read(path)?;
-    let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
-    // (hidden helper objects, like collision proxies and the widgets of rigs, stay out)
-    let shown: Vec<(&ufbx::Node, &ufbx::Mesh)> =
-        scene.nodes.iter().filter(|n| n.visible || n.parent.is_none()).filter_map(|n| Some((&**n, &**n.mesh.as_ref()?))).collect();
-    if shown.is_empty() {
-        return Err(tr!("the FBX file has no meshes (animation-only files are not supported yet)", "o arquivo FBX não tem malhas (arquivos só com animação ainda não são aceitos)"));
-    }
+/// The meshes to show, each with its node. (Hidden helper objects, like collision proxies and the widgets
+/// of rigs, stay out.)
+fn shown(scene: &ufbx::Scene) -> Vec<(&ufbx::Node, &ufbx::Mesh)> {
+    scene.nodes.iter().filter(|n| n.visible || n.parent.is_none()).filter_map(|n| Some((&**n, &**n.mesh.as_ref()?))).collect()
+}
 
+/// What moves in a file.
+struct Movers {
+    skeleton: Skeleton,
+    /// Which morph each channel of the file is.
+    channels: HashMap<u32, usize>,
+    /// The skin of each of the meshes to show.
+    skins: Vec<Option<usize>>,
+}
+
+fn movers_of(scene: &ufbx::Scene, path: &Path) -> Movers {
+    let shown = shown(scene);
     let mut morphs: Vec<Morph> = vec![];
     let mut channels: HashMap<u32, usize> = HashMap::new();
     for (_, mesh) in &shown {
         name_morphs(mesh, &mut morphs, &mut channels);
     }
-    let mut skeleton = skeleton_of(&scene, &clip_name(path), &channels);
+    let mut skeleton = skeleton_of(scene, &clip_name(path), &channels);
     skeleton.morphs = morphs;
     let mut skins: Vec<Option<usize>> = vec![];
     for (_, mesh) in &shown {
@@ -76,6 +85,40 @@ pub fn load(path: &Path) -> Result<(Vec<SubMesh>, Option<Skeleton>), String> {
             skeleton.skins.len() - 1
         }));
     }
+    Movers { skeleton, channels, skins }
+}
+
+/// What moves in a file, for the ones that take clips from it.
+pub fn movers(path: &Path) -> Result<Skeleton, String> {
+    let scene = read(path)?;
+    Ok(movers_of(&scene, path).skeleton)
+}
+
+/// Whether a file has clips and no meshes.
+pub fn is_bare(path: &Path) -> bool {
+    glance(path).is_some_and(|scene| shown(&scene).is_empty() && !scene.anim_stacks.is_empty())
+}
+
+/// What there is in a file, without its contents.
+fn glance(path: &Path) -> Option<ufbx::SceneRoot> {
+    let opts = ufbx::LoadOpts { ignore_geometry: true, ignore_animation: true, ignore_embedded: true, ..Default::default() };
+    ufbx::load_file(path.to_str()?, opts).ok()
+}
+
+/// Loads the sub-meshes, and what moves in the model. `notes`: what went wrong with a part of it.
+pub fn load(path: &Path, notes: &mut Vec<String>) -> Result<(Vec<SubMesh>, Option<Skeleton>), String> {
+    let scene = read(path)?;
+    let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+    let shown = shown(&scene);
+    if shown.is_empty() {
+        return Err(tr!(
+            "the FBX file has no meshes, only animation: give its clips to a character (Mesh > + Clips… in the Inspector)",
+            "o arquivo FBX não tem malhas, só animação: dê os clipes dele a um personagem (Malha > + Clipes… no Inspetor)"
+        ));
+    }
+
+    let Movers { mut skeleton, channels, skins } = movers_of(&scene, path);
+    crate::clips::add_to(&mut skeleton, path, notes);
     let on_nodes = shown.iter().zip(&skins).filter(|(_, skin)| skin.is_none());
     let whole = carry_whole(&mut skeleton, on_nodes.map(|((node, _), _)| (node.element.typed_id as usize, mat(&node.geometry_to_node))).collect());
     let rest = skeleton.skin_matrices(&skeleton.globals(&skeleton.rest));
@@ -236,9 +279,7 @@ fn weights_of(skin: &ufbx::SkinDeformer, vertex: usize) -> ([u16; 4], [f32; 4]) 
 
 /// Picture files an FBX points at (not embedded), as written in it, for copying with it.
 pub fn texture_files(path: &Path) -> Vec<String> {
-    let opts = ufbx::LoadOpts { ignore_geometry: true, ignore_animation: true, ignore_embedded: true, ..Default::default() };
-    let Some(name) = path.to_str() else { return vec![] };
-    let Ok(scene) = ufbx::load_file(name, opts) else { return vec![] };
+    let Some(scene) = glance(path) else { return vec![] };
     let mut out: Vec<String> = scene
         .textures
         .iter()
@@ -344,7 +385,7 @@ fn skeleton_of(scene: &ufbx::Scene, stem: &str, morphs: &HashMap<u32, usize>) ->
             raw.to_string()
         };
         let duration = (baked.playback_duration as f32).max(channels.iter().filter_map(|c| c.times.last().copied()).fold(0.0, f32::max));
-        clips.push(SkClip { name, duration, channels });
+        clips.push(SkClip { name, duration, channels, file: None });
     }
     Skeleton { names, rest, parents, order, clips, ..Default::default() }
 }
@@ -630,6 +671,65 @@ Connections:  {{
             w8 = ones(8),
             w4 = ones(4),
         )
+    }
+
+    /// The bones of the bar and the take, as a program writes them "without skin".
+    pub fn bare_fbx() -> String {
+        let text = bar_fbx();
+        let cut = |text: &str, from: &str, to: &str| {
+            let (before, rest) = text.split_once(from).unwrap();
+            format!("{before}{to}{}", rest.split_once(to).unwrap().1)
+        };
+        let text = cut(&cut(&text, "\tGeometry: 1000", "\tModel: 3000"), "\tMaterial: 7000", "\tAnimationStack: 6000");
+        text.lines().filter(|l| !["1000", "2000", "5000", "5001", "5002"].iter().any(|id| l.contains("C: \"OO\"") && l.contains(id))).map(|l| format!("{l}\n")).collect()
+    }
+
+    #[test]
+    fn a_file_with_nothing_but_clips() {
+        let dir = std::env::temp_dir().join(format!("cryo_fbx_bare_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (bare, whole) = (dir.join("Bend.fbx"), dir.join("Bar.fbx"));
+        std::fs::write(&bare, bare_fbx()).unwrap();
+        std::fs::write(&whole, bar_fbx()).unwrap();
+        assert!(is_bare(&bare) && !is_bare(&whole) && !is_bare(&dir.join("no.fbx")));
+        let e = crate::assets::load_model(&bare).err().unwrap();
+        assert!(e.contains("Clips…") || e.contains("Clipes…"), "it says what the file is for: {e}");
+        let sk = movers(&bare).unwrap();
+        assert_eq!((sk.clips.len(), sk.clips[0].name.as_str(), sk.skins.len()), (1, "Wave", 0));
+        assert!(sk.node("Root").is_some() && sk.node("Tip").is_some());
+        let sk = movers(&whole).unwrap();
+        assert_eq!((sk.clips.len(), sk.skins[0].joints.len()), (1, 2));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn bones_that_do_not_take_the_scale_of_the_one_above() {
+        // as some programs write them: each bone at a hundredth, and what is between them in centimetres
+        let model = |id: usize, at: &str| {
+            format!(
+                "Model: {id}, \"Model::{}\", \"LimbNode\" {{\n\t\tVersion: 232\n\t\tProperties70:  {{\n\t\t\tP: \"InheritType\", \"enum\", \"\", \"\",2\n\
+                 \t\t\tP: \"Lcl Translation\", \"Lcl Translation\", \"\", \"A\",{at}\n\t\t\tP: \"Lcl Scaling\", \"Lcl Scaling\", \"\", \"A\",0.01,0.01,0.01\n\t\t}}\n\t}}\n\t",
+                if id == 3000 { "Root" } else { "Tip" }
+            )
+        };
+        let text = bar_fbx();
+        let (before, rest) = text.split_once("Model: 3000").unwrap();
+        let (_, after) = rest.split_once("NodeAttribute: 4000").unwrap();
+        let text = format!("{before}{}{}NodeAttribute: 4000{after}", model(3000, "0,0,0"), model(3001, "0,100,0"));
+        let (before, clusters) = text.split_once("Deformer: 5001").unwrap();
+        let scaled = |at: &str, scale: &str| format!("a: {scale},0,0,0,0,{scale},0,0,0,0,{scale},0,{at},1");
+        let clusters = clusters
+            .replacen("a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1", &scaled("0,0,0", "100"), 1)
+            .replacen("a: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1", &scaled("0,0,0", "0.01"), 1)
+            .replacen("a: 1,0,0,0,0,1,0,0,0,0,1,0,0,-1,0,1", &scaled("0,-100,0", "100"), 1)
+            .replacen("a: 1,0,0,0,0,1,0,0,0,0,1,0,0,1,0,1", &scaled("0,1,0", "0.01"), 1);
+        let model = Arc::new(read_text("inherit", &format!("{before}Deformer: 5001{clusters}")));
+        assert!((model.half.y - 1.0).abs() < 0.01, "two metres tall: {:?}", model.half);
+        let sk = model.skeleton.as_ref().unwrap();
+        let tip = sk.globals(&sk.rest)[sk.node("Tip").unwrap()];
+        assert!(tip.w_axis.truncate().distance(Vec3::Y) < 0.01 && (tip.x_axis.length() - 0.01).abs() < 1e-4, "{tip}");
+        let bent = posed(&model, "Wave", 1.0, &[]);
+        assert!(bent.iter().any(|p| p.distance(Vec3::new(-1.0, 1.1, 0.1)) < 0.02), "{bent:?}");
     }
 
     #[test]

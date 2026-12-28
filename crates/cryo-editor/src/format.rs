@@ -1,4 +1,4 @@
-//! The version of the files the engine writes (scenes, prefabs, saves, project settings). Each
+//! The version of the files the engine writes (scenes, prefabs, saves, project settings…). Each
 //! file says which one it is in; an older file goes through one conversion per change made to
 //! the format since, and a newer one is refused, as saving it would lose what is not known here.
 
@@ -12,6 +12,8 @@ pub type Step = fn(&mut Value);
 pub const SCENE: &[Step] = &[|_| {}, farther_shadows, |_| {}];
 /// Prefabs. 1: until 0.19, without links to other prefabs; 2: until 0.27; 3: until 0.28.
 pub const PREFAB: &[Step] = &[|_| {}, |_| {}, farther_shadows, |_| {}];
+/// The files that a model takes clips from.
+pub const CLIPS: &[Step] = &[|_| {}];
 /// What `save.set` keeps.
 pub const SAVE: &[Step] = &[|_| {}];
 /// `project.json`.

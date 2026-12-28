@@ -113,7 +113,7 @@ impl State {
     }
 
     /// A file dragged from Content onto the Scene: placed (models, prefabs), or put on the
-    /// object under the pointer (pictures, scripts).
+    /// object under the pointer (pictures, scripts, clips).
     pub fn drop_content(&mut self, rel: &str, hit: Option<(u64, Vec3)>, place: Vec3) {
         if self.playing() {
             return self.info(tr!("Stop the game before adding objects to the scene.", "Pare o jogo antes de adicionar objetos à cena."));
@@ -121,7 +121,9 @@ impl State {
         let ext = crate::assets::ext_of(rel);
         let ext = ext.as_str();
         let count = self.scene.entities.len();
-        if crate::assets::MODEL_EXTS.contains(&ext) {
+        if crate::clips::only_clips(&self.project_dir.join(rel)) {
+            return self.drop_clips(rel, hit.map(|h| h.0));
+        } else if crate::assets::MODEL_EXTS.contains(&ext) {
             self.add_model_to_scene(rel);
         } else if ext == crate::scene::PREFAB_EXT {
             self.add_prefab_to_scene(rel);

@@ -629,7 +629,10 @@ impl State {
     }
 
     pub fn import_paths(&mut self, paths: &[PathBuf]) {
-        for src in paths {
+        // what only has clips comes after the characters that may want them
+        let (clips, others): (Vec<&PathBuf>, Vec<&PathBuf>) = paths.iter().partition(|p| crate::clips::only_clips(p));
+        let mut of_clips = vec![];
+        for src in others.into_iter().chain(clips) {
             // videos are converted, not copied
             let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
             if crate::video::SOURCE_EXTS.contains(&ext.as_str()) {
@@ -641,7 +644,9 @@ impl State {
                     self.assets.invalidate(&rel);
                     self.browser_dir = rel.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default();
                     let ext = assets::ext_of(&rel);
-                    if assets::MODEL_EXTS.contains(&ext.as_str()) {
+                    if crate::clips::is_clip(&self.project_dir, &rel) {
+                        of_clips.push(rel);
+                    } else if assets::MODEL_EXTS.contains(&ext.as_str()) {
                         match self.assets.model(&rel) {
                             Some(m) => {
                                 self.info(tr!("Model imported: {rel} ({} triangles)", "Modelo importado: {rel} ({} triângulos)", m.triangles));
@@ -661,6 +666,7 @@ impl State {
                 Err(e) => self.error(tr!("Import: {e}", "Importação: {e}")),
             }
         }
+        self.use_clips(&of_clips);
     }
 
     pub fn import_dialog(&mut self) {

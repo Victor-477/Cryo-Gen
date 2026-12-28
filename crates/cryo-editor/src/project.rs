@@ -713,6 +713,12 @@ pub fn import_file(project: &Path, src: &Path) -> Result<String, String> {
     let folder = import_folder(&ext).ok_or_else(|| {
         tr!("`{name}`: unsupported type (models .obj/.gltf/.glb/.fbx, images .png/.jpg/.dds/.ktx2, sounds .wav/.ogg/.mp3)", "`{name}`: tipo não aceito (modelos .obj/.gltf/.glb/.fbx, imagens .png/.jpg/.dds/.ktx2, sons .wav/.ogg/.mp3)")
     })?;
+    import_to(project, src, if crate::clips::only_clips(src) { crate::clips::FOLDER } else { folder })
+}
+
+/// The same, to a folder of the project.
+pub fn import_to(project: &Path, src: &Path, folder: &str) -> Result<String, String> {
+    let name = src.file_name().and_then(|n| n.to_str()).ok_or_else(|| tr!("invalid file name", "nome de arquivo inválido"))?.to_string();
     let dest_dir = project.join(folder);
     std::fs::create_dir_all(&dest_dir).map_err(|e| e.to_string())?;
     let dest = dest_dir.join(&name);
@@ -733,6 +739,7 @@ pub fn import_file(project: &Path, src: &Path) -> Result<String, String> {
             }
             std::fs::copy(src_dir.join(rel), to).ok();
         }
+        crate::clips::bring(project, src, &format!("{folder}/{name}"))?;
     }
     Ok(format!("{folder}/{name}"))
 }
