@@ -246,6 +246,7 @@ pub fn create_script(project: &Path, base: &str) -> Result<String, String> {
 /// and bounce pads. All gameplay lives in the `.cryo` scripts; this function only places things.
 pub fn template_scene() -> Scene {
     let mut s = Scene::empty();
+    s.physics_engine = crate::scene::PhysicsEngine::Rapier;
     s.gravity = -24.0;
     s.ambient = [0.42, 0.46, 0.55];
     s.sky_top = [0.20, 0.42, 0.78];
@@ -321,6 +322,7 @@ pub fn template_scene() -> Scene {
         e.scale = v(0.8, 1.6, 0.8);
         let mut p = Physics::new(BodyKind::Dynamic, ColliderShape::Box);
         p.friction = 0.0;
+        p.character = true;
         e.physics = Some(p);
         e.script = script("Player");
     }
@@ -479,6 +481,7 @@ pub fn template_scene() -> Scene {
         let e = s.get_mut(id).unwrap();
         let mut p = Physics::new(BodyKind::Dynamic, ColliderShape::Box);
         p.friction = 0.0;
+        p.character = true;
         e.physics = Some(p);
         e.script = script("Spiker");
         let spike = mesh(&mut s, "Spike", Shape::Cone, v(0.0, 0.55, 0.0), v(0.5, 0.5, 0.5), [0.95, 0.9, 0.95]);
@@ -496,6 +499,7 @@ pub fn template_scene() -> Scene {
         let e = s.get_mut(hopper).unwrap();
         let mut p = Physics::new(BodyKind::Dynamic, ColliderShape::Box);
         p.friction = 1.0;
+        p.character = true;
         e.physics = Some(p);
         e.script = script("Hopper");
     }

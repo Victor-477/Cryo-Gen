@@ -310,6 +310,7 @@ pub fn build_scene(dir: &Path) -> Scene {
     s.ssao = 1.0;
     s.reflections = 0.5;
     s.indirect = 0.6;
+    s.physics_engine = crate::scene::PhysicsEngine::Rapier;
     s.gravity = -24.0;
 
     let mut bounds: HashMap<String, ([f32; 3], [f32; 3])> = HashMap::new();
@@ -519,6 +520,7 @@ pub fn build_scene(dir: &Path) -> Scene {
             e.scale = v(0.8, 1.8, 0.8) * size;
             let mut p = Physics::new(BodyKind::Dynamic, ColliderShape::Box);
             p.friction = 0.0;
+            p.character = true;
             e.physics = Some(p);
         }
         let body = model(s, child, file, v(0.0, -0.5, 0.0), yaw);
@@ -746,6 +748,7 @@ fn settle_on_land(s: &mut Scene, dir: &Path, land: u64, skip: &[u64], props: u64
 mod tests {
     use super::*;
     use crate::runtime::{InputState, LogLevel, LogLine, Runtime};
+    use crate::scene::PhysicsEngine;
 
     struct Game {
         scene: Scene,
@@ -756,10 +759,15 @@ mod tests {
 
     impl Game {
         fn start(tag: &str) -> Game {
+            Game::start_in(tag, PhysicsEngine::Rapier)
+        }
+        fn start_in(tag: &str, engine: PhysicsEngine) -> Game {
             let dir = std::env::temp_dir().join(format!("cryo_ashen_{tag}_{}", std::process::id()));
             std::fs::remove_dir_all(&dir).ok();
             let rel = create(&dir).unwrap();
             let mut scene = Scene::from_json(&std::fs::read_to_string(dir.join(rel)).unwrap()).unwrap();
+            assert_eq!(scene.physics_engine, PhysicsEngine::Rapier, "what new projects get");
+            scene.physics_engine = engine;
             let mut logs = vec![];
             let mut rt = Runtime::start(&mut scene, &dir, &mut logs);
             rt.skip_cutscenes(&mut scene, &mut logs);
@@ -989,8 +997,16 @@ mod tests {
     /// and the boss's finisher, from the gate to the victory, with no script errors.
     #[test]
     fn a_whole_game_from_the_gate_to_victory() {
+        from_the_gate_to_victory(Game::start("whole"));
+    }
+
+    #[test]
+    fn a_whole_game_in_the_classic_physics_of_older_projects() {
+        from_the_gate_to_victory(Game::start_in("whole_classic", PhysicsEngine::Classic));
+    }
+
+    fn from_the_gate_to_victory(mut g: Game) {
         use crate::rpg::Act;
-        let mut g = Game::start("whole");
         let mut deaths = 0;
         let mut skills_used = 0;
         let mut potions_drunk = 0;

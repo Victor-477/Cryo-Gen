@@ -70,6 +70,7 @@ mod terrain;
 mod tutorial;
 mod video;
 mod viewport;
+mod walker;
 
 use eframe::egui;
 use std::path::PathBuf;

@@ -1346,8 +1346,8 @@ fn physics_extras(ui: &mut egui::Ui, p: &mut crate::scene::Physics, rapier: bool
     if p.kind == BodyKind::Dynamic {
         ui.add_enabled_ui(rapier, |ui| {
             ui.checkbox(&mut p.character, tr!("Character controller{}", "Controlador de personagem{}", note)).on_hover_text(tr!(
-                "Climbs steps, walks up slopes, sticks to the ground going down and slides along walls. Scripts set its velocity as usual.",
-                "Sobe degraus e rampas, gruda no chão na descida e desliza nas paredes. Os scripts definem a velocidade como sempre."
+                "Climbs steps, walks up slopes, sticks to the ground going down, slides along walls and pushes loose things. Scripts set its velocity as usual.",
+                "Sobe degraus e rampas, gruda no chão na descida, desliza nas paredes e empurra o que está solto. Os scripts definem a velocidade como sempre."
             ));
             ui.checkbox(&mut p.ccd, tr!("Fast moving (CCD){}", "Rápido (CCD){}", note))
                 .on_hover_text(tr!("Bullets and thrown objects never pass through thin walls", "Balas e objetos arremessados nunca atravessam paredes finas"));

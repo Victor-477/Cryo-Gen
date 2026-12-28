@@ -8,8 +8,8 @@
 
 use crate::physics::{collider_box, ride, stand, Contact};
 use crate::scene::{BodyKind, ColliderShape, JointKind, Scene};
+use crate::walker::{upright, Hit, Walker, SKIN};
 use glam::{Quat, Vec3};
-use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
 use rapier3d::prelude as rp;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -17,10 +17,10 @@ use std::hash::{Hash, Hasher};
 type RVec = rapier3d::math::Vector;
 type RQuat = rapier3d::math::Rotation;
 
-fn rv(v: Vec3) -> RVec {
+pub(crate) fn rv(v: Vec3) -> RVec {
     RVec::new(v.x, v.y, v.z)
 }
-fn gv(v: RVec) -> Vec3 {
+pub(crate) fn gv(v: RVec) -> Vec3 {
     Vec3::new(v.x, v.y, v.z)
 }
 fn rq(q: Quat) -> RQuat {
@@ -208,7 +208,7 @@ impl RapierWorld {
     #[allow(clippy::too_many_arguments)]
     fn create(&mut self, id: u64, p: &crate::scene::Physics, pos: Vec3, rot: Quat, scale: Vec3, half: Vec3, offset: Vec3, sig: u64, mesh_ptr: Option<usize>) -> Link {
         let dynamic = p.kind == BodyKind::Dynamic;
-        let character = p.character;
+        let character = p.character && dynamic;
         let body = if character {
             rp::RigidBodyBuilder::kinematic_position_based()
         } else if dynamic {
@@ -224,7 +224,7 @@ impl RapierWorld {
         .user_data(id as u128)
         .build();
         let shape = match p.collider {
-            ColliderShape::Sphere => rp::SharedShape::ball(half.max_element()),
+            ColliderShape::Sphere => rp::SharedShape::ball((half.max_element() - if character { SKIN } else { 0.0 }).max(0.005)),
             ColliderShape::Mesh if !dynamic && (p.mesh.is_some() || p.terrain.is_some()) => {
                 let mut kh = std::collections::hash_map::DefaultHasher::new();
                 (
@@ -258,9 +258,15 @@ impl RapierWorld {
                 }
             }
             _ if character => {
-                // a capsule climbs steps and slides along walls smoothly
-                let r = half.x.min(half.z);
-                rp::SharedShape::capsule_y((half.y - r).max(0.01), r)
+                // round, to climb steps and slide along walls smoothly: a capsule, or a disc for
+                // what is wider than it is tall
+                let (r, tall) = (half.x.min(half.z) - SKIN, half.y - SKIN);
+                if tall > r + 0.01 {
+                    rp::SharedShape::capsule_y(tall - r.max(0.005), r.max(0.005))
+                } else {
+                    let round = (tall.min(r) * 0.9).max(0.005);
+                    rp::SharedShape::round_cylinder((tall - round).max(0.001), (r - round).max(0.001), round)
+                }
             }
             _ => rp::SharedShape::cuboid(half.x, half.y, half.z),
         };
@@ -393,67 +399,80 @@ impl RapierWorld {
         let (Some(shape), Some(start)) = (self.w.colliders.get(collider).map(|c| c.shared_shape().clone()), self.w.bodies.get(body).map(|b| *b.position())) else { return };
         let (way, _) = ride(scene, id, dt);
         let Some(p) = scene.get_mut(id).and_then(|e| e.physics.as_mut()) else { return };
-        if p.use_gravity {
-            p.velocity.y += self.w.gravity.y * dt;
-        }
-        let (velocity, ground) = (p.velocity, p.ground.and_then(|g| self.links.get(&g.id)).map(|l| l.body));
+        let weight = if p.use_gravity { self.w.gravity.y } else { 0.0 };
+        p.velocity.y += weight * dt;
+        // (halfway between the speeds before and after: a jump is as high at any frame rate)
+        let (speed, mean) = (p.velocity, p.velocity - Vec3::Y * weight * dt * 0.5);
+        let standing = p.use_gravity && speed.y <= 0.0 && p.ground.is_some();
+        let ground = p.ground.and_then(|g| self.links.get(&g.id)).map(|l| l.body);
         let filter = rp::QueryFilter::default().exclude_rigid_body(body).exclude_sensors().groups(groups(p));
-        // (without the bodies the controller sees nothing move: by itself it takes characters along
-        // too, but a step late and on each axis apart)
-        let unmoving = rp::RigidBodySet::new();
-        let world = |filter| rapier3d::pipeline::QueryPipeline { bodies: &unmoving, ..self.w.query_pipeline_with_filter(filter) };
-        let slide = KinematicCharacterController {
-            max_slope_climb_angle: 46f32.to_radians(),
-            min_slope_slide_angle: 50f32.to_radians(),
-            offset: CharacterLength::Absolute(0.02),
-            autostep: None,
-            snap_to_ground: None,
-            ..Default::default()
-        };
-        let steps = KinematicCharacterController {
-            autostep: Some(CharacterAutostep { max_height: CharacterLength::Absolute(0.45), min_width: CharacterLength::Absolute(0.15), include_dynamic_bodies: false }),
-            snap_to_ground: Some(CharacterLength::Absolute(0.3)),
-            ..slide
-        };
-        let at = |to: Vec3| pose(to, gq(start.rotation));
-        let mut target = gv(start.translation);
-        target += gv(slide.move_shape(dt, &world(filter), &*shape, &at(target), RVec::ZERO, |_| {}).translation);
-        let mut hit: Vec<(u64, Vec3)> = vec![];
-        let moved = steps.move_shape(dt, &world(filter), &*shape, &at(target), rv(velocity * dt), |c| {
-            if let Some(other) = self.w.colliders.get(c.handle) {
-                hit.push((other.user_data as u64, -gv(c.hit.normal1)));
-            }
-        });
-        target += gv(moved.translation);
-        if way != Vec3::ZERO {
-            // the ground is still where it was: both move in the step that comes after this
-            let not_ground = |_: rp::ColliderHandle, c: &rp::Collider| c.parent() != ground;
-            target += gv(slide.move_shape(dt, &world(filter.predicate(&not_ground)), &*shape, &at(target), rv(way), |_| {}).translation);
-        }
+        let mut me = Walker { world: self.w.query_pipeline_with_filter(filter), shape: &*shape, turned: start.rotation, at: gv(start.translation), hits: vec![] };
+        // (loose things make way for it by themselves)
+        me.world.filter.flags |= rp::QueryFilterFlags::EXCLUDE_DYNAMIC;
+        me.free();
+        me.world.filter = filter;
+        let level = Vec3::new(1.0, 0.0, 1.0);
+        let fixed = |c| self.w.colliders.get(c).and_then(|c| self.links.get(&(c.user_data as u64))).is_some_and(|l| !l.dynamic && !l.character);
+        let grounded = if standing { me.walk(mean * level * dt, fixed) || me.fly(Vec3::Y * mean.y * dt) } else { me.fly(mean * dt) };
+        // the ground is still where it was: both move in the step that comes after this
+        let not_ground = |_: rp::ColliderHandle, c: &rp::Collider| c.parent() != ground;
+        me.world.filter = filter.predicate(&not_ground);
+        me.go(way);
+        let (at, hits) = (me.at, me.hits);
         if let Some(b) = self.w.bodies.get_mut(body) {
-            b.set_next_kinematic_translation(rv(target));
+            b.set_next_kinematic_translation(rv(at));
+        }
+        // it weighs on loose things under it: a plank tips, a raft goes down
+        if let Some(h) = hits.iter().rev().find(|h| h.is_ground()).filter(|_| grounded) {
+            let mass = self.w.colliders.get(collider).map_or(0.0, |c| c.mass());
+            if let Some(b) = self.w.colliders.get(h.what).and_then(|c| c.parent()).and_then(|b| self.w.bodies.get_mut(b)).filter(|b| b.is_dynamic()) {
+                b.apply_impulse_at_point(rv(Vec3::Y * weight * dt * mass), rv(h.point), true);
+            }
+        }
+        let mut left = speed;
+        for h in &hits {
+            let given = self.push(collider, speed + way / dt, h);
+            if !h.is_ground() {
+                // it keeps no speed against a wall, and as much as what it pushes has
+                let n = upright(h.normal);
+                left += n * (-left.dot(n) - given).max(0.0);
+            }
+            let Some(other) = self.w.colliders.get(h.what).map(|c| c.user_data as u64) else { continue };
+            if !contacts.iter().any(|c| c.a == id && c.b == other) {
+                contacts.push(Contact { a: id, b: other, normal: h.normal });
+            }
         }
         if let Some(p) = scene.get_mut(id).and_then(|e| e.physics.as_mut()) {
-            p.grounded = moved.grounded;
-            if moved.grounded && p.velocity.y < 0.0 {
+            p.velocity = left;
+            p.grounded = grounded;
+            if grounded {
                 p.velocity.y = 0.0;
-            }
-            // a ceiling ends the jump: no faster upwards than it really went
-            if p.velocity.y > 0.0 {
-                p.velocity.y = p.velocity.y.min((moved.translation.y / dt).max(0.0));
-            }
-            // standing still when nothing pushes it, as in the simple physics
-            if moved.grounded {
+                // standing still when nothing pushes it, as in the simple physics
                 let k = (1.0 - p.friction * 6.0 * dt).clamp(0.0, 1.0);
                 p.velocity.x *= k;
                 p.velocity.z *= k;
             }
         }
-        for (other, n) in hit {
-            if !contacts.iter().any(|c| c.a == id && c.b == other) {
-                contacts.push(Contact { a: id, b: other, normal: n });
-            }
+    }
+
+    /// A character pushes the loose things that it runs into: light ones at its own pace, heavy ones
+    /// slowly. Gives the speed that they have along its way.
+    fn push(&mut self, who: rp::ColliderHandle, speed: Vec3, hit: &Hit) -> f32 {
+        let strength = self.w.colliders.get(who).map_or(1.0, |c| c.mass());
+        let Some(b) = self.w.colliders.get(hit.what).and_then(|c| c.parent()).and_then(|b| self.w.bodies.get_mut(b)) else { return 0.0 };
+        // (what it stands on, or bumps its head on, is not pushed)
+        if !b.is_dynamic() || hit.normal.y.abs() > 0.6 {
+            return 0.0;
         }
+        // at the height of its middle, so that it slides instead of tipping over
+        let n = Vec3::new(hit.normal.x, 0.0, hit.normal.z).normalize_or_zero();
+        let at = rv(hit.point.with_y(b.center_of_mass().y));
+        let (mine, its) = (-speed.dot(n), -gv(b.velocity_at_point(at)).dot(n));
+        let more = (mine - its).max(0.0) * strength / (strength + b.mass());
+        if more > 0.0 {
+            b.apply_impulse_at_point(rv(-n * more * b.mass()), at, true);
+        }
+        its + more
     }
 
     /// Advances the scene's physics by `dt` with Rapier. Returns the contacts, like
@@ -532,11 +551,11 @@ impl RapierWorld {
             contacts.push(Contact { a: e2, b: e1, normal: n });
         }
         let non_sensor_end = contacts.len();
-        // standing on something solid (never on trigger sensors)
+        // standing on something solid (never on trigger sensors); characters know it by themselves
         let mut stands: HashMap<u64, u64> = self.links.iter().filter(|(_, l)| l.character).filter_map(|(id, l)| Some((*id, self.under(scene.get(*id)?.physics.as_ref()?, l)?))).collect();
         for c in &contacts[solid_end..non_sensor_end] {
             for (me, other, n) in [(c.a, c.b, c.normal), (c.b, c.a, -c.normal)] {
-                if n.y > 0.6 {
+                if n.y > 0.6 && !self.links.get(&me).is_some_and(|l| l.character) {
                     let other_trigger = scene.get(other).and_then(|e| e.physics.as_ref()).map(|p| p.is_trigger).unwrap_or(false);
                     if !other_trigger {
                         if let Some(p) = scene.get_mut(me).and_then(|e| e.physics.as_mut()) {

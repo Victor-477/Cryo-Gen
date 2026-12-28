@@ -873,10 +873,10 @@ talents.rank(<span class="s">"keen_edge"</span>)   talents.open()
 }</code></pre>
 
 <h2 id="physics">Physics</h2>
-<p>Each scene chooses its physics in <b>Scene settings &gt; Physics</b>: <b>Classic</b>, Cryo's own simple physics (scenes made before 0.23 and the example games), or <b>Rapier</b>, the open-source Rapier engine (new scenes use it). Both use the same components and script calls; Rapier adds the features below.</p>
+<p>Each scene chooses its physics in <b>Scene settings &gt; Physics</b>: <b>Classic</b>, Cryo's own simple physics (scenes made before 0.23, and example games made before 0.29), or <b>Rapier</b>, the open-source Rapier engine (new scenes use it). Both use the same components and script calls; Rapier adds the features below.</p>
 <ul>
   <li><b>Stable stacks</b>: towers of boxes stand, things settle without trembling.</li>
-  <li><b>Character controller</b> (Physics &gt; Character controller, dynamic bodies): climbs steps up to 45 cm, walks up slopes up to 46°, sticks to the ground going down and slides along walls. Scripts set <code>self.velocity</code> and read <code>self.grounded</code> as usual.</li>
+  <li><b>Character controller</b> (Physics &gt; Character controller, dynamic bodies): climbs steps up to 45 cm (half its own height at most), walks up slopes up to 46° and slides down steeper ones, keeps its feet on the ground on stairs and on the way down, and slides along walls. It pushes loose things, light ones at its own pace and heavy ones slowly, and weighs on what it stands on. A jump is as high at any frame rate. Scripts set <code>self.velocity</code> and read <code>self.grounded</code> as usual.</li>
   <li><b>Fast moving (CCD)</b>: bullets and thrown objects never pass through thin walls.</li>
   <li><b>Joints</b> (Physics &gt; + Joint) to another body or to the world: Hinge (doors, wheels, levers, with angle limits), Ball (chains, shoulders), Fixed, Spring (rest length, stiffness, damping) and Rope (a maximum length).</li>
 </ul>

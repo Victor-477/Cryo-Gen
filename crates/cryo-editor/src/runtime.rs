@@ -2554,13 +2554,14 @@ mod tests {
 
     impl Game {
         fn new(tag: &str) -> Game {
-            Game::new_with(tag, crate::scene::PhysicsEngine::Classic)
+            Game::new_with(tag, crate::scene::PhysicsEngine::Rapier)
         }
         fn new_with(tag: &str, engine: crate::scene::PhysicsEngine) -> Game {
             let dir = std::env::temp_dir().join(format!("cryo_platformer_{}_{tag}", std::process::id()));
             std::fs::remove_dir_all(&dir).ok();
             let rel = crate::project::ensure_project(&dir).unwrap();
             let mut scene = Scene::from_json(&std::fs::read_to_string(dir.join(rel)).unwrap()).unwrap();
+            assert_eq!(scene.physics_engine, crate::scene::PhysicsEngine::Rapier, "what new projects get");
             scene.physics_engine = engine;
             let mut logs = vec![];
             let mut rt = Runtime::start(&mut scene, &dir, &mut logs);
@@ -2642,25 +2643,68 @@ mod tests {
         g.finish();
     }
 
-    #[test]
-    fn the_platformer_also_plays_on_rapier_physics() {
-        let mut g = Game::new_with("rapier", crate::scene::PhysicsEngine::Rapier);
-        g.frames(120);
-        assert!(g.grounded("Player"), "standing on the island");
-        let start = g.pos("Player");
-        g.press("w");
-        g.frames(60);
-        g.release("w");
-        let walked = g.pos("Player");
-        assert!(Vec3::new(walked.x - start.x, 0.0, walked.z - start.z).length() > 2.0, "walked: {start} -> {walked}");
-        g.frames(30);
+    /// Plays a test in both physics: new projects have Rapier, older ones the classic.
+    fn in_both(tag: &str, play: fn(Game)) {
+        for engine in [crate::scene::PhysicsEngine::Rapier, crate::scene::PhysicsEngine::Classic] {
+            play(Game::new_with(&format!("{tag}_{engine:?}"), engine));
+        }
+    }
+
+    /// How the hero moves, in numbers: a run, what it takes to stop, a jump with Space held or
+    /// just tapped, a jump on the run, and a slide along a wall.
+    fn feel(engine: crate::scene::PhysicsEngine) -> Vec<(&'static str, f32)> {
+        let mut g = Game::new_with(&format!("feel_{engine:?}"), engine);
         let ground = g.pos("Player").y;
+        let run = |g: &mut Game, frames| {
+            let from = g.pos("Player");
+            g.frames(frames);
+            (g.pos("Player") - from).with_y(0.0).length()
+        };
+        let mut told = vec![("standing height", ground)];
+        g.teleport("Player", Vec3::new(-10.0, ground, 10.0));
+        g.frames(10);
+        (g.press("w"), g.press("d"));
+        told.push(("a second of running", run(&mut g, 60)));
+        (g.release("w"), g.release("d"));
+        told.push(("metres to stop", run(&mut g, 60)));
+        for (what, held) in [("a jump with Space held", 200), ("a jump with Space tapped", 3)] {
+            g.press("space");
+            g.frames(held.min(3));
+            if held == 3 {
+                g.release("space");
+            }
+            told.push((what, g.until_landed() - ground));
+            g.release("space");
+            g.frames(40);
+        }
+        g.teleport("Player", Vec3::new(-10.0, ground, 10.0));
+        g.frames(10);
+        (g.press("w"), g.press("d"));
+        g.frames(30);
+        let from = g.pos("Player");
         g.press("space");
-        let top = g.until_landed() - ground;
+        g.until_landed();
+        told.push(("a jump on the run", (g.pos("Player") - from).with_y(0.0).length()));
         g.release("space");
-        assert!(top > 1.2 && top < 3.0, "jumped {top} m");
-        assert!(g.grounded("Player"));
+        let wall = g.scene.add_mesh(Shape::Cube);
+        let e = g.scene.get_mut(wall).unwrap();
+        (e.position, e.scale) = (Vec3::new(0.0, 2.0, 0.0), Vec3::new(20.0, 4.0, 1.0));
+        e.physics = Some(Physics::new(BodyKind::Static, ColliderShape::Box));
+        g.teleport("Player", Vec3::new(-6.0, ground, 3.0));
+        g.frames(60);
+        told.push(("half a second along a wall", run(&mut g, 30)));
+        told.push(("the place it has at the wall", g.pos("Player").z));
         g.finish();
+        told
+    }
+
+    #[test]
+    fn the_hero_moves_the_same_in_both_physics() {
+        let (classic, rapier) = (feel(crate::scene::PhysicsEngine::Classic), feel(crate::scene::PhysicsEngine::Rapier));
+        for ((what, a), (_, b)) in classic.iter().zip(&rapier) {
+            assert!((a - b).abs() < 0.03, "{what}: {a} in the classic physics, {b} in Rapier");
+        }
+        assert!(classic.iter().all(|(_, x)| *x > 0.2), "{classic:?}");
     }
 
     #[test]
@@ -2693,68 +2737,70 @@ mod tests {
 
     #[test]
     fn platformer_jumps_get_higher_in_a_chain() {
-        let mut g = Game::new("jumps");
-        let ground = g.pos("Player").y;
-        // run diagonally across the island so three jumps fit, and so the chain counts
-        g.teleport("Player", Vec3::new(-10.0, ground, 10.0));
-        g.frames(10);
-        g.press("w");
-        g.press("d");
-        g.frames(12);
-        let mut peaks = vec![];
-        for _ in 0..3 {
-            g.press("space");
-            peaks.push(g.until_landed() - ground);
-            g.release("space");
-            g.frame();
-        }
-        assert!(peaks[0] > 1.8 && peaks[0] < 2.4, "single jump: {peaks:?}");
-        assert!(peaks[1] > peaks[0] + 0.4, "double jump: {peaks:?}");
-        assert!(peaks[2] > 3.7, "triple jump: {peaks:?}");
-        g.release("w");
-        g.finish();
+        in_both("jumps", |mut g| {
+            let ground = g.pos("Player").y;
+            // run diagonally across the island so three jumps fit, and so the chain counts
+            g.teleport("Player", Vec3::new(-10.0, ground, 10.0));
+            g.frames(10);
+            g.press("w");
+            g.press("d");
+            g.frames(12);
+            let mut peaks = vec![];
+            for _ in 0..3 {
+                g.press("space");
+                peaks.push(g.until_landed() - ground);
+                g.release("space");
+                g.frame();
+            }
+            assert!(peaks[0] > 1.8 && peaks[0] < 2.4, "single jump: {peaks:?}");
+            assert!(peaks[1] > peaks[0] + 0.4, "double jump: {peaks:?}");
+            assert!(peaks[2] > 3.7, "triple jump: {peaks:?}");
+            g.release("w");
+            g.finish();
+        });
     }
 
     #[test]
     fn platformer_backflip_long_jump_and_ground_pound() {
-        let mut g = Game::new("moves");
-        let start = g.pos("Player");
-        // backflip: crouch + jump while standing still
-        g.press("shift");
-        g.frames(3);
-        g.press("space");
-        let top = g.until_landed() - start.y;
-        g.release("space");
-        g.release("shift");
-        assert!(top > 3.4, "backflip height {top}");
+        in_both("moves", |mut g| {
+            let start = g.pos("Player");
+            // backflip: crouch + jump while standing still
+            g.press("shift");
+            g.frames(3);
+            g.press("space");
+            let top = g.until_landed() - start.y;
+            g.release("space");
+            g.release("shift");
+            assert!(top > 3.4, "backflip height {top}");
 
-        // long jump: run, crouch + jump -> travels much further than a normal jump
-        g.teleport("Player", start);
-        g.frames(10);
-        g.press("w");
-        g.frames(40);
-        let from = g.pos("Player").z;
-        g.press("shift");
-        g.press("space");
-        g.frame();
-        g.release("shift");
-        g.until_landed();
-        g.release("space");
-        let dist = from - g.pos("Player").z;
-        assert!(dist > 6.5, "long jump distance {dist}");
-        g.release("w");
+            // long jump: run, crouch + jump -> travels much further than a normal jump
+            g.teleport("Player", start);
+            g.frames(10);
+            g.press("w");
+            g.frames(40);
+            let from = g.pos("Player").z;
+            g.press("shift");
+            g.press("space");
+            g.frame();
+            g.release("shift");
+            g.until_landed();
+            g.release("space");
+            let dist = from - g.pos("Player").z;
+            assert!(dist > 6.5, "long jump distance {dist}");
+            g.release("w");
 
-        // ground pound: slam down much faster than falling
-        g.teleport("Player", start);
-        g.frames(10);
-        g.tap("space");
-        g.frames(20);
-        g.tap("shift");
-        g.frames(18);
-        let vy = g.scene.get(g.id("Player")).unwrap().physics.as_ref().unwrap().velocity.y;
-        assert!(vy < -20.0 || g.grounded("Player"), "ground pound speed {vy}");
-        g.until_landed();
-        g.finish();
+            // ground pound: slam down much faster than falling
+            g.teleport("Player", start);
+            g.frames(10);
+            g.tap("space");
+            g.frames(20);
+            g.tap("shift");
+            g.frames(18);
+            let vy = g.scene.get(g.id("Player")).unwrap().physics.as_ref().unwrap().velocity.y;
+            assert!(vy < -20.0 || g.grounded("Player"), "ground pound speed {vy}");
+            g.until_landed();
+            g.finish();
+        });
     }
 
     #[test]
@@ -2805,161 +2851,165 @@ mod tests {
 
     #[test]
     fn platformer_hopper_reaches_the_tower_shard() {
-        let mut g = Game::new("tower");
-        let hopper = g.pos("Hopper");
-        g.teleport("Player", hopper + Vec3::new(0.0, 0.2, 3.5));
-        g.frames(20);
-        g.tap("f");
-        g.frames(40);
-        // hop to the foot of the tower, then jump on top while pushing forward and right
-        g.teleport("Hopper", Vec3::new(8.0, 3.7, -55.5));
-        g.frames(30);
-        g.press("w");
-        g.tap("space");
-        g.frames(70);
-        g.release("w");
-        g.frames(80);
-        assert!(g.pos("Hopper").y > 9.5, "hopper should stand on the tower: {:?} hud {}", g.pos("Hopper"), g.rt.hud);
-        // leave the Hopper next to the shard and grab it
-        g.tap("e");
-        g.frames(5);
-        if let Some(shard) = g.scene.find_by_name("Frost Shard 2") {
-            let p = g.scene.get(shard).unwrap().position;
-            g.teleport("Player", p);
+        in_both("tower", |mut g| {
+            let hopper = g.pos("Hopper");
+            g.teleport("Player", hopper + Vec3::new(0.0, 0.2, 3.5));
+            g.frames(20);
+            g.tap("f");
+            g.frames(40);
+            // hop to the foot of the tower, then jump on top while pushing forward and right
+            g.teleport("Hopper", Vec3::new(8.0, 3.7, -55.5));
+            g.frames(30);
+            g.press("w");
+            g.tap("space");
+            g.frames(70);
+            g.release("w");
+            g.frames(80);
+            assert!(g.pos("Hopper").y > 9.5, "hopper should stand on the tower: {:?} hud {}", g.pos("Hopper"), g.rt.hud);
+            // leave the Hopper next to the shard and grab it
+            g.tap("e");
             g.frames(5);
-        }
-        assert!(g.rt.hud.contains("Shards 1/5"), "{}", g.rt.hud);
-        g.finish();
+            if let Some(shard) = g.scene.find_by_name("Frost Shard 2") {
+                let p = g.scene.get(shard).unwrap().position;
+                g.teleport("Player", p);
+                g.frames(5);
+            }
+            assert!(g.rt.hud.contains("Shards 1/5"), "{}", g.rt.hud);
+            g.finish();
+        });
     }
 
     #[test]
     fn platformer_cap_bounce_crosses_the_big_gap() {
-        let mut g = Game::new("gap");
-        g.teleport("Player", Vec3::new(0.0, 3.85, -59.0));
-        g.frames(20);
-        // throw the cap from the edge and keep the button held so it hovers
-        g.press("w");
-        let mut thrown = false;
-        let mut jumped = false;
-        for _ in 0..400 {
-            let z = g.pos("Player").z;
-            if !thrown && z < -62.6 {
-                g.press("f");
-                thrown = true;
+        in_both("gap", |mut g| {
+            g.teleport("Player", Vec3::new(0.0, 3.85, -59.0));
+            g.frames(20);
+            // throw the cap from the edge and keep the button held so it hovers
+            g.press("w");
+            let mut thrown = false;
+            let mut jumped = false;
+            for _ in 0..400 {
+                let z = g.pos("Player").z;
+                if !thrown && z < -62.6 {
+                    g.press("f");
+                    thrown = true;
+                }
+                if !jumped && z < -63.6 {
+                    g.press("space");
+                    jumped = true;
+                }
+                g.frame();
+                if jumped && g.grounded("Player") {
+                    break;
+                }
+                assert!(g.pos("Player").y > -4.0, "fell into the sea at {:?}", g.pos("Player"));
             }
-            if !jumped && z < -63.6 {
-                g.press("space");
-                jumped = true;
-            }
-            g.frame();
-            if jumped && g.grounded("Player") {
-                break;
-            }
-            assert!(g.pos("Player").y > -4.0, "fell into the sea at {:?}", g.pos("Player"));
-        }
-        let p = g.pos("Player");
-        assert!(p.z < -74.5 && p.y > 3.5, "should land on Cap Isle, got {p:?}");
-        g.release("f");
-        g.release("w");
-        g.finish();
+            let p = g.pos("Player");
+            assert!(p.z < -74.5 && p.y > 3.5, "should land on Cap Isle, got {p:?}");
+            g.release("f");
+            g.release("w");
+            g.finish();
+        });
     }
 
     #[test]
     fn platformer_wall_jumps_climb_the_shaft() {
-        let mut g = Game::new("walls");
-        // between the two walls (inner faces at x = -9.5 and x = -6.5)
-        g.teleport("Player", Vec3::new(-8.0, 3.85, -58.0));
-        g.frames(20);
-        let mut top = 0.0f32;
-        let mut side = "a"; // push left first (towards Wall A at -X)
-        g.press("space");
-        g.frame();
-        g.release("space");
-        g.press(side);
-        for _ in 0..600 {
+        in_both("walls", |mut g| {
+            // between the two walls (inner faces at x = -9.5 and x = -6.5)
+            g.teleport("Player", Vec3::new(-8.0, 3.85, -58.0));
+            g.frames(20);
+            let mut top = 0.0f32;
+            let mut side = "a"; // push left first (towards Wall A at -X)
+            g.press("space");
             g.frame();
-            let p = g.pos("Player");
-            top = top.max(p.y);
-            let x = p.x;
-            // when touching a wall, jump off it and push towards the other one
-            let touching = if side == "a" { x < -9.05 } else { x > -6.95 };
-            if touching && !g.grounded("Player") {
-                g.release(side);
-                side = if side == "a" { "d" } else { "a" };
-                g.press(side);
-                g.tap("space");
+            g.release("space");
+            g.press(side);
+            for _ in 0..600 {
+                g.frame();
+                let p = g.pos("Player");
+                top = top.max(p.y);
+                let x = p.x;
+                // when touching a wall, jump off it and push towards the other one
+                let touching = if side == "a" { x < -9.05 } else { x > -6.95 };
+                if touching && !g.grounded("Player") {
+                    g.release(side);
+                    side = if side == "a" { "d" } else { "a" };
+                    g.press(side);
+                    g.tap("space");
+                }
+                if g.rt.hud.contains("Shards 1/5") {
+                    break;
+                }
             }
-            if g.rt.hud.contains("Shards 1/5") {
-                break;
-            }
-        }
-        assert!(g.rt.hud.contains("Shards 1/5"), "highest point {top}, hud: {}", g.rt.hud);
-        g.finish();
+            assert!(g.rt.hud.contains("Shards 1/5"), "highest point {top}, hud: {}", g.rt.hud);
+            g.finish();
+        });
     }
 
     #[test]
     fn platformer_pickups_enemies_platforms_and_respawn() {
-        let mut g = Game::new("misc");
-        // coins
-        let coin = g.scene.entities.iter().find(|e| e.name == "Coin").unwrap().id;
-        let p = g.scene.world_matrix(coin).w_axis.truncate();
-        g.teleport("Player", p);
-        g.frames(3);
-        assert!(g.rt.hud.contains("Coins 1"), "{}", g.rt.hud);
-        assert!(g.scene.get(coin).is_none());
-
-        // the moving platform carries the player along
-        let plat = g.pos("Moving Platform");
-        g.teleport("Player", plat + Vec3::new(0.0, 1.1, 0.0));
-        g.frames(10);
-        let place = g.pos("Player") - g.pos("Moving Platform");
-        g.frames(140);
-        let d = g.pos("Player") - g.pos("Moving Platform");
-        assert!(d.distance(place) < 0.02 && (d.y - 1.05).abs() < 0.02, "not carried: from {place} to {d}");
-        assert!((g.pos("Moving Platform").z - plat.z).abs() > 2.0, "platform did not move");
-
-        // stomping a Spiker removes it and bounces the player; touching its side hurts
-        let spikers = g.scene.entities.iter().filter(|e| e.name == "Spiker").count();
-        let sp = g.pos("Spiker");
-        g.teleport("Player", sp + Vec3::new(0.0, 2.2, 0.0));
-        g.frames(40);
-        assert_eq!(g.scene.entities.iter().filter(|e| e.name == "Spiker").count(), spikers - 1);
-        assert!(g.rt.hud.contains("HP 3/3"), "{}", g.rt.hud);
-        g.until_landed();
-        let sp = g.pos("Spiker");
-        g.teleport("Player", sp + Vec3::new(0.0, 0.25, 0.9));
-        g.frames(10);
-        assert!(g.rt.hud.contains("HP 2/3"), "{}", g.rt.hud);
-
-        // checkpoint, then a fall into the sea brings the player back to it
-        let cp = g.scene.entities.iter().filter(|e| e.name == "Checkpoint").nth(1).unwrap().position;
-        g.teleport("Player", cp + Vec3::new(0.0, 0.9, 0.0));
-        g.frames(30);
-        g.teleport("Player", Vec3::new(30.0, 0.0, -30.0));
-        g.frames(90);
-        let back = g.pos("Player");
-        assert!((back - cp).length() < 3.0, "respawned at {back:?}, checkpoint {cp:?}");
-
-        // the bounce pad reaches the summit
-        let pad = g.pos("Bounce Pad");
-        g.teleport("Player", pad + Vec3::new(0.0, 1.2, 0.0));
-        let mut top = 0.0f32;
-        for _ in 0..120 {
-            g.frame();
-            top = top.max(g.pos("Player").y);
-        }
-        assert!(top > 12.2, "bounce pad height {top}");
-
-        // every shard can be collected, which wins the game
-        for n in 1..=5 {
-            let p = g.pos(&format!("Frost Shard {n}"));
+        in_both("misc", |mut g| {
+            // coins
+            let coin = g.scene.entities.iter().find(|e| e.name == "Coin").unwrap().id;
+            let p = g.scene.world_matrix(coin).w_axis.truncate();
             g.teleport("Player", p);
             g.frames(3);
-        }
-        assert!(g.rt.hud.contains("Shards 5/5"), "{}", g.rt.hud);
-        assert!(g.rt.hud.contains("Thanks for playing"), "{}", g.rt.hud);
-        assert!(g.rt.audio.played > 5);
-        g.finish();
+            assert!(g.rt.hud.contains("Coins 1"), "{}", g.rt.hud);
+            assert!(g.scene.get(coin).is_none());
+
+            // the moving platform carries the player along
+            let plat = g.pos("Moving Platform");
+            g.teleport("Player", plat + Vec3::new(0.0, 1.1, 0.0));
+            g.frames(10);
+            let place = g.pos("Player") - g.pos("Moving Platform");
+            g.frames(140);
+            let d = g.pos("Player") - g.pos("Moving Platform");
+            assert!(d.distance(place) < 0.02 && (d.y - 1.05).abs() < 0.02, "not carried: from {place} to {d}");
+            assert!((g.pos("Moving Platform").z - plat.z).abs() > 2.0, "platform did not move");
+
+            // stomping a Spiker removes it and bounces the player; touching its side hurts
+            let spikers = g.scene.entities.iter().filter(|e| e.name == "Spiker").count();
+            let sp = g.pos("Spiker");
+            g.teleport("Player", sp + Vec3::new(0.0, 2.2, 0.0));
+            g.frames(40);
+            assert_eq!(g.scene.entities.iter().filter(|e| e.name == "Spiker").count(), spikers - 1);
+            assert!(g.rt.hud.contains("HP 3/3"), "{}", g.rt.hud);
+            g.until_landed();
+            let sp = g.pos("Spiker");
+            g.teleport("Player", sp + Vec3::new(0.0, 0.25, 0.9));
+            g.frames(10);
+            assert!(g.rt.hud.contains("HP 2/3"), "{}", g.rt.hud);
+
+            // checkpoint, then a fall into the sea brings the player back to it
+            let cp = g.scene.entities.iter().filter(|e| e.name == "Checkpoint").nth(1).unwrap().position;
+            g.teleport("Player", cp + Vec3::new(0.0, 0.9, 0.0));
+            g.frames(30);
+            g.teleport("Player", Vec3::new(30.0, 0.0, -30.0));
+            g.frames(90);
+            let back = g.pos("Player");
+            assert!((back - cp).length() < 3.0, "respawned at {back:?}, checkpoint {cp:?}");
+
+            // the bounce pad reaches the summit
+            let pad = g.pos("Bounce Pad");
+            g.teleport("Player", pad + Vec3::new(0.0, 1.2, 0.0));
+            let mut top = 0.0f32;
+            for _ in 0..120 {
+                g.frame();
+                top = top.max(g.pos("Player").y);
+            }
+            assert!(top > 12.2, "bounce pad height {top}");
+
+            // every shard can be collected, which wins the game
+            for n in 1..=5 {
+                let p = g.pos(&format!("Frost Shard {n}"));
+                g.teleport("Player", p);
+                g.frames(3);
+            }
+            assert!(g.rt.hud.contains("Shards 5/5"), "{}", g.rt.hud);
+            assert!(g.rt.hud.contains("Thanks for playing"), "{}", g.rt.hud);
+            assert!(g.rt.audio.played > 5);
+            g.finish();
+        });
     }
 
     #[test]

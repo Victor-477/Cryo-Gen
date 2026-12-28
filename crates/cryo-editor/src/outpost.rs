@@ -174,6 +174,7 @@ pub fn build_scene(dir: &Path) -> Scene {
     s.ssao = 1.0;
     s.reflections = 1.0;
     s.indirect = 0.8;
+    s.physics_engine = crate::scene::PhysicsEngine::Rapier;
     s.gravity = -24.0;
 
     let mut bounds: HashMap<String, ([f32; 3], [f32; 3])> = HashMap::new();
@@ -405,6 +406,7 @@ pub fn build_scene(dir: &Path) -> Scene {
         e.tag = "player".into();
         let mut p = Physics::new(BodyKind::Dynamic, ColliderShape::Box);
         p.friction = 0.0;
+        p.character = true;
         e.physics = Some(p);
         e.script = script("Trooper", &[]);
     }
@@ -451,6 +453,7 @@ pub fn build_scene(dir: &Path) -> Scene {
 mod tests {
     use super::*;
     use crate::runtime::{InputState, LogLevel, LogLine, Runtime};
+    use crate::scene::PhysicsEngine;
     use cryo_lang::Value;
 
     struct Game {
@@ -462,10 +465,15 @@ mod tests {
 
     impl Game {
         fn start(tag: &str) -> Game {
+            Game::start_in(tag, PhysicsEngine::Rapier)
+        }
+        fn start_in(tag: &str, engine: PhysicsEngine) -> Game {
             let dir = std::env::temp_dir().join(format!("cryo_outpost_{tag}_{}", std::process::id()));
             std::fs::remove_dir_all(&dir).ok();
             let rel = create(&dir).unwrap();
             let mut scene = Scene::from_json(&std::fs::read_to_string(dir.join(rel)).unwrap()).unwrap();
+            assert_eq!(scene.physics_engine, PhysicsEngine::Rapier, "what new projects get");
+            scene.physics_engine = engine;
             let mut logs = vec![];
             let rt = Runtime::start(&mut scene, &dir, &mut logs);
             let mut g = Game { scene, rt, logs, dir };
@@ -585,7 +593,15 @@ mod tests {
 
     #[test]
     fn clearing_sectors_opens_doors_and_the_nodes_end_the_mission() {
-        let mut g = Game::start("mission");
+        the_mission(Game::start("mission"));
+    }
+
+    #[test]
+    fn the_mission_in_the_classic_physics_of_older_projects() {
+        the_mission(Game::start_in("mission_classic", PhysicsEngine::Classic));
+    }
+
+    fn the_mission(mut g: Game) {
         let kill = |g: &mut Game, ids: Vec<u64>| {
             for id in ids {
                 g.rt.send_for_test(id, "hit", vec![Value::Num(999.0), Value::Vec3([0.0; 3])]);
