@@ -62,6 +62,7 @@ impl State {
                     }
                 }
             }
+            "channel" => crate::audio::Channel::ALL.iter().for_each(|c| add(&mut out, c.code(), c.label())),
             "sound" => files(self, &mut out, crate::assets::SOUND_EXTS),
             "scene" => files(self, &mut out, &[crate::project::SCENE_EXT]),
             "prefab" => files(self, &mut out, &[crate::scene::PREFAB_EXT]),

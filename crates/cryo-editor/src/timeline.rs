@@ -3,6 +3,7 @@
 use crate::anim::{read_property, Action, Clip, CopiedKey, Ease, Marker, Name, Property};
 use crate::app::{State, ACCENT};
 use crate::assets::SOUND_EXTS;
+use crate::audio::{Channel, Way};
 use crate::project;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke};
 
@@ -185,15 +186,19 @@ impl State {
             passed.extend(clip.markers_between(-1.0, to, false));
         }
         let audio = self.timeline.sound.get_or_insert_with(|| crate::audio::Audio::new(self.project_dir.clone()));
+        // heard from where the scene is seen
+        let (ear, scene) = (self.cam.view().inverse(), &self.scene);
+        audio.update(0.0, vec![ear], crate::sound::echoes_at(scene, self.cam.pos), |id| scene.get(id).map(|_| scene.world_matrix(id).w_axis.truncate()));
         for m in passed {
-            if let Action::Sound { file, volume } = &m.action {
+            if let Action::Sound { file, volume, channel, on } = &m.action {
                 let skip = if to < from { 0.0 } else { from - m.t };
-                match audio.play_as(file, crate::audio::Way { volume: *volume, skip, ..Default::default() }) {
-                    Ok(None) => {}
-                    Ok(Some(warning)) => crate::runtime::log(&mut self.logs, crate::runtime::LogLevel::Warn, warning),
-                    Err(e) => crate::runtime::log(&mut self.logs, crate::runtime::LogLevel::Error, e),
+                if let Err(e) = audio.play_as(file, Way { volume: *volume, channel: *channel, skip, ..Way::from(scene, *on) }) {
+                    crate::runtime::log(&mut self.logs, crate::runtime::LogLevel::Error, e);
                 }
             }
+        }
+        if let Some(warning) = audio.take_warning() {
+            crate::runtime::log(&mut self.logs, crate::runtime::LogLevel::Warn, warning);
         }
     }
 
@@ -399,7 +404,7 @@ impl State {
                 let cam = selected.filter(|id| self.scene.get(*id).map(|e| e.camera.is_some()).unwrap_or(false)).unwrap_or(camera);
                 for action in [
                     Action::Send { entity: target, event: "my_event".into(), arg: String::new() },
-                    Action::Sound { file: String::new(), volume: 1.0 },
+                    Action::Sound { file: String::new(), volume: 1.0, channel: Channel::Effects, on: None },
                     Action::Camera { entity: cam },
                     Action::Hud { text: String::new() },
                     Action::Broadcast { event: "my_event".into(), arg: String::new() },
@@ -716,7 +721,7 @@ impl State {
                                 ui.label(tr!("argument", "argumento"));
                                 ui.add(egui::TextEdit::singleline(arg).desired_width(90.0));
                             }
-                            Action::Sound { file, volume } => {
+                            Action::Sound { file, volume, channel, on } => {
                                 let shown = if file.is_empty() { tr!("(choose)", "(escolha)") } else { file.clone() };
                                 egui::ComboBox::from_id_salt("sound").selected_text(shown).show_ui(ui, |ui| {
                                     for f in &sounds {
@@ -725,6 +730,15 @@ impl State {
                                 });
                                 ui.label(tr!("Volume", "Volume"));
                                 ui.add(crate::panels::num(volume).speed(0.02).range(0.0..=2.0));
+                                crate::sound::channel_combo(ui, "marker_channel", channel);
+                                ui.label(tr!("From", "De"));
+                                let from = on.map_or_else(|| tr!("(everywhere)", "(todo lugar)"), |id| self.entity_label(id));
+                                egui::ComboBox::from_id_salt("sound_from").selected_text(from).width(130.0).show_ui(ui, |ui| {
+                                    ui.selectable_value(on, None, tr!("(everywhere)", "(todo lugar)"));
+                                    for e in &self.scene.entities {
+                                        ui.selectable_value(on, Some(e.id), format!("{}  #{}", e.name, e.id));
+                                    }
+                                });
                                 let button = ui.add_enabled(!file.is_empty(), egui::Button::new(tr!("☺ Mouth…", "☺ Boca…")));
                                 let button = button.on_hover_text(tr!(
                                     "A mouth that follows this voice: gives keys to the morph that opens it, from how loud the recording is",

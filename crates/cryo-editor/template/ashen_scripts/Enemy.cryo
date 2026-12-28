@@ -21,6 +21,7 @@ script Enemy {
     var route = []
     var repath = 0
     var stunned_for = 0
+    var growls_at = 0
 
     on start() {
         // Options > Difficulty (File > Game menus > Options)
@@ -57,6 +58,14 @@ script Enemy {
             }
         }
         arrows = keep
+    }
+
+    // now and then, while it is after the knight: heard from where it is, wherever it goes
+    fn growl() {
+        if time.total > growls_at {
+            growls_at = time.total + random(4, 8)
+            audio.play_on(self, "sounds/growl.wav", { volume: 0.8, pitch: random(0.8, 1.2), channel: "voices" })
+        }
     }
 
     // the dead open their mouths to strike, and when they fall
@@ -115,6 +124,7 @@ script Enemy {
             jaw(0)
         }
         on update(dt) {
+            growl()
             let d = to_hero()
             let dist = length(d)
             if global.hero_alive != true or dist > sight * 1.7 {
@@ -168,7 +178,7 @@ script Enemy {
             let d = to_hero()
             if not struck and state_time() >= windup {
                 struck = true
-                audio.play_at("sounds/swing.wav", self.position, 0.6)
+                audio.play_on(self, "sounds/swing.wav", 0.6)
                 if length(d) < reach + 0.5 and (length(d) < 0.6 or dot(normalize(d), forward()) > 0.25) {
                     hero.send("hit", damage, self.position)
                 }

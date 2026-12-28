@@ -426,7 +426,7 @@ mod tests {
         assert_eq!(error(&mut p, "a"), "[A] error in `a` (A), line 2: `velocity` needs the Physics component (add it in the Inspector): this script has stopped on this object");
         crate::i18n::set_lang(crate::i18n::Lang::Pt);
         assert_eq!(error(&mut p, "a"), "[A] erro em `a` (A), linha 2: `velocity` precisa do componente Física (adicione no Inspetor): este script parou neste objeto");
-        assert!(error(&mut p, "b").contains("`audio.play` espera (file: text, volume?: num), não (num)"));
+        assert!(error(&mut p, "b").contains("`audio.play` espera (file: text, how?: num|map), não (num)"));
         assert!(error(&mut p, "c").contains("não existe a cena `x`"));
         assert!(error(&mut p, "d").contains("`visible` espera `bool`, não `num`"));
     }

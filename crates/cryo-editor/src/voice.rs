@@ -2,6 +2,7 @@
 
 use crate::anim::{Action, Clip, Marker, Name, Property};
 use crate::app::State;
+use crate::audio::Channel;
 use crate::runtime::{log, LogLevel};
 use eframe::egui::{self, RichText};
 use rodio::{Decoder, Source};
@@ -186,7 +187,7 @@ impl Speech {
 
     /// The sound, that is in a file, and the subtitles, for a clip in which it begins at an instant.
     pub fn markers(&self, start: f32, file: &str) -> Vec<Marker> {
-        let mut out = vec![Marker { t: start, action: Action::Sound { file: file.into(), volume: 1.0 } }];
+        let mut out = vec![Marker { t: start, action: Action::Sound { file: file.into(), volume: 1.0, channel: Channel::Voices, on: None } }];
         let mut t = start;
         for (sounds, text) in &self.lines {
             let seconds = (sounds.len() + Self::PAUSE.len()) as f32 * self.each;

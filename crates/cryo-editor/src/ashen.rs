@@ -268,7 +268,29 @@ fn sounds() -> Vec<(&'static str, Vec<u8>)> {
     // cheap noise: good enough for whooshes and impacts
     let hiss = |t: f32| ((t * 91_733.0).sin() * 43_758.547).fract() * 2.0 - 1.0;
     let fade = |t: f32, d: f32| (1.0 - t / d).max(0.0);
+    // the same without its high notes: `hz` random values a second, and what is between them
+    let dull = move |hz: f32, t: f32| {
+        let (i, k) = ((t * hz).floor(), (t * hz).fract());
+        hiss(i / hz) * (1.0 - k) + hiss((i + 1.0) / hz) * k
+    };
     vec![
+        (
+            // a fire that starts again when it ends: a soft roar, and wood that cracks
+            "fire",
+            synth_wav(6.0, move |t| {
+                let (cell, since) = ((t * 14.0).floor(), (t * 14.0).fract() / 14.0);
+                let crack = if hiss(cell + 0.5) > 0.55 { hiss(t) * (-since * 260.0).exp() * (0.4 + hiss(cell + 0.25).abs() * 0.6) } else { 0.0 };
+                dull(320.0, t) * (0.16 + dull(3.0, t).abs() * 0.1) + crack
+            }),
+        ),
+        (
+            // the dead have no throat: their breath rattles
+            "growl",
+            synth_wav(1.4, move |t| {
+                let rattle = (t * (24.0 - t * 6.0) * TAU).sin().max(0.0).powi(2);
+                (tone(82.0 - t * 14.0, t) * 0.4 + dull(900.0, t) * 0.7) * (0.25 + rattle) * (t * 9.0).min(1.0) * fade(t, 1.4) * 0.8
+            }),
+        ),
         ("swing", synth_wav(0.22, move |t| hiss(t) * (t / 0.22 * 3.14).sin().powi(2) * tone(900.0 - t * 2500.0, t).abs() * 0.5)),
         ("hit", synth_wav(0.2, move |t| (hiss(t) * 0.6 + tone(150.0, t) * 0.7) * (-t * 22.0).exp())),
         ("block", synth_wav(0.3, move |t| (tone(1900.0, t) + tone(2630.0, t) + hiss(t) * 0.4) * (-t * 14.0).exp() * 0.35)),
@@ -477,6 +499,9 @@ pub fn build_scene(dir: &Path) -> Scene {
             m.cast_shadow = false;
             e.script = Some(ScriptRef { path: "scripts/Flame.cryo".into(), props: BTreeMap::new() });
             e.emitter = Some(crate::fx::Emitter { light: 3.4, light_range: 13.0, flicker: 0.3, ..crate::fx::effect("torch").unwrap() });
+            // (each fire at a pitch of its own, or they would all crack at once)
+            let pitch = 0.85 + (x * 0.37 + z * 0.61).rem_euclid(0.3);
+            e.sound = Some(crate::sound::SoundSource { file: "sounds/fire.wav".into(), volume: 0.35, pitch, reach: 2.5, ..Default::default() });
         }
         adopt(s, props, flame);
     };
@@ -639,6 +664,13 @@ pub fn build_scene(dir: &Path) -> Scene {
         e.position = v(0.0, 3.0, -50.0);
         e.emitter = Some(crate::fx::Emitter { box_size: [20.0, 5.0, 28.0], ..crate::fx::effect("dust").unwrap() });
     }
+    // stone all around: the hall echoes
+    let echo = s.add_empty("Hall Echo");
+    {
+        let e = s.get_mut(echo).unwrap();
+        (e.position, e.scale) = (v(0.0, 6.0, -51.5), v(27.0, 13.0, 36.0));
+        e.echo = Some(crate::sound::EchoZone { echoes: crate::sound::echoes_of("hall"), edge: 3.0 });
+    }
     for (x, z) in [(-8.0, 20.0), (10.0, -15.0), (-10.0, -15.0), (9.0, -38.0)] {
         let id = model(&mut s, "Potion", "potion.obj", v(x, 0.5, z), 0.0);
         let mut p = Physics::new(BodyKind::Static, ColliderShape::Sphere);
@@ -731,7 +763,7 @@ pub fn build_scene(dir: &Path) -> Scene {
         jaw.set_key(said + t, [open * 0.85, 0.0, 0.0]);
     }
     intro.markers.push(Marker { t: cut, action: Action::Camera { entity: close } });
-    intro.markers.push(Marker { t: cut + 0.1, action: Action::Sound { file: "sounds/bones.wav".into(), volume: 0.5 } });
+    intro.markers.push(Marker { t: cut + 0.1, action: Action::Sound { file: "sounds/bones.wav".into(), volume: 0.5, channel: Default::default(), on: None } });
     intro.markers.extend(speech.markers(said, "sounds/herald.wav"));
     intro.markers.push(Marker { t: end - 0.05, action: Action::Camera { entity: cam } });
     intro.duration = end;

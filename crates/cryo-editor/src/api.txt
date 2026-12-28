@@ -31,6 +31,9 @@ trigger: bool | Whether its body is a trigger: it notices touches and stops nobo
 layer: num | Collision layer of its body, 0 to 15 | Camada de colisão do corpo, de 0 a 15
 mask: num | The layers its body collides with, as bits | As camadas com que o corpo colide, em bits
 fov: num | Field of view of a camera, in degrees | Campo de visão de uma câmera, em graus
+sounding: bool | Whether its Sound is playing | Se o Som dele está tocando
+sound_volume: num | Volume of its Sound, 1 is normal | Volume do Som dele, 1 é o normal
+sound_pitch: num | Pitch of its Sound: 2 is an octave higher | Tom do Som dele: 2 é uma oitava acima
 emitting: bool | Whether its particles are coming out | Se as partículas dele estão saindo
 moving: bool, read-only | Walking to a goal (Nav Agent) | Andando até um destino (Agente de Navegação)
 nav_blocked: bool, read-only | No way to the goal was found | Não foi encontrado caminho até o destino
@@ -105,11 +108,15 @@ total: num, read-only | Seconds since the game started | Segundos desde o começ
 scale: num | Speed of the game: 1 is normal, 0.3 is slow motion, 0 stops it | Velocidade do jogo: 1 é normal, 0.3 é câmera lenta, 0 para tudo
 
 [audio]
-play(file: text<sound>, volume?: num) | Plays a sound once | Toca um som uma vez
-play_at(file: text<sound>, position: vec3, volume?: num) | Plays a sound from a place: quieter far away, to the side it is on | Toca um som em um lugar: mais baixo de longe, do lado em que está
+play(file: text<sound>, how?: num|map): num | Plays a sound once. `how` is its volume, or a map: `{volume: 0.8, pitch: 1.2, loop: true, channel: "voices"}`. Gives a number for `audio.set`, `audio.playing` and `audio.stop` | Toca um som uma vez. `how` é o volume, ou um mapa: `{volume: 0.8, pitch: 1.2, loop: true, channel: "voices"}`. Devolve um número para `audio.set`, `audio.playing` e `audio.stop`
+play_at(file: text<sound>, position: vec3, how?: num|map): num | Plays a sound from a place: quieter far away, to the side it is on. The map may also say its `reach`, in metres: how far it is half as loud | Toca um som em um lugar: mais baixo de longe, do lado em que está. O mapa também pode dizer o `reach`, em metros: a que distância ele tem metade do volume
+play_on(object: entity, file: text<sound>, how?: num|map): num | Plays a sound that goes along with an object | Toca um som que acompanha um objeto
+set(sound: num|nil, how: num|map) | Changes a sound that is playing: a volume, or a map like the one of `audio.play` | Muda um som que está tocando: um volume, ou um mapa como o de `audio.play`
+playing(sound: num|nil): bool | Whether a sound is still playing | Se um som ainda está tocando
 music(file: text<sound>, volume?: num) | Plays a music that starts again when it ends | Toca uma música que recomeça ao terminar
 stop_music() | Stops the music | Para a música
-stop() | Stops every sound | Para todos os sons
+stop(sound?: num|nil) | Stops a sound, or all of them | Para um som, ou todos eles
+set_channel(channel: text<channel>, volume: num, seconds?: num) | Changes the volume of `effects`, `music`, `voices` or `ambience`; with seconds, little by little | Muda o volume de `effects`, `music`, `voices` ou `ambience`; com segundos, aos poucos
 volume: num | Volume of everything, 1 is normal | Volume de tudo, 1 é o normal
 
 [anim]

@@ -5,7 +5,7 @@ use crate::render::{ortho, Edges, Quality, RenderFrame};
 use crate::scene::LightKind;
 use eframe::egui::{self, Align2, Color32, FontId, Key, PointerButton, Pos2, Rect, Sense, Stroke, UiBuilder};
 use eframe::egui_glow;
-use glam::{EulerRot, Mat4, Quat, Vec3};
+use glam::{EulerRot, Mat4, Quat, Vec2, Vec3};
 use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
 
@@ -921,6 +921,19 @@ impl State {
                     frame.line(at(a.0, a.1, a.2), at(b.0, b.1, b.2), c);
                 }
             }
+            if e.echo.is_some() {
+                frame.add_box(world, Vec3::ZERO, Vec3::splat(0.5), [0.5, 0.75, 1.0, 0.9]);
+            }
+            if let Some(s) = e.sound.as_ref().filter(|s| !s.everywhere) {
+                // where it is half as loud
+                let at = |a: f32| Vec2::from_angle(a / 48.0 * std::f32::consts::TAU) * s.reach;
+                let center = world.w_axis.truncate();
+                for (a, b) in (0..48).map(|i| (at(i as f32), at(i as f32 + 1.0))) {
+                    for place in [|v: Vec2| Vec3::new(v.x, 0.0, v.y), |v: Vec2| Vec3::new(v.x, v.y, 0.0), |v: Vec2| Vec3::new(0.0, v.x, v.y)] {
+                        frame.line(center + place(a), center + place(b), [0.5, 0.75, 1.0, 0.6]);
+                    }
+                }
+            }
             // box collider of the selected object (green), as in the well-known engines
             if let Some(p) = &e.physics {
                 if p.collider == crate::scene::ColliderShape::Box {
@@ -966,6 +979,10 @@ impl State {
                 "☀"
             } else if e.camera.is_some() {
                 "🎥"
+            } else if e.mesh.is_none() && e.emitter.is_none() && e.sound.is_some() {
+                "🔊"
+            } else if e.mesh.is_none() && e.echo.is_some() {
+                "📣"
             } else {
                 continue;
             };

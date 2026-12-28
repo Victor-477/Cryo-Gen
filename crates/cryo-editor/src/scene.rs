@@ -683,6 +683,12 @@ pub struct Entity {
     /// A picture projected onto what is inside its box.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decal: Option<crate::decal::Decal>,
+    /// A sound that it makes, wherever it goes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound: Option<crate::sound::SoundSource>,
+    /// Sounds echo inside of its box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub echo: Option<crate::sound::EchoZone>,
     /// Walks the baked navigation area by itself (scripts: `move_to`, `chase`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<crate::navmesh::NavAgent>,
@@ -917,6 +923,8 @@ impl Scene {
             script: None,
             emitter: None,
             decal: None,
+            sound: None,
+            echo: None,
             agent: None,
             prefab: None,
         });

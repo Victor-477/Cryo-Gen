@@ -613,8 +613,8 @@ pub fn template_scene() -> Scene {
     let colour = victory.track_mut(beacon, Property::Color);
     colour.set_key(0.0, [1.0, 1.0, 1.0]);
     colour.set_key(3.0, [0.4, 0.9, 1.0]);
-    victory.markers.push(Marker { t: 0.0, action: Action::Sound { file: "sounds/shard.wav".into(), volume: 1.0 } });
-    victory.markers.push(Marker { t: 0.9, action: Action::Sound { file: "sounds/checkpoint.wav".into(), volume: 0.8 } });
+    victory.markers.push(Marker { t: 0.0, action: Action::Sound { file: "sounds/shard.wav".into(), volume: 1.0, channel: Default::default(), on: None } });
+    victory.markers.push(Marker { t: 0.9, action: Action::Sound { file: "sounds/checkpoint.wav".into(), volume: 0.8, channel: Default::default(), on: None } });
     s.animations.push(victory);
 
     s

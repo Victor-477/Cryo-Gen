@@ -79,6 +79,8 @@ pub struct State {
     pub marquee: Option<egui::Pos2>,
     /// The decal that is following the pointer.
     pub placing: Option<crate::decal_ui::Placing>,
+    /// The sound that is being heard in the Inspector.
+    pub trying: Option<crate::sound::Trying>,
     /// The steps of the gizmo as they are in the settings file.
     snap_saved: crate::settings::SnapSteps,
     pub renderer: Option<Arc<Mutex<Renderer>>>,
@@ -238,6 +240,7 @@ impl State {
             autosaved: Default::default(),
             marquee: None,
             placing: None,
+            trying: None,
             snap_saved: settings.snap,
             renderer: None,
             render_error: None,
@@ -1263,7 +1266,7 @@ impl State {
         }
     }
 
-    /// Volume sliders (all, music, effects), kept in the user's settings.
+    /// Volume sliders (of everything and of each channel), kept in the user's settings.
     pub fn volume_choice(&mut self, ui: &mut egui::Ui) {
         ui.label(tr!("Volume", "Volume"));
         let mut changed = false;
@@ -1272,6 +1275,8 @@ impl State {
                 (tr!("All", "Geral"), &mut self.settings.volume_master),
                 (tr!("Music", "Música"), &mut self.settings.volume_music),
                 (tr!("Effects", "Efeitos"), &mut self.settings.volume_effects),
+                (tr!("Voices", "Vozes"), &mut self.settings.volume_voices),
+                (tr!("Ambience", "Ambiente"), &mut self.settings.volume_ambience),
             ] {
                 ui.label(name);
                 let mut pct = (v.unwrap_or(1.0) * 100.0).round();
@@ -2688,6 +2693,28 @@ impl State {
             "A picture projected onto what is already there: stains, cracks, signs.",
             "Uma imagem projetada sobre o que já existe: manchas, rachaduras, placas."
         ));
+        ui.menu_button(tr!("🔊  Sound", "🔊  Som"), |ui| {
+            egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                for file in self.project_files(crate::assets::SOUND_EXTS) {
+                    if ui.button(&file).clicked() {
+                        self.add_sound(&file);
+                        ui.close();
+                    }
+                }
+            });
+        })
+        .response
+        .on_hover_text(tr!("A sound that comes from a place: a fire, a machine, a river.", "Um som que vem de um lugar: um fogo, uma máquina, um rio."));
+        ui.menu_button(tr!("📣  Echo zone", "📣  Zona de eco"), |ui| {
+            for place in crate::sound::PLACES {
+                if ui.button(crate::sound::place_name(place)).clicked() {
+                    self.add_echo(place);
+                    ui.close();
+                }
+            }
+        })
+        .response
+        .on_hover_text(tr!("A box where every sound echoes, as in a cave or a hall.", "Uma caixa em que todo som ecoa, como numa caverna ou num salão."));
         if ui
             .button(tr!("🎬  Cutscene", "🎬  Cutscene"))
             .on_hover_text(tr!(
@@ -3753,7 +3780,8 @@ impl App {
                     }
                 }
                 let st = &self.st.settings;
-                play.rt.audio.set_mix(st.volume_master.unwrap_or(1.0), st.volume_music.unwrap_or(1.0), st.volume_effects.unwrap_or(1.0));
+                let channels = [st.volume_effects, st.volume_music, st.volume_voices, st.volume_ambience];
+                play.rt.audio.set_mix(st.volume_master.unwrap_or(1.0), channels.map(|v| v.unwrap_or(1.0)));
                 play.rt.update(&mut self.st.scene, &self.st.input, dt, &mut self.st.logs);
                 // scene.load(...) from a script: the next level replaces this one
                 next_scene = play.rt.take_scene_request();
@@ -3848,6 +3876,7 @@ impl App {
 
         let timeline = std::mem::take(&mut self.st.timeline.drawn);
         self.st.watch_preview(timeline);
+        self.st.watch_sound();
 
         if ctx.input(|i| i.key_pressed(Key::F1)) {
             self.st.show_tutorials = !self.st.show_tutorials;

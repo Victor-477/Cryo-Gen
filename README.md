@@ -54,7 +54,7 @@ cargo test                              # language, physics, import and example-
 | **Quick time events** | `qte.press("e", 1.5)` shows the prompt and answers with `on qte_success` / `on qte_fail`; also mash, hold and sequences, from scripts or from the Timeline. |
 | **First person** | One menu item creates a first-person player: mouse look, walk, run, jump. |
 | **Modelling** | Edit Mesh mode: select vertices, edges or faces, move, extrude, inset, subdivide, merge, fill, loop cut, bevel, edge loops and rings, live mirror, booleans (union, subtract, intersect), several materials per mesh and texture projection (box, planar, cylinder, sphere); saved as `.obj` + `.mtl`. |
-| **Audio** | Sound effects, positional sounds and looping music (`.wav`, `.ogg`, `.mp3`). |
+| **Audio** | Sounds that go along with objects, heard from their side and distance while they play, with pitch and loops; echo zones (cave, hall, tunnel...); channels for effects, music, voices and ambience, with sliders for who plays and fades for scripts (`.wav`, `.ogg`, `.mp3`). |
 | **Effects** | Particles: sparks, smoke, dust, fire, embers, magic, explosions. Decals: pictures projected onto surfaces (bullet holes, blood, cracks, puddles, signs), placed in the editor or left by scripts. |
 | **Gameplay** | Navigation baked from the level (slopes, steps, several floors) with Nav Agents that walk, chase and steer around each other; saving values between sessions. |
 | **Camera tools** | Fly, orbit, pan, zoom, trackpad gestures, orthographic axis views, framing, bookmarks. |
@@ -154,7 +154,9 @@ crates/
     src/render/      OpenGL renderer: what a frame shows (mod.rs), copies drawn together (batch.rs),
                      meshes and pictures on the card (gpu.rs), shaders and effects (post.rs)
     src/physics.rs   gravity and collisions (oriented boxes and spheres)
-    src/audio.rs     sound effects and music
+    src/audio.rs     sounds and music: channels, places, who hears
+    src/bus.rs       the mixer of the sound effects: sides, pitch, echo
+    src/sound.rs     the Sound and Echo zone components, sounds in scripts
     src/anim.rs      animation clips: tracks, keys, timed events
     src/skel.rs      skeletal animation of rigged models
     src/retarget.rs  clips of one body on another

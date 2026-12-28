@@ -141,6 +141,8 @@ fn sounds() -> Vec<(&'static str, Vec<u8>)> {
     let fade = |t: f32, d: f32| (1.0 - t / d).max(0.0);
     vec![
         ("shot", synth_wav(0.16, move |t| (hiss(t) * 0.8 + tone(140.0 - t * 500.0, t) * 0.6) * (-t * 34.0).exp())),
+        // (every note of it ends where it began: it repeats without a seam)
+        ("hum", synth_wav(1.0, move |t| (tone(92.0, t) * 0.35 + tone(94.0, t) * 0.3 + tone(276.0, t) * 0.12 + tone(551.0, t) * 0.05) * (0.8 + tone(7.0, t) * 0.2))),
         ("bolt", synth_wav(0.3, move |t| tone(900.0 - t * 2200.0, t) * fade(t, 0.3) * 0.4 + hiss(t) * (-t * 30.0).exp() * 0.2)),
         ("boom", synth_wav(0.9, move |t| (hiss(t) * 0.7 + tone(55.0, t) * 0.8) * (-t * 5.0).exp())),
         ("reload", synth_wav(0.5, move |t| hiss(t) * (((t - 0.08).abs() < 0.02) as i32 + ((t - 0.36).abs() < 0.03) as i32) as f32 * 0.6)),
@@ -372,6 +374,14 @@ pub fn build_scene(dir: &Path) -> Scene {
         e.script = script("Pickup", &[("kind", PropValue::Text(kind.into()))]);
     }
 
+    // bare walls and metal: shots ring inside
+    for (name, z, size) in [("Warehouse Echo", -14.0, Vec3::new(33.0, 8.0, 33.0)), ("Reactor Echo", -44.0, Vec3::new(29.0, 8.0, 29.0))] {
+        let id = s.add_empty(name);
+        let e = s.get_mut(id).unwrap();
+        (e.position, e.scale) = (v(0.0, 3.5, z), size);
+        e.echo = Some(crate::sound::EchoZone { echoes: crate::sound::Echoes { amount: 0.35, seconds: 1.4, soft: 0.15 }, edge: 1.5 });
+    }
+
     // ------------------------------------------------------------ drones
     let drones = s.add_empty("Drones");
     let num = PropValue::Num;
@@ -386,6 +396,7 @@ pub fn build_scene(dir: &Path) -> Scene {
         e.parent = Some(drones);
         e.physics = Some(Physics::new(BodyKind::Static, ColliderShape::Sphere));
         e.script = script("Drone", &props);
+        e.sound = Some(crate::sound::SoundSource { file: "sounds/hum.wav".into(), volume: 0.5, pitch: if heavy { 0.7 } else { 1.0 }, reach: 4.0, ..Default::default() });
     };
     for (x, z) in [(-7.0, 22.0), (8.0, 19.0), (0.0, 12.0), (-17.0, 8.0), (16.0, 22.0)] {
         drone(&mut s, false, x, z, "yard");

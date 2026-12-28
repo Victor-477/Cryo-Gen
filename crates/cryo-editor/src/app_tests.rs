@@ -2330,7 +2330,7 @@ fn a_mouth_follows_a_recording() {
     let id = b.st().selected.unwrap();
     let mut clip = crate::anim::Clip::new("Line");
     clip.duration = 1.0;
-    clip.markers.push(crate::anim::Marker { t: 0.5, action: crate::anim::Action::Sound { file: "sounds/Speech.wav".into(), volume: 1.0 } });
+    clip.markers.push(crate::anim::Marker { t: 0.5, action: crate::anim::Action::Sound { file: "sounds/Speech.wav".into(), volume: 1.0, channel: Default::default(), on: None } });
     // a key before the voice stays, and the ones under it go away
     let track = clip.track_mut(id, crate::anim::Property::morph("Open"));
     track.set_key(0.1, [0.9, 0.0, 0.0]);
@@ -2350,4 +2350,43 @@ fn a_mouth_follows_a_recording() {
     assert!(keys.iter().all(|k| k.value[0] != 0.123) && keys.windows(2).all(|k| k[0].t < k[1].t));
     assert!(clip.duration > 6.0, "it is as long as the voice: {}", clip.duration);
     assert_eq!(b.errors(), Vec::<String>::new());
+}
+
+#[test]
+fn sounds_and_echoes_are_made_and_changed_in_the_editor() {
+    let mut b = Bot::new("sounds");
+    b.click("+ Create");
+    b.click("🔊  Sound");
+    b.click("sounds/coin.wav");
+    let id = b.st().selected.unwrap();
+    let e = b.st().scene.get(id).unwrap().clone();
+    assert_eq!((e.name.as_str(), e.sound.as_ref().unwrap().file.as_str()), ("coin", "sounds/coin.wav"));
+    b.frames(2);
+    assert!(b.sees("🔊 Sound") && b.sees("coin.wav") && b.sees("Ambience"));
+    // it comes from everywhere: there is no reach to set
+    assert!(b.sees("Reach"));
+    b.click("The same everywhere");
+    b.frames(2);
+    assert!(b.st().scene.get(id).unwrap().sound.as_ref().unwrap().everywhere && !b.sees("Reach"));
+    // hearing it changes nothing, and ends with the selection
+    b.click("▶");
+    b.frames(2);
+    b.st().selected = None;
+    b.frames(2);
+    assert!(!b.st().trying_sound(id));
+    // a zone
+    b.click("+ Create");
+    b.click("📣  Echo zone");
+    b.click("Cave");
+    b.frames(2);
+    let zone = b.st().selected.unwrap();
+    assert_eq!(b.st().scene.get(zone).unwrap().echo.unwrap().echoes, crate::sound::echoes_of("cave"));
+    assert!(b.sees("📣 Echo zone") && b.sees("Cave"));
+    // both are kept in the scene's file
+    let again = crate::scene::Scene::from_json(&b.st().scene.to_json()).unwrap();
+    assert_eq!(again.get(zone).unwrap().echo, b.st().scene.get(zone).unwrap().echo);
+    assert_eq!(again.get(id).unwrap().sound, b.st().scene.get(id).unwrap().sound);
+    b.cmd(egui::Key::Z);
+    b.frames(2);
+    assert!(b.st().scene.get(zone).is_none() && b.st().scene.get(id).is_some());
 }

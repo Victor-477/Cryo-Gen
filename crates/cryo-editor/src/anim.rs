@@ -228,8 +228,16 @@ impl Track {
 pub enum Action {
     /// Runs `on <event>(arg)` in the entity's script (`arg` is omitted when empty).
     Send { entity: u64, event: String, #[serde(default)] arg: String },
-    /// Plays a sound file from the project.
-    Sound { file: String, #[serde(default = "one")] volume: f32 },
+    /// Plays a sound file from the project, as if it came from an object if there is one.
+    Sound {
+        file: String,
+        #[serde(default = "one")]
+        volume: f32,
+        #[serde(default)]
+        channel: crate::audio::Channel,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on: Option<u64>,
+    },
     /// Switches the game to another camera (a camera cut).
     Camera { entity: u64 },
     /// Shows text on the game screen.

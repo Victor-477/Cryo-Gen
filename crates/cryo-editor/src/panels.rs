@@ -19,6 +19,10 @@ fn entity_icon(e: &Entity) -> &'static str {
         "🖼"
     } else if e.mesh.is_some() {
         "■"
+    } else if e.sound.is_some() {
+        "🔊"
+    } else if e.echo.is_some() {
+        "📣"
     } else {
         "○"
     }
@@ -438,6 +442,9 @@ impl State {
             let mut fx_to_save: Option<(String, crate::fx::Emitter)> = None;
             let mut edit_mesh = false;
             let mut place_decal = false;
+            let sounds = list_any(crate::assets::SOUND_EXTS);
+            let trying = self.trying_sound(id);
+            let mut try_sound = false;
             let editing_mesh = self.mesh_edit.is_some();
 
             let clips: Vec<String> = match self.scene.get(id).and_then(|e| e.mesh.as_ref()).and_then(|m| m.model.clone()) {
@@ -761,6 +768,17 @@ impl State {
                 }
             }
 
+            if let Some(s) = &mut e.sound {
+                if component(ui, "sound", tr!("🔊 Sound", "🔊 Som"), |ui| try_sound = crate::sound::source_rows(ui, s, &sounds, trying)) {
+                    e.sound = None;
+                }
+            }
+            if let Some(z) = &mut e.echo {
+                if component(ui, "echo", tr!("📣 Echo zone", "📣 Zona de eco"), |ui| crate::sound::zone_rows(ui, z)) {
+                    e.echo = None;
+                }
+            }
+
             if let Some(p) = &mut e.physics {
                 let remove = component(ui, "physics", tr!("⚛ Physics", "⚛ Física"), |ui| {
                     row(ui, tr!("Body", "Corpo"), |ui| {
@@ -922,6 +940,14 @@ impl State {
                         e.decal = Some(crate::decal::with_picture("hole").0);
                         ui.close();
                     }
+                    if e.sound.is_none() && ui.button(tr!("🔊 Sound", "🔊 Som")).clicked() {
+                        e.sound = Some(Default::default());
+                        ui.close();
+                    }
+                    if e.echo.is_none() && ui.button(tr!("📣 Echo zone", "📣 Zona de eco")).clicked() {
+                        e.echo = Some(Default::default());
+                        ui.close();
+                    }
                     if e.agent.is_none() && ui.button(tr!("🚶 Nav Agent", "🚶 Agente de navegação")).clicked() {
                         e.agent = Some(Default::default());
                         ui.close();
@@ -931,6 +957,9 @@ impl State {
 
             if edit_mesh {
                 self.start_mesh_edit(id);
+            }
+            if try_sound {
+                self.try_sound(id);
             }
             if place_decal {
                 self.start_placing(id);

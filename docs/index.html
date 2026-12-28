@@ -108,6 +108,7 @@ footer { margin-top: 70px; color: var(--muted); font-size: .86rem; border-top: 1
   <a class="item" href="#menus">Game menus</a>
   <a class="item" href="#particles">Particles</a>
   <a class="item" href="#decals">Decals</a>
+  <a class="item" href="#sound">Sound</a>
   <a class="item" href="#hud">Game HUD</a>
   <a class="item" href="#rpg">RPG: inventory, levels, skills, talents</a>
   <a class="item" href="#navigation">Navigation and agents</a>
@@ -232,6 +233,8 @@ footer { margin-top: 70px; color: var(--muted); font-size: .86rem; border-top: 1
 <tr><td><b>Cryo Script</b></td><td>A <code>.cryo</code> file plus the values of its <code>prop</code> fields.</td></tr>
 <tr><td><b>Particles</b></td><td>Fire, smoke, sparks, snow and the like: see <a href="#particles">Particles</a>.</td></tr>
 <tr><td><b>Decal</b></td><td>A picture projected onto what is around the object: see <a href="#decals">Decals</a>.</td></tr>
+<tr><td><b>Sound</b></td><td>A sound that comes from the object, wherever it goes: see <a href="#sound">Sound</a>.</td></tr>
+<tr><td><b>Echo zone</b></td><td>A box where sounds echo: see <a href="#echo">Echo zones</a>.</td></tr>
 <tr><td><b>Nav Agent</b></td><td>Walks by itself around obstacles: see <a href="#navigation">Navigation and agents</a>.</td></tr>
 </table></div>
 <p>Children follow their parent. Scenes are saved as readable JSON (<code>.cryoscene</code>), which works well with version control. Each file says the version of its format: files of older versions of Cryo are brought up to date when opened, and files of a newer one are refused with a message instead of losing what this version does not know.</p>
@@ -620,7 +623,7 @@ fade(<span class="n">1</span>, <span class="n">0.5</span>)   <span class="c">// 
 <tr><td><code>emit(...)</code>, <code>global</code></td><td>See <a href="#events">Events</a>.</td></tr>
 <tr><td><code>qte</code></td><td>See <a href="#qte">Quick time events</a>.</td></tr>
 <tr><td><code>time</code></td><td><code>.dt</code>, <code>.total</code> (seconds since Play), <code>.scale</code> (1 is normal speed, 0.3 is slow motion, 0 freezes the game).</td></tr>
-<tr><td><code>audio</code></td><td><code>.play(file)</code>, <code>.play(file, volume)</code>, <code>.play_at(file, position)</code> (quieter far from the camera), <code>.music(file)</code> (loops), <code>.stop_music()</code>, <code>.stop()</code>, <code>.volume</code>.</td></tr>
+<tr><td><code>audio</code></td><td><code>.play(file, how)</code>, <code>.play_at(file, position, how)</code>, <code>.play_on(entity, file, how)</code>: <code>how</code> is optional, a volume or a map with <code>volume</code>, <code>pitch</code>, <code>loop</code>, <code>channel</code> and <code>reach</code>; they give a sound for <code>.set(sound, how)</code>, <code>.playing(sound)</code> and <code>.stop(sound)</code>. <code>.music(file, volume)</code> (loops), <code>.stop_music()</code>, <code>.stop()</code> (everything), <code>.set_channel(name, volume, seconds)</code>, <code>.volume</code>. See <a href="#sound">Sound</a>.</td></tr>
 <tr><td><code>log(...)</code></td><td>Print to the Console.</td></tr>
 <tr><td><code>fx</code></td><td><code>.burst(position, "sparks")</code>, <code>.burst(position, preset, count)</code>, <code>(..., count, colour)</code>, <code>(..., count, colour, direction)</code>, <code>.clear()</code>. Presets: sparks, smoke, dust, fire, embers, magic, explosion, blood. <code>.mark("hole", hit)</code> leaves a <a href="#decals">decal</a>, <code>.clear_marks()</code> removes them all.</td></tr>
 <tr><td><code>save</code></td><td><code>.set(key, value)</code>, <code>.get(key, default)</code>, <code>.has(key)</code>, <code>.remove(key)</code>, <code>.clear()</code>. Values survive closing the game.</td></tr>
@@ -805,7 +808,7 @@ self.set_morph(<span class="s">"Smile"</span>, <span class="k">nil</span>, <span
   { "name": "jump", "label": "Jump", "inputs": ["space", "pad_a"] },
   { "name": "fire", "label": "Fire", "inputs": ["mouse_left", "pad_rt"] }
 ] }</code></pre>
-<p>Then scripts read <code>input.pressed("jump")</code>. The pause menu also has volume sliders for everything, music and effects.</p>
+<p>Then scripts read <code>input.pressed("jump")</code>. The pause menu also has volume sliders for everything and for each <a href="#channels">channel</a>: music, effects, voices and ambience.</p>
 
 <h2 id="prefabs">Prefabs and levels</h2>
 <ul>
@@ -881,6 +884,39 @@ fx.mark(<span class="s">"scorch"</span>, hit, <span class="n">2.5</span>, <span 
 fx.mark(<span class="s">"textures/paw.png"</span>, { point: self.position, normal: vec3(<span class="n">0</span>, <span class="n">1</span>, <span class="n">0</span>) }, <span class="n">0.3</span>)
 fx.clear_marks()</code></pre>
 <p>Without a hit (<code>nil</code>) nothing happens, so there is no need to check. After the size and the seconds come the colour and how many degrees the picture is turned; without that, the ready ones that have no up side are each turned differently.</p>
+
+<h2 id="sound">Sound</h2>
+<p>Sounds are <code>.wav</code>, <code>.ogg</code> or <code>.mp3</code> files of the project. The game is heard from the camera that it is seen through: what is far is quieter, and what is on the left is heard on the left, all along and not only when the sound begins. Headphones make it plain.</p>
+<p><b>Create &gt; Sound</b> leaves a sound in the scene, and <b>+ Add component &gt; Sound</b> gives one to an object, which takes it wherever it goes: a torch, a machine, an enemy that growls. <b>▶</b> plays it in the editor.</p>
+<ul>
+  <li><b>Reach</b> is how far it is half as loud (the blue circles in the Scene). Ten times farther, it is not heard.</li>
+  <li><b>The same everywhere</b> is for what comes from no place: wind, rain, a radio play.</li>
+  <li><b>Plays from the start</b> and <b>Starts again when it ends</b>: without the second one, <code>self.sounding</code> becomes <code>false</code> at the end.</li>
+  <li><b>Pitch</b>: 2 is twice as fast and an octave higher. An engine gets by with a single file.</li>
+</ul>
+<p>Scripts play sounds of their own. Everything about a sound can be changed while it plays:</p>
+<pre><code>audio.play(<span class="s">"sounds/coin.wav"</span>)                              <span class="c">// the same everywhere</span>
+audio.play(<span class="s">"sounds/coin.wav"</span>, <span class="n">0.5</span>)                         <span class="c">// at half volume</span>
+audio.play_at(<span class="s">"sounds/boom.wav"</span>, self.position)            <span class="c">// from a place</span>
+<span class="k">let</span> growl = audio.play_on(self, <span class="s">"sounds/growl.wav"</span>, { <span class="c">// goes along with an object</span>
+    volume: <span class="n">0.8</span>, pitch: random(<span class="n">0.9</span>, <span class="n">1.1</span>), loop: <span class="k">true</span>, reach: <span class="n">5</span>, channel: <span class="s">"voices"</span>
+})
+audio.set(growl, { pitch: <span class="n">1.5</span> })                            <span class="c">// changes it while it plays</span>
+<span class="k">if</span> audio.playing(growl) { audio.stop(growl) }
+self.sounding = <span class="k">false</span>                                      <span class="c">// the Sound of this object; also sound_volume and sound_pitch</span></code></pre>
+<p>When an object is destroyed, its sounds that repeat end with it, and the others go on to their end from where it was. A <b>Sound</b> event of the <a href="#animation">Timeline</a> may also come <b>from</b> an object.</p>
+<h3 id="channels">Channels</h3>
+<p>Every sound belongs to a channel: <b>effects</b>, <b>music</b>, <b>voices</b> or <b>ambience</b>. Who plays has a volume for each one in the options of the menu, and scripts have another, that can change little by little:</p>
+<pre><code>audio.set_channel(<span class="s">"music"</span>, <span class="n">0.2</span>, <span class="n">1.5</span>)   <span class="c">// the music makes room for a talk, in a second and a half</span>
+audio.set_channel(<span class="s">"music"</span>, <span class="n">1</span>, <span class="n">3</span>)</code></pre>
+<h3 id="echo">Echo zones</h3>
+<p><b>Create &gt; Echo zone</b> leaves a box where sounds echo, ready for a room, a stone hall, a cathedral, a cave, a tunnel or a forest. The scale of the object is the size of the box, in metres. While the camera is inside, all sounds echo but the music and those of the menus.</p>
+<ul>
+  <li><b>Echo</b> is how loud it is, and <b>Lasts</b> how long it takes to die away: half a second in a room, five in a cathedral.</li>
+  <li><b>Softness</b> of the walls: stone gives back the high notes, cloth and wood take them.</li>
+  <li><b>Edge</b> is how many metres inside of the box the echo takes to be all there, for no door to cut it. Where boxes overlap, the loudest echo there wins.</li>
+</ul>
+<p>What is far away is heard more by its echo than by itself, as in a real cave.</p>
 
 <h2 id="hud">Game HUD</h2>
 <p><b>File &gt; Game HUD…</b> places what is drawn over the game, with a preview where elements are picked with a click and dragged. Saved in <code>hud.json</code>; a project without it uses the classic HUD (script text at the top left, bars under it, boss bars at the bottom, crosshair).</p>
@@ -1092,7 +1128,7 @@ cargo build --profile dist               <span class="c"># the shipped build (th
 
 <h2 id="limits">Known limits</h2>
 <ul>
-  <li>Models with up to 1,024 joints are posed on the graphics card; larger skeletons fall back to the processor. There are no morph targets. IK is two-bone (legs, arms) plus the head; there is no full-body solver.</li>
+  <li>Models with up to 1,024 joints are posed on the graphics card; larger skeletons fall back to the processor. IK is two-bone (legs, arms) plus the head; there is no full-body solver.</li>
   <li>Modelling works on <code>.obj</code> models. Booleans need closed solids and can leave thin slivers where faces touch exactly; texture coordinates come from projections (no seams or UV editor yet).</li>
   <li>Materials: the maps of a material share one set of texture coordinates; a map that uses another set is left out. Clear coat, cloth, glass that bends light and other extras of glTF are not read.</li>
   <li>Bounced light is computed from what is on screen: light from things outside the view, or hidden behind others, does not bounce.</li>

@@ -7,12 +7,13 @@ pub use live::{read_file, read_script, Breakpoints};
 use crate::anim::{Action, Playing};
 use crate::api;
 use crate::audio::{Audio, Way};
+use crate::sound::change_way;
 use crate::decal::Decal;
 use crate::physics;
 use crate::qte::{Outcome, Qte, QteKind};
 use crate::scene::{BodyKind, ColliderShape, MeshRenderer, Physics, PropValue, Scene, Shape};
 use cryo_lang::{Host, Instance, Value};
-use glam::Vec3;
+use glam::{Mat4, Vec3};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
@@ -334,8 +335,6 @@ struct EngineHost<'a> {
     fx: &'a mut crate::fx::Particles,
     marks: &'a mut crate::decal::Marks,
     saves: &'a mut Saves,
-    /// The camera looked through, which is where the player hears from.
-    camera: Option<u64>,
     scene: &'a mut Scene,
     rapier: &'a mut Option<crate::physics_rapier::RapierWorld>,
     me: u64,
@@ -361,6 +360,10 @@ fn needs(what: &str, component: &str, component_pt: &str) -> String {
 
 fn needs_physics(what: &str) -> String {
     needs(what, "Physics", "Física")
+}
+
+fn needs_sound(what: &str) -> String {
+    needs(what, "Sound", "Som")
 }
 
 fn needs_animator(what: &str) -> String {
@@ -442,6 +445,12 @@ impl EngineHost<'_> {
         self.scene.get_mut(id).ok_or_else(|| tr!("the object no longer exists (it was destroyed)", "o objeto não existe mais (foi destruído)"))
     }
 
+    /// Plays a sound for a script, changed by its last argument, if there is one. Gives its number.
+    fn sound(&mut self, file: &str, mut way: Way, how: &[Value]) -> Result<Value, String> {
+        how.iter().try_for_each(|how| change_way(&mut way, how))?;
+        Ok(Value::Num(self.audio.play_as(file, way)? as f64))
+    }
+
     /// What moves in the model of an object.
     fn skeleton_of(&mut self, id: u64) -> Result<Option<std::sync::Arc<crate::skel::Skeleton>>, String> {
         let model = self.entity(id)?.mesh.as_ref().and_then(|m| m.model.clone());
@@ -501,6 +510,9 @@ impl Host for EngineHost<'_> {
                         (None, None) => return Err(no_color()),
                     },
                     "velocity" => to_v(e.physics.as_ref().map(|p| p.velocity).unwrap_or_default()),
+                    "sounding" => Value::Bool(e.sound.as_ref().is_some_and(|s| s.playing)),
+                    "sound_volume" => Value::Num(e.sound.as_ref().ok_or_else(|| needs_sound(name))?.volume as f64),
+                    "sound_pitch" => Value::Num(e.sound.as_ref().ok_or_else(|| needs_sound(name))?.pitch as f64),
                     "emitting" => Value::Bool(e.emitter.as_ref().map(|m| m.playing).unwrap_or(false)),
                     "grounded" => Value::Bool(e.physics.as_ref().map(|p| p.grounded).unwrap_or(false)),
                     "ground" => e.physics.as_ref().and_then(|p| p.ground).filter(|g| self.scene.get(g.id).is_some()).map_or(Value::Nil, |g| Value::Entity(g.id)),
@@ -629,6 +641,16 @@ impl Host for EngineHost<'_> {
                     None => return Err(needs_physics(name)),
                 }
             }
+            "sounding" => match (&mut e.sound, value) {
+                (Some(s), Value::Bool(b)) => s.playing = b,
+                (None, _) => return Err(needs_sound(name)),
+                (_, v) => return Err(wrong_type(name, "bool", &v)),
+            },
+            "sound_volume" | "sound_pitch" => match (&mut e.sound, value) {
+                (Some(s), Value::Num(v)) => *(if name == "sound_volume" { &mut s.volume } else { &mut s.pitch }) = v as f32,
+                (None, _) => return Err(needs_sound(name)),
+                (_, v) => return Err(wrong_type(name, "num", &v)),
+            },
             // self.emitting = false stops the entity's particles (Inspector > Particles)
             "emitting" => match (&mut e.emitter, value) {
                 (Some(m), Value::Bool(b)) => m.playing = b,
@@ -1121,45 +1143,46 @@ impl Host for EngineHost<'_> {
                 ("scene", "tagged", [Value::Text(tag)]) => Ok(Value::list(
                     self.scene.entities.iter().filter(|e| e.tag == **tag).map(|e| Value::Entity(e.id)).collect(),
                 )),
-                ("audio", "play" | "music", [Value::Text(file), rest @ ..]) => {
+                ("audio", "music", [Value::Text(file), rest @ ..]) => {
                     let volume = match rest {
                         [] => 1.0,
                         [Value::Num(v)] => *v as f32,
                         _ => return Err(api::wrong_call(o, name, args)),
                     };
-                    let warn = if name == "play" {
-                        self.audio.play(file, volume)?
-                    } else {
-                        self.audio.music(file, volume)?
-                    };
-                    if let Some(w) = warn {
-                        log(self.logs, LogLevel::Warn, w);
-                    }
+                    self.audio.music(file, volume)?;
                     Ok(Value::Nil)
                 }
-                // audio.play_at(file, position) or (file, position, volume): distance attenuation + stereo pan
-                ("audio", "play_at", [Value::Text(file), pos, rest @ ..]) => {
-                    let volume = match rest {
-                        [] => 1.0,
-                        [Value::Num(v)] => *v as f32,
+                ("audio", "play", [Value::Text(file), how @ ..]) if how.len() <= 1 => self.sound(file, Way::default(), how),
+                // both are quieter far from the camera, and to the side where they are, all along
+                ("audio", "play_at", [Value::Text(file), place, how @ ..]) if how.len() <= 1 => {
+                    let place = Some(from_v(place, "play_at")?);
+                    self.sound(file, Way { place, ..Default::default() }, how)
+                }
+                ("audio", "play_on", [Value::Entity(id), Value::Text(file), how @ ..]) if how.len() <= 1 => {
+                    self.entity(*id)?;
+                    self.sound(file, Way::from(self.scene, Some(*id)), how)
+                }
+                ("audio", "set", [Value::Num(sound), how]) => {
+                    let Some(mut way) = self.audio.way(*sound as u64).cloned() else { return Ok(Value::Nil) };
+                    change_way(&mut way, how)?;
+                    self.audio.change(*sound as u64, |w| *w = way);
+                    Ok(Value::Nil)
+                }
+                ("audio", "set" | "stop", [Value::Nil, ..]) => Ok(Value::Nil),
+                ("audio", "stop", [Value::Num(sound)]) => {
+                    self.audio.stop(*sound as u64);
+                    Ok(Value::Nil)
+                }
+                ("audio", "playing", [sound @ (Value::Num(_) | Value::Nil)]) => {
+                    Ok(Value::Bool(matches!(sound, Value::Num(n) if self.audio.is_playing(*n as u64))))
+                }
+                ("audio", "set_channel", [Value::Text(channel), Value::Num(volume), seconds @ ..]) => {
+                    let seconds = match seconds {
+                        [] => 0.0,
+                        [Value::Num(s)] => *s as f32,
                         _ => return Err(api::wrong_call(o, name, args)),
                     };
-                    let ear = self
-                        .camera
-                        .filter(|c| self.scene.get(*c).is_some())
-                        .or(self.scene.main_camera())
-                        .map(|c| self.scene.world_matrix(c))
-                        .unwrap_or_default();
-                    let delta = from_v(pos, "play_at")? - ear.w_axis.truncate();
-                    let d = delta.length();
-                    let fall = 1.0 / (1.0 + (d / 7.0).powi(2));
-                    if fall > 0.01 {
-                        let right = ear.x_axis.truncate().normalize_or(Vec3::X);
-                        let pan = if d > 1e-4 { (delta / d).dot(right) } else { 0.0 };
-                        if let Some(w) = self.audio.play_as(file, Way { volume: volume * fall, pan, ..Default::default() })? {
-                            log(self.logs, LogLevel::Warn, w);
-                        }
-                    }
+                    self.audio.set_channel(crate::sound::channel_named(channel)?, *volume as f32, seconds);
                     Ok(Value::Nil)
                 }
                 // fx.burst(position, "sparks") / (position, preset, count) / (..., count, colour) / (..., colour, direction)
@@ -1638,6 +1661,8 @@ pub struct Runtime {
     pub time: f64,
     pub hud: String,
     pub audio: Audio,
+    /// What the objects with a Sound are playing.
+    sources: crate::sound::Sources,
     /// Particles started by scripts.
     pub fx: crate::fx::Particles,
     /// Marks that scripts left on things.
@@ -1727,6 +1752,7 @@ impl Runtime {
             time: 0.0,
             hud: String::new(),
             audio: Audio::new(project_dir.to_path_buf()),
+            sources: Default::default(),
             queues: Queues { time_scale: 1.0, options, rpg_def, rpg, nav, ..Default::default() },
             playing: vec![],
             active_camera: None,
@@ -1756,6 +1782,8 @@ impl Runtime {
                 rt.playing.push(Playing { clip: i, t: 0.0, fresh: true });
             }
         }
+        let ears = rt.ears(scene);
+        crate::sound::listen(scene, &mut rt.audio, ears, 0.0);
         let mut ids: Vec<u64> = rt.instances.keys().copied().collect();
         ids.sort_unstable();
         for id in ids {
@@ -1903,7 +1931,6 @@ impl Runtime {
             fx: &mut self.fx,
             marks: &mut self.marks,
             saves: &mut self.saves,
-            camera: self.active_camera,
             scene,
             rapier: &mut self.rapier,
             me,
@@ -2064,17 +2091,17 @@ impl Runtime {
         self.playing.iter().any(|p| scene.animations.get(p.clip).map(|c| c.cutscene).unwrap_or(false))
     }
 
-    fn run_action(&mut self, action: &Action, clip: Option<usize>, logs: &mut Vec<LogLine>) {
+    fn run_action(&mut self, scene: &Scene, action: &Action, clip: Option<usize>, logs: &mut Vec<LogLine>) {
         match action {
             Action::Send { entity, event, arg } => {
                 let args = if arg.is_empty() { vec![] } else { vec![Value::text(arg)] };
                 self.queues.messages.push((*entity, event.clone(), args));
             }
-            Action::Sound { file, volume } => match self.audio.play_as(file, Way { volume: *volume, clip, ..Default::default() }) {
-                Ok(Some(warn)) => log(logs, LogLevel::Warn, warn),
-                Ok(None) => {}
-                Err(e) => log(logs, LogLevel::Error, e),
-            },
+            Action::Sound { file, volume, channel, on } => {
+                if let Err(e) = self.audio.play_as(file, Way { volume: *volume, channel: *channel, clip, ..Way::from(scene, *on) }) {
+                    log(logs, LogLevel::Error, e);
+                }
+            }
             Action::Camera { entity } => self.active_camera = Some(*entity),
             Action::Hud { text } => self.hud = text.clone(),
             Action::Broadcast { event, arg } => {
@@ -2259,7 +2286,7 @@ impl Runtime {
         playing.append(&mut self.playing);
         self.playing = playing;
         for (clip, action) in &actions {
-            self.run_action(action, Some(*clip), logs);
+            self.run_action(scene, action, Some(*clip), logs);
         }
         // every script hears `on animation_end(name)`
         for name in finished {
@@ -2276,6 +2303,20 @@ impl Runtime {
     }
 
     pub fn update(&mut self, scene: &mut Scene, input: &InputState, dt: f32, logs: &mut Vec<LogLine>) {
+        self.advance(scene, input, dt, logs);
+        let ears = self.ears(scene);
+        for problem in self.sources.update(scene, &mut self.audio, ears, dt) {
+            log(logs, LogLevel::Warn, problem);
+        }
+    }
+
+    /// Where the game is heard from: the camera that it is seen through.
+    fn ears(&self, scene: &Scene) -> Vec<Mat4> {
+        let eye = self.active_camera.filter(|c| scene.get(*c).is_some()).or(scene.main_camera());
+        eye.map(|id| scene.world_matrix(id)).into_iter().collect()
+    }
+
+    fn advance(&mut self, scene: &mut Scene, input: &InputState, dt: f32, logs: &mut Vec<LogLine>) {
         let frame_start = std::time::Instant::now();
         let real_dt = dt.clamp(0.0, 0.1);
         self.real_time += real_dt as f64;
@@ -3666,7 +3707,7 @@ mod tests {
         std::fs::write(dir.join("sounds/tone.wav"), crate::audio::synth_wav(5.0, |t| (t * 2800.0).sin() * 0.5)).unwrap();
         let mut clip = crate::anim::Clip::new("Intro");
         (clip.duration, clip.cutscene, clip.autoplay) = (10.0, true, true);
-        let sound = Action::Sound { file: "sounds/tone.wav".into(), volume: 1.0 };
+        let sound = Action::Sound { file: "sounds/tone.wav".into(), volume: 1.0, channel: Default::default(), on: None };
         for (t, action) in [
             (0.0, sound.clone()),
             (0.1, Action::Subtitle { text: "Once upon a time".into(), seconds: 9.0 }),
@@ -3760,8 +3801,8 @@ mod tests {
         assert!(rt.film.is_none());
         assert!(logs.iter().any(|l| l.level == LogLevel::Error && l.text.contains("none.cryovid")));
         // the same from the Timeline
-        rt.run_action(&Action::Video { file: "videos/intro.cryovid".into() }, None, &mut logs);
-        rt.run_action(&Action::Subtitle { text: "Now".into(), seconds: 1.0 }, None, &mut logs);
+        rt.run_action(&scene, &Action::Video { file: "videos/intro.cryovid".into() }, None, &mut logs);
+        rt.run_action(&scene, &Action::Subtitle { text: "Now".into(), seconds: 1.0 }, None, &mut logs);
         rt.update(&mut scene, &idle, 0.02, &mut logs);
         assert!(rt.film.is_some() && rt.subtitle() == Some("Now"));
         std::fs::remove_dir_all(dir).ok();

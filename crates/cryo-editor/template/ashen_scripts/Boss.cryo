@@ -98,7 +98,7 @@ script Boss {
     state roar {
         on enter() {
             model.animate("Roar", 1, false)
-            audio.play("sounds/roar.wav", 0.9)
+            audio.play_on(self, "sounds/roar.wav", { volume: 0.9, reach: 15 })
             emit("shake", 0.6)
         }
         on update(dt) {
@@ -146,7 +146,7 @@ script Boss {
             }
             if not struck and state_time() >= 0.58 / pace() {
                 struck = true
-                audio.play("sounds/swing.wav", 0.9)
+                audio.play_on(self, "sounds/swing.wav", { volume: 0.9, reach: 15 })
                 if length(d) < 4.0 and dot(normalize(d), forward()) > -0.2 {
                     hero.send("hit", damage, self.position)
                 }
@@ -171,7 +171,7 @@ script Boss {
             }
             if not struck and state_time() >= 0.68 / pace() {
                 struck = true
-                audio.play("sounds/slam.wav", 1)
+                audio.play_on(self, "sounds/slam.wav", { volume: 1, reach: 15 })
                 fx.burst(self.position + forward() * 2 - vec3(0, 1.2, 0), "dust", 60)
                 fx.burst(self.position + forward() * 2 - vec3(0, 1.2, 0), "sparks", 20, nil, vec3(0, 1, 0))
                 fx.mark("crack", scene.raycast(self.position + forward() * 2, vec3(0, -1, 0), 4, self), 3.5)
@@ -217,7 +217,7 @@ script Boss {
             self.tag = "fallen"
             bar("!The Ashen Warden", -1)
             model.animate("Die", 0.7, false)
-            audio.play("sounds/slam.wav", 0.8)
+            audio.play_on(self, "sounds/slam.wav", { volume: 0.8, reach: 15 })
             emit("shake", 0.7)
             fx.burst(self.position, "embers", 120)
             fx.burst(self.position, "smoke", 30)

@@ -41,6 +41,10 @@ pub struct Settings {
     pub volume_music: Option<f32>,
     #[serde(default)]
     pub volume_effects: Option<f32>,
+    #[serde(default)]
+    pub volume_voices: Option<f32>,
+    #[serde(default)]
+    pub volume_ambience: Option<f32>,
     /// The player's control changes, per project (folder name), name -> inputs.
     #[serde(default)]
     pub bindings: std::collections::HashMap<String, std::collections::HashMap<String, Vec<String>>>,
