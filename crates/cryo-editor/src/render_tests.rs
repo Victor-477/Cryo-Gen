@@ -3,7 +3,7 @@
 use crate::assets::{finish_map, model_of, Assets, FinishPart, Material, SubMesh, TextureData};
 use crate::fx::Sprite;
 use crate::offscreen::{camera, Canvas, Picture};
-use crate::render::{Quality, RenderFrame};
+use crate::render::{Edges, Quality, RenderFrame};
 use crate::scene::{LightKind, Scene, Shape};
 use crate::skel::{Channel, SkClip, Skeleton, Skin, SkinData, Target};
 use glam::{Mat4, Quat, Vec2, Vec3};
@@ -692,4 +692,326 @@ fn a_picture_drawn_apart_looks_the_same() {
             assert!(far < straight.rgb.len() / 15, "{name}, relief {relief}: {far} pixels are different");
         }
     }
+}
+
+/// Thin crossed lines, with nothing between them.
+fn net() -> Material {
+    let line = |i: usize| i % 8 == 0;
+    let rgba = (0..32 * 32).flat_map(|i| [220, 225, 230, if line(i % 32) || line(i / 32) { 255 } else { 0 }]).collect();
+    Material { texture: Some(Arc::new(TextureData::new(32, 32, rgba))), ..Default::default() }
+}
+
+/// A square with its picture repeated so many times in each direction.
+fn tiled(half: Vec2, times: f32, material: Material) -> SubMesh {
+    let mut m = square(half, material);
+    m.vertices.chunks_exact_mut(8).for_each(|c| (c[6], c[7]) = (c[6] * times, c[7] * times * half.y / half.x));
+    m
+}
+
+impl Stage {
+    /// The next picture of a view that adds them up.
+    fn next(&mut self, panel: u64) -> Picture {
+        let mut f = self.frame();
+        (f.edges, f.panel) = (Edges::Time, panel);
+        self.canvas.draw(&f)
+    }
+
+    /// What so many pixels would show if each one was seen whole: the mean of 64 samples, 16 times
+    /// 4. The canvas must be 4 times as large as `size`.
+    fn truth(&mut self, size: (i32, i32)) -> Picture {
+        let kept = self.canvas.size;
+        self.canvas.size = (size.0 * 4, size.1 * 4);
+        let big = self.draw();
+        self.canvas.size = kept;
+        let (w, h) = (size.0 as usize, size.1 as usize);
+        let mean = |i: usize| {
+            let mut sum = [0.0; 3];
+            for k in 0..16 {
+                let c = big.at(i % w * 4 + k % 4, i / w * 4 + k / 4);
+                (0..3).for_each(|j| sum[j] += c[j] / 16.0);
+            }
+            sum.map(|c: f32| c.round() as u8)
+        };
+        Picture { w, h, rgb: (0..w * h).map(mean).collect() }
+    }
+}
+
+/// How far two pictures are from each other: the root of the mean square.
+fn off(a: &Picture, b: &Picture) -> f32 {
+    let sum: f32 = a.rgb.iter().flatten().zip(b.rgb.iter().flatten()).map(|(a, b)| (*a as f32 - *b as f32).powi(2)).sum();
+    (sum / (a.rgb.len() * 3) as f32).sqrt()
+}
+
+#[test]
+fn a_wire_net_does_not_flicker_when_pictures_are_added_up() {
+    let Some(mut s) = Stage::sized(240, 160) else { return };
+    s.scene.ambient = [1.0; 3];
+    s.model("net", vec![tiled(Vec2::new(8.0, 5.0), 60.0, net())], Vec3::new(0.0, 0.0, -4.0));
+    // walking slowly along it, how much the light of each part of the picture changes: the net is the
+    // same everywhere, so it should not
+    let mut walk = |edges: Edges, panel: u64| {
+        let (mut last, mut change): (Vec<f32>, f32) = (vec![], 0.0);
+        for i in 0..40 {
+            s.eye = Vec3::new(i as f32 * 0.004, i as f32 * 0.0013, 3.0);
+            s.target = s.eye - Vec3::Z;
+            let mut f = s.frame();
+            (f.edges, f.panel) = (edges, panel);
+            let p = s.canvas.draw(&f);
+            let parts: Vec<f32> = (0..96).map(|k| p.light((k % 12) as f32 / 12.0 + 0.04, (k / 12) as f32 / 8.0 + 0.06, 7)).collect();
+            if i >= 20 {
+                change += parts.iter().zip(&last).map(|(a, b)| (a - b).abs()).sum::<f32>() / (96.0 * 20.0);
+            }
+            last = parts;
+            if i == 39 {
+                p.keep(&format!("net_{edges:?}"));
+            }
+        }
+        (change, last.iter().sum::<f32>() / 96.0)
+    };
+    let (samples, time) = (walk(Edges::Samples, 1), walk(Edges::Time, 2));
+    assert!(time.1 > 20.0 && (time.1 - samples.1).abs() < 12.0, "the net is seen: {time:?} {samples:?}");
+    assert!(time.0 < samples.0 * 0.35, "{time:?} {samples:?}");
+}
+
+/// Round leaves that cover about a third of the picture, which is black where there are none.
+fn leaves() -> Material {
+    let there = |i: usize| ((i % 32) as f32 - 15.5).hypot((i / 32) as f32 - 15.5) < 10.5;
+    let rgba = (0..32 * 32).flat_map(|i| if there(i) { [90, 200, 60, 255] } else { [0; 4] }).collect();
+    Material { texture: Some(Arc::new(TextureData::new(32, 32, rgba))), ..Default::default() }
+}
+
+#[test]
+fn far_nets_and_leaves_are_as_dense_and_as_bright_as_near_ones() {
+    let Some(mut s) = Stage::sized(160, 120) else { return };
+    s.scene.ambient = [1.0; 3];
+    for (name, material) in [("wires", net()), ("leaves", leaves())] {
+        // each picture is 2 m wide
+        s.model("sheet", vec![tiled(Vec2::new(150.0, 150.0), 150.0, material)], Vec3::ZERO);
+        for edges in [Edges::Samples, Edges::Time] {
+            let mut seen = |away: f32| {
+                (s.eye, s.target) = (Vec3::new(0.3, 0.2, away), Vec3::new(0.3, 0.2, 0.0));
+                let draw = |_| {
+                    let mut f = s.frame();
+                    (f.edges, f.panel) = (edges, 1);
+                    s.canvas.draw(&f)
+                };
+                let p = (0..20).map(draw).last().unwrap();
+                p.keep(&format!("{name}_{edges:?}_{away}"));
+                p.mean(0.5, 0.5, 40)
+            };
+            let near = seen(6.0);
+            assert!(near[1] > 30.0, "{near:?}");
+            for away in [15.0, 30.0, 60.0, 120.0] {
+                let far = seen(away);
+                assert!((0..3).all(|i| (far[i] - near[i]).abs() < near[1] * 0.25), "{name}, {edges:?}, {away} m: {far:?}, and near {near:?}");
+            }
+        }
+        s.scene.entities.clear();
+    }
+}
+
+#[test]
+fn a_still_picture_gets_better_and_then_stays() {
+    let Some(mut s) = Stage::sized(640, 480) else { return };
+    s.scene.ambient = [1.0; 3];
+    s.model("net", vec![tiled(Vec2::new(2.0, 1.0), 12.0, net())], Vec3::new(-0.5, 0.4, -1.0));
+    let bar = s.shape(Shape::Cube, Vec3::new(0.6, 0.0, 0.0), Vec3::new(0.01, 1.8, 0.01));
+    s.scene.get_mut(bar).unwrap().rotation = Vec3::new(0.0, 0.0, 12.0);
+    let truth = s.truth((160, 120));
+    truth.keep("still_truth");
+    s.canvas.size = (160, 120);
+    let samples = off(&s.draw(), &truth);
+    let first = off(&s.next(1), &truth);
+    let mut pictures = 1;
+    while s.canvas.better {
+        s.next(1).keep("still_time");
+        pictures += 1;
+        assert!(pictures < 60, "it never ends");
+    }
+    let last = s.next(1);
+    assert!(pictures > 16 && !s.canvas.better, "{pictures}");
+    assert!(off(&last, &truth) < samples * 0.4 && off(&last, &truth) < first * 0.6, "{} {samples} {first}", off(&last, &truth));
+    // seen again and again, not a pixel of it changes, and it costs nothing but showing it
+    assert!(s.next(1).rgb == last.rgb && s.next(1).rgb == last.rgb);
+    // until something does
+    s.scene.get_mut(bar).unwrap().position.x = -0.6;
+    let moved = s.next(1);
+    assert!(s.canvas.better && off(&moved, &last) > 3.0, "{}", off(&moved, &last));
+    // the same without adding pictures up
+    let mut f = s.frame();
+    f.bloom = 0.1;
+    let (a, b) = (s.canvas.draw(&f), s.canvas.draw(&f));
+    assert!(a.rgb == b.rgb && !s.canvas.better);
+    f.ambient = [0.5; 3];
+    assert!(off(&s.canvas.draw(&f), &a) > 3.0, "any change is seen");
+}
+
+#[test]
+fn what_moves_leaves_no_trail() {
+    let Some(mut s) = Stage::sized(240, 160) else { return };
+    s.scene.ambient = [1.0; 3];
+    let tiles = Material { texture: Some(halves([60, 70, 60], [90, 80, 100])), ..Default::default() };
+    s.model("wall", vec![tiled(Vec2::new(5.0, 3.0), 20.0, tiles)], Vec3::new(0.0, 0.0, -1.0));
+    let settled = |s: &mut Stage, panel| (0..40).map(|_| s.next(panel)).last().unwrap();
+    let wall = settled(&mut s, 1);
+    // a white ball crosses it, 4 pixels at a time
+    let ball = s.shape(Shape::Sphere, Vec3::ZERO, Vec3::splat(0.5));
+    let mut with = None;
+    for i in 0..24 {
+        s.scene.get_mut(ball).unwrap().position.x = -1.2 + i as f32 * 0.08;
+        with = Some(s.next(2));
+    }
+    let with = with.unwrap();
+    with.keep("trail");
+    let (u, v) = seen_at(&mut s, Vec3::new(-1.2 + 23.0 * 0.08, 0.0, 0.0));
+    let radius = 0.25 / 3.0 / (30f32.to_radians().tan() * 2.0) * 160.0;
+    assert!(with.light(u, v, 3) > 200.0, "the ball is there: {}", with.light(u, v, 3));
+    let apart = |a: &Picture, b: &Picture, x: usize, y: usize| (0..3).map(|i| (a.at(x, y)[i] - b.at(x, y)[i]).abs()).fold(0.0, f32::max);
+    let (mut worst, mut n) = (0.0f32, 0);
+    for (x, y) in (0..240 * 160).map(|i| (i % 240, i / 240)) {
+        let away = Vec2::new(x as f32 + 0.5 - u * 240.0, y as f32 + 0.5 - v * 160.0).length() - radius;
+        if away > 2.5 {
+            worst = worst.max(apart(&with, &wall, x, y));
+            n += 1;
+        }
+    }
+    assert!(n > 20_000 && worst < 25.0, "{worst} in {n} pixels");
+    // it vanishes, and is not seen any more
+    s.scene.remove(ball);
+    let gone = s.next(2);
+    gone.keep("trail_gone");
+    let worst = (0..240 * 160).map(|i| apart(&gone, &wall, i % 240, i / 240)).fold(0.0, f32::max);
+    assert!(worst < 45.0, "{worst}");
+    let mean = (gone.light(u, v, 5) - wall.light(u, v, 5)).abs();
+    assert!(mean < 4.0, "{mean}");
+}
+
+#[test]
+fn sparks_keep_their_light_and_leave_no_trail() {
+    let Some(mut s) = Stage::sized(240, 160) else { return };
+    let spark = |i: i32| puff(Vec3::new(-1.0 + i as f32 * 0.09, 0.0, 0.0), 0.06, [1.0, 0.7, 0.3, 1.0], true);
+    // it goes more than its own size from one picture to the next
+    let mut last = |edges: Edges| {
+        let draw = |i| {
+            let mut f = s.frame();
+            (f.edges, f.panel, f.particles) = (edges, 1, vec![spark(i)]);
+            s.canvas.draw(&f)
+        };
+        (0..20).map(draw).last().unwrap()
+    };
+    let (time, samples) = (last(Edges::Time), last(Edges::Samples));
+    time.keep("spark");
+    let light = |p: &Picture, i: i32| {
+        let u = 0.5 + (-1.0 + i as f32 * 0.09) / 3.0 / (30f32.to_radians().tan() * 2.0) / 1.5;
+        p.light(u, 0.5, 2)
+    };
+    assert!(light(&samples, 19) > 40.0 && light(&time, 19) > light(&samples, 19) * 0.85, "{} {}", light(&time, 19), light(&samples, 19));
+    assert!(light(&time, 17) < light(&samples, 19) * 0.1, "{}", light(&time, 17));
+}
+
+#[test]
+fn small_lamps_glow() {
+    let Some(mut s) = Stage::sized(160, 120) else { return };
+    // two pixels wide
+    let lamp = s.shape(Shape::Sphere, Vec3::ZERO, Vec3::splat(0.06));
+    let look = s.scene.get_mut(lamp).unwrap().mesh.as_mut().unwrap();
+    (look.color, look.unlit) = ([1.0, 0.7, 0.3], true);
+    s.scene.bloom = 1.0;
+    // wherever it falls on the pixels
+    for i in 0..6 {
+        (s.eye.x, s.eye.y) = (i as f32 * 0.0037, i as f32 * 0.0023);
+        s.target = s.eye - Vec3::Z;
+        let p = s.draw();
+        p.keep("small_lamp");
+        let [r, g, b] = p.mean(0.5 + 5.0 / 160.0, 0.5, 1);
+        assert!(r > 6.0 && r > b, "{i}: {:?}", [r, g, b]);
+    }
+}
+
+/// How much more red than green is seen, at the least, around each point of a line.
+fn least_red(s: &mut Stage, p: &Picture, from: Vec3, to: Vec3) -> f32 {
+    let red = |i: i32| {
+        let (u, v) = seen_at(s, from.lerp(to, i as f32 / 60.0));
+        let (x, y) = ((u * p.w as f32) as usize, (v * p.h as f32) as usize);
+        (0..9).map(|k| p.at(x + k % 3 - 1, y + k / 3 - 1)).map(|c| c[0] - c[1]).fold(0.0, f32::max)
+    };
+    (0..=60).map(red).fold(f32::MAX, f32::min)
+}
+
+#[test]
+fn lines_on_a_surface_are_seen_whole() {
+    let Some(mut s) = Stage::sized(320, 240) else { return };
+    s.scene.ambient = [0.5; 3];
+    // the top of the floor is as high as the grid, and the lines are the edges of the box
+    s.shape(Shape::Cube, Vec3::new(0.0, -0.5, 0.0), Vec3::new(40.0, 1.0, 40.0));
+    s.shape(Shape::Cube, Vec3::new(0.0, 0.7, 0.0), Vec3::ONE);
+    let picture = |s: &mut Stage, edges: Edges, scale: f32| {
+        let mut f = s.frame();
+        (f.edges, f.grid, f.render_scale, f.panel) = (edges, true, scale, scale.to_bits() as u64);
+        f.add_box(Mat4::from_translation(Vec3::new(0.0, 0.7, 0.0)), Vec3::ZERO, Vec3::splat(0.5), [1.0, 0.0, 0.0, 1.0]);
+        s.canvas.draw(&f)
+    };
+    for eye in [Vec3::new(2.1, 1.7, 4.3), Vec3::new(-1.3, 3.1, 3.7), Vec3::new(3.2, 0.9, 2.9)] {
+        s.eye = eye;
+        for (edges, scale) in [(Edges::Samples, 1.0), (Edges::Samples, 0.7), (Edges::Time, 1.0), (Edges::Time, 0.7)] {
+            let p = (0..5).map(|_| picture(&mut s, edges, scale)).last().unwrap();
+            p.keep("lines");
+            let axis = least_red(&mut s, &p, Vec3::new(-1.0, 0.0, 1.5), Vec3::new(1.0, 0.0, 1.5));
+            assert!(axis < 5.0, "no line there: {axis}");
+            let axis = least_red(&mut s, &p, Vec3::new(eye.x.signum(), 0.0, 0.0), Vec3::new(eye.x.signum() * 1.6, 0.0, 0.0));
+            let side = Vec3::new(eye.x.signum() * 0.5, 0.0, 0.5);
+            let edge = least_red(&mut s, &p, side + Vec3::Y * 0.2, side + Vec3::Y * 1.2);
+            assert!(axis > 30.0 && edge > 30.0, "from {eye}, {edges:?} at {scale}: {axis} {edge}");
+        }
+    }
+}
+
+#[test]
+fn seen_from_a_side_the_grid_is_behind_everything() {
+    let Some(mut s) = Stage::new() else { return };
+    s.scene.ambient = [1.0; 3];
+    // far behind the plane of the axes
+    s.shape(Shape::Cube, Vec3::new(1.0, 0.0, -30.0), Vec3::ONE);
+    let mut f = s.frame();
+    f.proj = crate::render::ortho(2.0, 1.5, -2000.0, 2000.0);
+    f.grid = true;
+    let p = s.canvas.draw(&f);
+    p.keep("side");
+    // 40 pixels in a metre
+    let [axis_x, axis_y, line, cube, empty] = [(90, 60), (80, 30), (40, 40), (120, 60), (60, 45)].map(|(x, y)| p.mean(x as f32 / 160.0, y as f32 / 120.0, 1));
+    assert!(axis_x[0] > axis_x[1] * 1.5 && axis_y[1] > axis_y[0] * 1.5, "{axis_x:?} {axis_y:?}");
+    assert!(near(cube, [cube[0]; 3], 3.0) && cube[0] > 150.0, "{cube:?}");
+    assert!(line[0] > 5.0 && empty == [0.0; 3], "{line:?} {empty:?}");
+}
+
+#[test]
+fn two_views_side_by_side_do_not_disturb_each_other() {
+    let Some(mut s) = Stage::new() else { return };
+    s.sun(Vec3::new(0.4, -1.0, -0.5), 0.8);
+    s.shape(Shape::Plane, Vec3::NEG_Y, Vec3::splat(10.0));
+    for i in 0..5 {
+        s.shape(Shape::Cube, Vec3::new(i as f32 - 2.0, -0.5, 0.0), Vec3::splat(0.5));
+    }
+    lamp(&mut s, Vec3::new(1.0, 1.0, 1.0), 6.0, None);
+    let eyes = [Vec3::new(0.0, 0.5, 4.0), Vec3::new(-3.0, 2.0, -3.0)];
+    // each one alone, settled
+    let alone = eyes.map(|eye| {
+        s.eye = eye;
+        (0..40).map(|_| s.next(eye.z as i64 as u64)).last().unwrap()
+    });
+    // and in turns
+    let mut calls = vec![];
+    let mut both = vec![];
+    for _ in 0..40 {
+        for (i, eye) in eyes.iter().enumerate() {
+            s.eye = *eye;
+            s.canvas.renderer.stats = Default::default();
+            both.push(s.next(i as u64 + 1));
+            calls.push(s.canvas.renderer.stats.calls);
+        }
+    }
+    let last = &both[both.len() - 2..];
+    assert!(off(&last[0], &alone[0]) < 0.5 && off(&last[1], &alone[1]) < 0.5, "{} {}", off(&last[0], &alone[0]), off(&last[1], &alone[1]));
+    // the shadows of each one are drawn once: later only the ground and the cubes are
+    assert!(calls[0] > 2 && calls[2..].iter().all(|c| *c == 2), "{calls:?}");
 }

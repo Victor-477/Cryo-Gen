@@ -1,7 +1,7 @@
 //! The programs that the graphics card runs for each corner and each pixel.
 
 /// Reading the lists of the frame (see `Numbers`).
-const LISTS: &str = r#"
+pub const LISTS: &str = r#"
 uniform sampler2D u_numbers;
 uniform usampler2D u_lists;
 vec4 number(int i) { return texelFetch(u_numbers, ivec2(i & 1023, i >> 10), 0); }
@@ -10,7 +10,7 @@ int listed(int i) { return int(texelFetch(u_lists, ivec2(i & 1023, i >> 10), 0).
 
 /// What the programs that draw meshes share: finding the numbers of each copy in the lists of the
 /// frame (see `batch::describe`), and moving corners with them.
-const COPIES: &str = r#"
+pub const COPIES: &str = r#"
 in vec3 a_pos;
 in vec3 a_normal;
 in vec2 a_uv;
@@ -42,6 +42,8 @@ pub fn mesh_vs() -> String {
         r#"
 uniform mat4 u_view_proj;
 uniform float u_outline;
+// what moves is drawn once more, by another program, on the same pixels (see smooth.rs)
+invariant gl_Position;
 out vec3 v_world;
 out vec3 v_normal;
 out vec2 v_uv;
@@ -100,22 +102,52 @@ pub const DEPTH_FS: &str = r#"
 void main() {}
 "#;
 
-/// The same for what lets some light through: leaves with holes, glass.
-pub const CUT_FS: &str = r#"
+/// Where solid things have holes: where their picture is clearer than what `hole_under` says. The
+/// smaller versions of a picture say how much of each of their pixels is not a hole (see
+/// `texcomp::mip_chain`): there, more than half of it must be. From farther, where many holes fit in
+/// a pixel, that part of the pixels is drawn, or of the pictures, when they are added up.
+pub const HOLES: &str = r#"
+// less than 0: pictures are added up, and textures can be finer than the pixels
+uniform float u_finer;
+// which one of them this is; less than 0: they are not added up
+uniform float u_turn;
+// all of them once, so that the ones close to each other are very different
+float in_order(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+// `at`: the place in the picture, in pixels; `far`: from 0, where the holes are seen one by one, to 1
+float hole_under(vec2 at, out float far) {
+    vec2 a = dFdx(at), b = dFdy(at);
+    float smaller = max(0.5 * log2(max(max(dot(a, a), dot(b, b)), 1e-12)) + u_finer, 0.0);
+    far = min(smaller * 0.5, 1.0);
+    if (far <= 0.0) return 0.3;
+    // each face in its own order: with several leaves in a pixel, not all have their hole there
+    float order = u_turn < 0.0
+        ? in_order(mod(floor(at / exp2(floor(smaller + 0.5))), 64.0))
+        : fract(in_order(floor(gl_FragCoord.xy) + 5.588238 * u_turn) + float(gl_PrimitiveID % 64) * 0.618034);
+    return mix(mix(0.3, 0.5, min(smaller, 1.0)), max(order, 0.004), far);
+}
+"#;
+
+/// The shadow of what lets some light through: leaves with holes, glass.
+pub fn cut_fs() -> String {
+    format!("{HOLES}{CUT_FS}")
+}
+
+const CUT_FS: &str = r#"
 in vec2 v_uv;
 uniform sampler2D u_tex;
 uniform float u_opacity;
 // the order in which the pixels of each block of 4 x 4 go dark as something gets more solid
 const float order[16] = float[](0., 8., 2., 10., 12., 4., 14., 6., 3., 11., 1., 9., 15., 7., 13., 5.);
 void main() {
-    float a = texture(u_tex, v_uv).a;
+    float a = texture(u_tex, v_uv).a, far;
+    float under = hole_under(v_uv * vec2(textureSize(u_tex, 0)), far);
     ivec2 at = ivec2(gl_FragCoord.xy) & 3;
-    if (u_opacity > 0.998 ? a < 0.3 : a * u_opacity < (order[at.y * 4 + at.x] + 0.5) / 16.0) discard;
+    if (u_opacity > 0.998 ? a < under : a * u_opacity < (order[at.y * 4 + at.x] + 0.5) / 16.0) discard;
 }
 "#;
 
 pub fn mesh_fs() -> String {
-    format!("{LISTS}{MESH_FS}")
+    format!("{LISTS}{HOLES}{MESH_FS}")
 }
 
 const MESH_FS: &str = r#"
@@ -125,6 +157,8 @@ in vec2 v_uv;
 // what changes from one copy to the next: its colour and shininess
 flat in vec4 v_look;
 out vec4 frag;
+// of see-through things, how little of the last pictures is left where they are (see smooth.rs)
+out vec4 motion;
 uniform vec3 u_color;
 uniform vec3 u_cam;
 uniform vec3 u_ambient;
@@ -174,6 +208,9 @@ uniform sampler2D u_glow;
 uniform int u_has_glow;
 uniform float u_opacity;
 uniform float u_indirect;
+// the picture has holes; 2: the last number of the colour says how much of the pixel is not a hole,
+// and not how much it reflects
+uniform int u_holes;
 
 // the lamps that may reach this point: where they are listed and how many they are
 ivec2 lamps_here() {
@@ -265,7 +302,7 @@ vec3 shade(vec3 n, vec3 v, vec3 l, vec3 lc, vec3 base) {
 // normal mapping without stored tangents: the frame comes from screen-space derivatives
 vec3 perturb(sampler2D map, vec3 N, vec3 p, vec2 uv) {
     // only red and green are read (blue is rebuilt), so two-channel BC5 normal maps work too
-    vec2 xy = texture(map, uv).xy * 2.0 - 1.0;
+    vec2 xy = texture(map, uv, u_finer).xy * 2.0 - 1.0;
     vec3 m = vec3(xy * u_normal_scale, sqrt(max(0.0, 1.0 - dot(xy, xy))));
     vec3 dp1 = dFdx(p);
     vec3 dp2 = dFdy(p);
@@ -311,23 +348,31 @@ float sun_shadow(vec3 n) {
 }
 
 void main() {
+    motion = vec4(0.0);
     if (u_mode == 2) { frag = vec4(u_post == 1 ? pow(u_color, vec3(2.2)) : u_color, 0.0); return; }
     vec3 tint = u_color * v_look.rgb;
     vec3 albedo = tint;
     bool see_through = u_opacity < 0.999;
-    float tex_alpha = 1.0;
+    float tex_alpha = 1.0, covered = 1.0;
     if (u_has_tex == 1) {
-        vec4 t = texture(u_tex, v_uv);
-        // solid things have holes where the picture is clear; see-through ones fade with it
-        if (t.a < (see_through ? 0.004 : 0.3)) discard;
-        if (see_through) tex_alpha = t.a;
+        vec4 t = texture(u_tex, v_uv, u_finer);
+        if (u_holes > 0) {
+            float far, under = hole_under(v_uv * vec2(textureSize(u_tex, 0)), far);
+            float edge = max(max(fwidth(t.a), far * 2.0 * min(t.a, 1.0 - t.a)), 0.001);
+            covered = u_holes == 2 ? clamp((t.a - under) / edge + 0.5, 0.0, 1.0) : step(under, t.a);
+            if (covered < 0.03) discard;
+        }
+        if (see_through) {
+            tex_alpha = t.a;
+            if (t.a < 0.004) discard;
+        }
         albedo *= t.rgb;
     }
     float steepness = 0.0;
     if (u_blend == 1) {
         // the mix follows the slope, with the textures' own detail breaking up the edge
         float flat_y = safe_normal(v_normal, vec3(0.0, 1.0, 0.0)).y;
-        vec3 rock = texture(u_tex2, v_uv * u_blend_scale).rgb;
+        vec3 rock = texture(u_tex2, v_uv * u_blend_scale, u_finer).rgb;
         float detail = (dot(rock, vec3(0.333)) - 0.35) * 0.12;
         steepness = 1.0 - smoothstep(u_blend_steep - 0.07, u_blend_steep + 0.07, flat_y + detail);
         albedo = mix(albedo, tint * rock, steepness);
@@ -336,7 +381,8 @@ void main() {
     if (u_mode == 1) {
         vec3 c = u_post == 1 ? pow(albedo, vec3(2.2)) * 3.0 : albedo;
         float a = u_opacity * tex_alpha;
-        frag = see_through ? vec4(c * a, a) : vec4(c, 1.0 - float(u_post));
+        motion.z = a * 0.5;
+        frag = see_through ? vec4(c * a, a) : vec4(c, u_holes == 2 ? covered : 1.0 - float(u_post));
         return;
     }
     vec3 base = pow(max(albedo, vec3(0.0)), vec3(2.2));
@@ -353,7 +399,7 @@ void main() {
     } else if (u_relief > 0.0 && u_has_tex == 1) {
         // bump mapping without a normal map: the brightness of the texture is the height,
         // and screen-space derivatives give the slope (Mikkelsen's method)
-        float h = dot(texture(u_tex, v_uv).rgb, vec3(0.333));
+        float h = dot(texture(u_tex, v_uv, u_finer).rgb, vec3(0.333));
         vec3 dpx = dFdx(v_world);
         vec3 dpy = dFdy(v_world);
         float dhx = dFdx(h);
@@ -375,7 +421,7 @@ void main() {
     g_metal = clamp(u_metal, 0.0, 1.0);
     float open = 1.0;
     if (u_has_finish == 1) {
-        vec3 finish = texture(u_finish, v_uv).rgb;
+        vec3 finish = texture(u_finish, v_uv, u_finer).rgb;
         open = finish.r;
         g_rough *= finish.g;
         g_metal *= finish.b;
@@ -428,16 +474,17 @@ void main() {
     col += env_lin * fr * mix(1.6, 0.5, g_rough) * open;
     float reflectivity = max(fr.r, max(fr.g, fr.b)) * (1.0 - g_rough) * (1.0 - g_rough) * open;
     vec3 own = u_emissive;
-    if (u_has_glow == 1) own *= pow(texture(u_glow, v_uv).rgb, vec3(2.2));
+    if (u_has_glow == 1) own *= pow(texture(u_glow, v_uv, u_finer).rgb, vec3(2.2));
     col += own;
     // see-through materials turn more opaque at grazing angles, like real glass; their colour is
     // sent already multiplied by how much of it is seen
     float alpha = see_through ? mix(u_opacity, 1.0, pow(1.0 - ndv, 4.0)) * tex_alpha : 1.0;
+    motion.z = alpha * 0.15;
     if (u_post == 1) {
         // post-processing does the tone curve; this pass stays in linear light
         float fd = length(u_cam - v_world) * u_fog;
         col = mix(col, pow(u_fog_color, vec3(2.2)), 1.0 - exp(-fd * fd));
-        frag = vec4(col * alpha, see_through ? alpha : reflectivity);
+        frag = vec4(col * alpha, see_through ? alpha : u_holes == 2 ? covered : reflectivity);
         return;
     }
     if (u_relief > 0.0) {
@@ -450,7 +497,7 @@ void main() {
     col = pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2));
     float fog_d = length(u_cam - v_world) * u_fog;
     col = mix(col, u_fog_color, 1.0 - exp(-fog_d * fog_d));
-    frag = vec4(col * alpha, alpha);
+    frag = vec4(col * alpha, u_holes == 2 ? covered : alpha);
 }
 "#;
 
@@ -486,6 +533,7 @@ flat in int v_glow;
 flat in float v_seed;
 flat in float v_soft; // how far it is from something solid when that starts to hide it
 out vec4 frag;
+out vec4 motion; // how little of the last pictures is left where they are (see smooth.rs)
 uniform int u_post;
 uniform vec3 u_light;
 // how deep in the picture what is solid is, and the numbers that turn that into metres
@@ -548,6 +596,8 @@ void main() {
     if (u_post == 1) c = pow(max(c, vec3(0.0)), vec3(2.2)) * (v_glow == 1 ? 4.0 : 1.0);
     // what glows is added to what is behind it; the rest covers it
     frag = vec4(c * a, v_glow == 1 ? 0.0 : a);
+    // (sparks are small and fast: half of the last picture would be half of their light)
+    motion = vec4(0.0, 0.0, a * (v_glow == 1 ? 6.0 : 0.5), 0.0);
 }
 "#;
 
@@ -555,10 +605,13 @@ pub const LINE_VS: &str = r#"
 in vec3 a_pos;
 in vec4 a_color;
 uniform mat4 u_view_proj;
+uniform vec4 u_eye; // where it is, or (without perspective) the way there
+uniform float u_pull;
 out vec4 v_color;
 void main() {
     v_color = a_color;
-    gl_Position = u_view_proj * vec4(a_pos, 1.0);
+    // a little nearer: a line along a surface or an edge is seen whole
+    gl_Position = u_view_proj * vec4(a_pos + (u_eye.xyz - a_pos * u_eye.w) * u_pull, 1.0);
 }
 "#;
 

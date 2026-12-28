@@ -6,12 +6,14 @@
 mod batch;
 mod cells;
 mod gpu;
+mod grid;
 mod lamps;
 mod order;
 mod post;
 mod renderer;
 mod shaders;
 mod shapes;
+mod smooth;
 mod sun;
 
 pub use renderer::{DrawStats, Renderer};
@@ -49,12 +51,35 @@ impl Quality {
     }
 }
 
+/// How the edges of things are made smooth.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Edges {
+    /// Several samples in each pixel (MSAA): only the edges of the meshes.
+    #[default]
+    Samples,
+    /// Adding up what a few pictures in a row saw (TAA): also leaves, wire fences and glints.
+    Time,
+}
+
+impl Edges {
+    /// The way with this name in the settings; without a name, the one that suits the quality.
+    pub fn named(name: &str, quality: Quality) -> Edges {
+        match (name, quality) {
+            ("taa", _) => Edges::Time,
+            ("msaa", _) | (_, Quality::Low) => Edges::Samples,
+            _ => Edges::Time,
+        }
+    }
+}
+
 pub enum MeshRef {
     Shape(Shape),
     Model(Arc<ModelData>),
 }
 
 pub struct DrawItem {
+    /// The entity, to know it again in the next picture.
+    pub id: u64,
     pub model: Mat4,
     pub mesh: MeshRef,
     pub color: [f32; 3],
@@ -172,6 +197,8 @@ pub struct RenderFrame {
     pub ssao: f32,
     pub reflections: f32,
     pub indirect: f32,
+    /// The grid of the editor.
+    pub grid: bool,
     /// Lines: x, y, z, r, g, b, a per vertex.
     pub lines: Vec<f32>,
     /// Particles to draw.
@@ -181,8 +208,11 @@ pub struct RenderFrame {
     /// What a view without perspective looks at: its shadows are the ones around it.
     pub pivot: Option<Vec3>,
     pub quality: Quality,
+    pub edges: Edges,
     /// A game is running: a new picture follows this one right away.
     pub live: bool,
+    /// Which view of the program it is for: each one keeps what serves its next picture.
+    pub panel: u64,
 }
 
 impl RenderFrame {
@@ -256,6 +286,7 @@ impl RenderFrame {
                 };
                 let stretch = world.x_axis.truncate().length().max(world.y_axis.truncate().length()).max(world.z_axis.truncate().length());
                 items.push(DrawItem {
+                    id: e.id,
                     joints,
                     center: world.transform_point3(local_center),
                     radius: local_radius * stretch,
@@ -361,36 +392,21 @@ impl RenderFrame {
             reflections: scene.reflections,
             indirect: scene.indirect,
             render_scale: 1.0,
+            grid: false,
             lines: vec![],
             particles: vec![],
             shadow,
             pivot: None,
             quality: Quality::default(),
+            edges: Edges::default(),
             live: false,
+            panel: 0,
         }
     }
 
     pub fn line(&mut self, a: Vec3, b: Vec3, c: [f32; 4]) {
         self.lines.extend_from_slice(&[a.x, a.y, a.z, c[0], c[1], c[2], c[3]]);
         self.lines.extend_from_slice(&[b.x, b.y, b.z, c[0], c[1], c[2], c[3]]);
-    }
-
-    /// Editor grid on the XZ plane, with the X (red) and Z (blue) axes.
-    pub fn add_grid(&mut self, half: i32) {
-        let h = half as f32;
-        for i in -half..=half {
-            let f = i as f32;
-            let strong = i % 10 == 0;
-            let a = if strong { 0.38 } else { 0.16 };
-            let c = [0.75, 0.75, 0.78, a];
-            if i == 0 {
-                self.line(Vec3::new(-h, 0.0, 0.0), Vec3::new(h, 0.0, 0.0), [0.90, 0.25, 0.25, 0.8]);
-                self.line(Vec3::new(0.0, 0.0, -h), Vec3::new(0.0, 0.0, h), [0.25, 0.45, 0.95, 0.8]);
-            } else {
-                self.line(Vec3::new(-h, 0.0, f), Vec3::new(h, 0.0, f), c);
-                self.line(Vec3::new(f, 0.0, -h), Vec3::new(f, 0.0, h), c);
-            }
-        }
     }
 
     /// Draws a camera's view volume or a spotlight's cone (in the editor).

@@ -1,19 +1,22 @@
 //! Draws a frame: shadows, sky, meshes, particles, effects and lines.
 
-use super::batch::{describe, Groups, Run};
+use super::batch::{self, describe, Groups, Run};
 use super::cells::{self, Cells};
 use super::gpu::{bytes, stream, GpuMesh, Numbers, Program, Store, Timer};
+use super::grid;
 use super::lamps::{self, Lamps};
 use super::order::{self, Block, Step};
-use super::post::Post;
+use super::post::{self, Post};
 use super::shaders::*;
+use super::smooth::{self, Step as Join, Sum};
 use super::sun::{self, Sun};
-use super::{DrawItem, LocalLight, MeshRef, Quality, RenderFrame, MAX_DIR, MAX_LAMPS};
+use super::{DrawItem, Edges, LocalLight, MeshRef, Quality, RenderFrame, MAX_DIR, MAX_LAMPS};
 use crate::fx::Sprite;
 use crate::scene::Shape;
 use eframe::glow::{self, HasContext};
 use glam::{Mat4, Vec3, Vec4};
 use std::cell::Cell;
+use std::collections::HashMap;
 
 /// What was asked of the graphics card.
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
@@ -23,6 +26,14 @@ pub struct DrawStats {
     /// Copies of meshes drawn by them, and their triangles.
     pub copies: usize,
     pub triangles: usize,
+}
+
+impl std::ops::AddAssign for DrawStats {
+    fn add_assign(&mut self, more: DrawStats) {
+        self.calls += more.calls;
+        self.copies += more.copies;
+        self.triangles += more.triangles;
+    }
 }
 
 pub struct Renderer {
@@ -35,19 +46,44 @@ pub struct Renderer {
     depth: Program,
     cut: Program,
     line: Program,
+    grid: Program,
     fx: Program,
     sky: Program,
+    /// How far what moves went since the last picture.
+    moving: Program,
     fx_corners: (glow::VertexArray, glow::Buffer),
     line_corners: (glow::VertexArray, glow::Buffer),
     /// For what is drawn without corners.
     nothing: glow::VertexArray,
     numbers: Numbers,
     lists: Numbers,
-    /// The shadows.
+    post: Option<Post>,
+    panels: HashMap<u64, Panel>,
+    frame_no: u64,
+}
+
+/// What a view of the program keeps from one picture to the next.
+#[derive(Default)]
+struct Panel {
     sun: Sun,
     lamps: Lamps,
-    post: Option<Post>,
-    frame_no: u64,
+    sum: Sum,
+    /// What the last picture showed (see `batch::picture`), and how many showed the same before it.
+    mark: u64,
+    still: u32,
+    /// The shadows of the last picture were not all up to date.
+    waits: bool,
+    stats: DrawStats,
+    /// Its last frame.
+    used: u64,
+}
+
+impl Panel {
+    unsafe fn delete(&mut self, gl: &glow::Context) {
+        self.sun.delete(gl);
+        self.lamps.delete(gl);
+        self.sum.delete(gl);
+    }
 }
 
 /// The lights of a frame, as the program of the meshes gets to know them.
@@ -112,12 +148,9 @@ impl Drawing<'_> {
         p.int(self.gl, "u_first", run.first);
         self.gl.bind_vertex_array(Some(part.vao));
         self.gl.draw_elements_instanced(glow::TRIANGLES, part.count, glow::UNSIGNED_INT, 0, run.count);
-        let s = self.stats.get();
-        self.stats.set(DrawStats {
-            calls: s.calls + 1,
-            copies: s.copies + run.count as usize,
-            triangles: s.triangles + (part.count / 3 * run.count) as usize,
-        });
+        let mut stats = self.stats.get();
+        stats += DrawStats { calls: 1, copies: run.count as usize, triangles: (part.count / 3 * run.count) as usize };
+        self.stats.set(stats);
     }
 
     fn parts(&self, run: &Run) -> &[GpuMesh] {
@@ -169,18 +202,19 @@ impl Renderer {
                 store: Store::new(gl)?,
                 mesh: Program::new(gl, &mesh_vs(), &mesh_fs(), &CORNER)?,
                 depth: Program::new(gl, &depth_vs(), DEPTH_FS, &CORNER)?,
-                cut: Program::new(gl, &depth_vs(), CUT_FS, &CORNER)?,
+                cut: Program::new(gl, &depth_vs(), &cut_fs(), &CORNER)?,
                 line: Program::new(gl, LINE_VS, LINE_FS, &["a_pos", "a_color"])?,
+                grid: Program::new(gl, &grid::vs(), grid::FS, &[])?,
                 fx: Program::new(gl, FX_VS, FX_FS, &["a_pos", "a_color", "a_uv", "a_kind"])?,
                 sky: Program::new(gl, SKY_VS, SKY_FS, &[])?,
+                moving: Program::new(gl, &smooth::moving_vs(), &smooth::moving_fs(), &CORNER)?,
                 fx_corners: stream(gl, &[3, 4, 2, 2])?,
                 line_corners: stream(gl, &[3, 4])?,
                 nothing: gl.create_vertex_array()?,
                 numbers: Numbers::decimal(),
                 lists: Numbers::whole(),
-                sun: Sun::default(),
-                lamps: Lamps::default(),
                 post,
+                panels: HashMap::new(),
                 frame_no: 0,
             })
         }
@@ -197,29 +231,75 @@ impl Renderer {
     }
 
     /// Draws a frame. `viewport` = [x, y, width, height] in pixels (already set up by egui).
-    pub fn paint(&mut self, gl: &glow::Context, f: &RenderFrame, viewport: [i32; 4]) {
+    /// Tells whether drawing the same once more would still make it better.
+    pub fn paint(&mut self, gl: &glow::Context, f: &RenderFrame, viewport: [i32; 4]) -> bool {
+        self.frame_no += 1;
+        let mut panel = self.panels.remove(&f.panel).unwrap_or_default();
+        panel.used = self.frame_no;
         let mut timer = std::mem::take(&mut self.timer);
-        unsafe { timer.time(gl, || self.paint_frame(gl, f, viewport)) };
+        unsafe { timer.time(gl, || self.paint_frame(gl, f, &mut panel, viewport)) };
         self.timer = timer;
+        let better = panel.waits || f.edges == Edges::Time && self.post.is_some() && panel.still < smooth::SETTLED;
+        self.panels.insert(f.panel, panel);
+        // views that were closed
+        let now = self.frame_no;
+        self.panels.retain(|_, panel| {
+            let old = now - panel.used > 240;
+            if old {
+                unsafe { panel.delete(gl) };
+            }
+            !old
+        });
+        better
     }
 
-    unsafe fn paint_frame(&mut self, gl: &glow::Context, f: &RenderFrame, viewport: [i32; 4]) {
-        self.frame_no += 1;
+    unsafe fn paint_frame(&mut self, gl: &glow::Context, f: &RenderFrame, panel: &mut Panel, viewport: [i32; 4]) {
         self.store.prepare(gl, &f.items);
         let screen = gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
         let mut clip = [0i32; 4];
         gl.get_parameter_i32_slice(glow::SCISSOR_BOX, &mut clip);
 
-        // who sees what
+        // with effects the scene goes to an image of its own first. The 3D picture may also be drawn
+        // smaller than the panel and stretched by the last pass: on very dense screens that costs
+        // little sharpness and saves most of the work
+        let scale = f.render_scale.clamp(0.25, 1.0);
+        let effects = f.bloom > 0.0 || f.ssao > 0.0 || f.reflections > 0.0 || f.indirect > 0.0;
+        let adds = f.edges == Edges::Time && self.post.is_some();
+        // particles go away little by little into what is solid: for that they read how far it is
+        let soft = !f.particles.is_empty() && f.quality != Quality::Low;
+        let size = [viewport[2], viewport[3]].map(|v| ((v as f32 * scale).round() as i32).max(1));
+        let apart = effects || soft || adds || scale < 0.999;
+        let shape = post::Shape { panel: f.panel, size, smooth: adds };
+        let target = self.post.as_mut().filter(|_| apart).and_then(|p| p.targets(gl, shape, self.frame_no));
+
         let groups = Groups::new(&f.items, f.cam_pos);
+        let mark = batch::mix(batch::picture(f, &groups.marks), size.map(|s| s as u64));
+        panel.still = if mark == panel.mark && !panel.waits { panel.still + 1 } else { 0 };
+        panel.mark = mark;
+        if let (Some(post), Some(target)) = (&self.post, target) {
+            // the same as before, and as good as it gets: it is only shown again
+            if panel.still >= if adds { smooth::SETTLED } else { 1 } && post.ready(target) {
+                post.show(gl, target, f, effects, screen, viewport);
+                self.stats += panel.stats;
+                self.end(gl, f, size[1]);
+                return;
+            }
+        }
+        let join = (adds && target.is_some()).then(|| panel.sum.step(f, &groups.marks, size, self.frame_no));
+        // what the camera sees, moved by less than a pixel if pictures are added up
+        let view_proj = join.as_ref().map_or(f.proj * f.view, |j| j.view_proj);
+
+        // who sees what
         let mut lists = vec![];
         let shown = groups.seen(&mut lists, |i| f.items[i].in_view);
         let chosen = groups.seen(&mut lists, |i| f.items[i].in_view && f.items[i].selected);
-        let sun = self.sun.plan(gl, f, &groups, &mut lists);
+        let moved = join.as_ref().map_or(vec![], |j| groups.seen(&mut lists, |i| j.before[i].is_some()));
+        let sun = panel.sun.plan(gl, f, &groups, &mut lists);
         let veils = self.veils(f, &mut lists);
-        let mut numbers = describe(f);
+        let mut numbers = describe(f, join.as_ref().map_or(&[], |j| &j.before));
         let lamps = lit_by(f);
-        let shadows = self.lamps.plan(gl, f, &lamps, viewport[3] as f32, &groups, &mut lists);
+        let shadows = panel.lamps.plan(gl, f, &lamps, viewport[3] as f32, &groups, &mut lists);
+        panel.waits = shadows.waits || sun.as_ref().is_some_and(|s| s.waits);
         let balls: Vec<(Vec3, f32)> = lamps.iter().map(|l| l.ball(f.indirect > 0.0)).collect();
         let light = Light { sun, cells: cells::cut(f, &balls, &mut lists), lamps: numbers.len() };
         describe_lamps(&lamps, &shadows, &mut numbers);
@@ -233,7 +313,7 @@ impl Renderer {
         gl.front_face(glow::CCW);
         gl.clear_depth_f32(1.0);
 
-        let draw = Drawing { gl, store: &self.store, items: &f.items, stats: Cell::new(self.stats) };
+        let draw = Drawing { gl, store: &self.store, items: &f.items, stats: Cell::default() };
         let give_lists = |p: &Program| {
             p.choose(gl);
             p.picture(gl, "u_numbers", 9, numbers);
@@ -251,13 +331,13 @@ impl Renderer {
             gl.enable(glow::DEPTH_CLAMP);
             for (i, (area, casters)) in plan.areas.iter().zip(&plan.draw).enumerate() {
                 let Some(casters) = casters else { continue };
-                self.sun.begin(gl, i);
+                panel.sun.begin(gl, i);
                 draw.shapes(&self.depth, &self.cut, casters, &area.view_proj(&plan.axes));
             }
             gl.disable(glow::DEPTH_CLAMP);
         }
         for job in &shadows.draw {
-            self.lamps.begin(gl, job);
+            panel.lamps.begin(gl, job);
             draw.shapes(&self.depth, &self.cut, &job.casters, &job.view_proj);
         }
         gl.disable(glow::POLYGON_OFFSET_FILL);
@@ -266,37 +346,45 @@ impl Renderer {
         gl.scissor(clip[0], clip[1], clip[2], clip[3]);
         gl.enable(glow::SCISSOR_TEST);
 
-        // --- with effects, the scene goes to an image of its own first ---
-        // the 3D picture may be drawn smaller than the panel and stretched by the last pass:
-        // on very dense screens that costs little sharpness and saves most of the work
-        let scale = f.render_scale.clamp(0.25, 1.0);
-        let effects = f.bloom > 0.0 || f.ssao > 0.0 || f.reflections > 0.0 || f.indirect > 0.0;
-        // particles go away little by little into what is solid: for that they read how far it is
-        let soft = !veils.corners.is_empty() && f.quality != Quality::Low;
-        let [w, h] = [viewport[2], viewport[3]].map(|v| ((v as f32 * scale).round() as i32).max(1));
-        let apart = effects || soft || scale < 0.999;
-        let target = self.post.as_mut().filter(|_| apart).and_then(|p| p.targets(gl, w, h, self.frame_no));
         // where the picture is, in pixels
         let mut picture = viewport;
         if let (Some(post), Some(target)) = (&mut self.post, target) {
             post.begin(gl, target);
-            picture = [0, 0, w, h];
+            picture = [0, 0, size[0], size[1]];
         }
         let post_on = effects && target.is_some();
         gl.clear(glow::DEPTH_BUFFER_BIT);
-        self.draw_sky(gl, f, post_on);
+        self.draw_sky(gl, f, &view_proj, post_on);
 
         // --- meshes ---
         let p = &self.mesh;
         give_lists(p);
-        self.send_light(gl, f, &light, picture, post_on);
+        self.send_light(gl, f, &light, panel, picture, post_on);
+        p.mat4(gl, "u_view_proj", &view_proj);
+        p.float(gl, "u_finer", if join.is_some() { smooth::FINER } else { 0.0 });
+        p.float(gl, "u_turn", join.as_ref().map_or(-1.0, |j| j.turn as f32));
+        // with several samples in each pixel, the edges of the holes of a texture cover some of them
+        let several = gl.get_parameter_i32(glow::SAMPLES) > 1;
         for run in &shown {
-            self.two_sided(gl, &f.items[run.item]);
+            let item = &f.items[run.item];
+            self.two_sided(gl, item);
             for part in draw.parts(run).iter().filter(|part| !part.material.see_through()) {
-                self.use_material(gl, &part.material, &f.items[run.item]);
+                self.use_material(gl, &part.material, item);
+                let holes = self.store.holes(item.texture.as_ref().or(part.material.texture.as_ref()));
+                let part_of_pixels = holes && several;
+                p.int(gl, "u_holes", holes as i32 + part_of_pixels as i32);
+                if part_of_pixels {
+                    gl.enable(glow::SAMPLE_ALPHA_TO_COVERAGE);
+                    gl.color_mask(true, true, true, false);
+                }
                 draw.part(p, part, run);
+                if part_of_pixels {
+                    gl.disable(glow::SAMPLE_ALPHA_TO_COVERAGE);
+                    gl.color_mask(true, true, true, true);
+                }
             }
         }
+        p.int(gl, "u_holes", 0);
         if !chosen.is_empty() {
             // orange outline of what is selected: the inside of a slightly larger copy, drawn over
             // what is behind it and hidden by what is in front
@@ -312,28 +400,42 @@ impl Renderer {
             }
             p.float(gl, "u_outline", 0.0);
         }
+        gl.disable(glow::BLEND);
+        if let (Some(post), Some(target), Some(join)) = (&self.post, target, &join) {
+            post.begin_motion(gl, target);
+            give_lists(&self.moving);
+            self.draw_moving(&draw, &moved, join, picture);
+        }
         if !veils.steps.is_empty() {
-            let depth = self.post.as_mut().zip(target.filter(|_| soft)).and_then(|(post, target)| post.depth(gl, target));
+            let depth = self.post.as_mut().zip(target).and_then(|(post, target)| post.begin_veils(gl, target, soft));
             // in an image of its own, what is not covered by them keeps on reflecting
             gl.color_mask(true, true, true, target.is_some());
-            self.draw_veils(&draw, f, &veils, depth, post_on);
+            self.draw_veils(&draw, f, &veils, &view_proj, depth, post_on);
             gl.color_mask(true, true, true, true);
         }
         gl.disable(glow::CULL_FACE);
         gl.front_face(glow::CCW);
         gl.depth_mask(true);
         gl.disable(glow::BLEND);
-        self.stats = draw.stats.get();
+        panel.stats = draw.stats.get();
+        self.stats += panel.stats;
         for unit in (0..11).rev() {
             gl.active_texture(glow::TEXTURE0 + unit);
             gl.bind_texture(glow::TEXTURE_2D, None);
             gl.bind_texture(glow::TEXTURE_2D_ARRAY, None);
         }
 
-        if let (Some(post), Some(target)) = (&self.post, target) {
-            post.finish(gl, target, f, effects, screen, viewport);
+        if let (Some(post), Some(target)) = (&mut self.post, target) {
+            post.finish(gl, target, f, effects, join.as_ref().map(|j| (&mut panel.sum, j)));
+            post.show(gl, target, f, effects, screen, viewport);
         }
-        self.draw_lines(gl, f);
+        self.end(gl, f, size[1]);
+    }
+
+    /// What goes on the finished picture, drawn with so many pixels from top to bottom, and leaves
+    /// OpenGL as egui expects it.
+    unsafe fn end(&self, gl: &glow::Context, f: &RenderFrame, pixels: i32) {
+        self.draw_lines(gl, f, pixels);
         gl.bind_vertex_array(None);
         gl.use_program(None);
         gl.disable(glow::DEPTH_TEST);
@@ -362,15 +464,40 @@ impl Renderer {
         Veils { parts, steps, corners: corners(f, order.iter().map(|i| &f.particles[*i as usize])) }
     }
 
+    /// Writes how far what moved went, on the pixels where it is seen.
+    unsafe fn draw_moving(&self, draw: &Drawing, moved: &[Run], join: &Join, picture: [i32; 4]) {
+        let (gl, p) = (draw.gl, &self.moving);
+        p.mat4(gl, "u_view_proj", &join.view_proj);
+        p.mat4(gl, "u_last", &join.last_view_proj);
+        p.vec2(gl, "u_aside", [join.aside.x / picture[2] as f32, join.aside.y / picture[3] as f32]);
+        p.float(gl, "u_finer", smooth::FINER);
+        p.float(gl, "u_turn", join.turn as f32);
+        gl.depth_mask(false);
+        // (some cards round a little differently in another program)
+        gl.enable(glow::POLYGON_OFFSET_FILL);
+        gl.polygon_offset(-1.0, -1.0);
+        for run in moved {
+            let item = &draw.items[run.item];
+            self.two_sided(gl, item);
+            for part in draw.parts(run).iter().filter(|part| !part.material.see_through()) {
+                let texture = item.texture.as_ref().or(part.material.texture.as_ref()).filter(|t| self.store.holes(Some(t)));
+                p.picture(gl, "u_tex", 0, self.store.picture(texture).or(Some(self.store.white)));
+                draw.part(p, part, run);
+            }
+        }
+        gl.disable(glow::POLYGON_OFFSET_FILL);
+        gl.depth_mask(true);
+    }
+
     /// Draws what lets things behind it show through: each colour covers what is there as much as
     /// its last number says. `depth`: how far what is solid is, to make particles soft.
-    unsafe fn draw_veils(&self, draw: &Drawing, f: &RenderFrame, veils: &Veils, depth: Option<glow::Texture>, post_on: bool) {
+    unsafe fn draw_veils(&self, draw: &Drawing, f: &RenderFrame, veils: &Veils, view_proj: &Mat4, depth: Option<glow::Texture>, post_on: bool) {
         let gl = draw.gl;
         gl.enable(glow::BLEND);
         gl.depth_mask(false);
         gl.blend_func_separate(glow::ONE, glow::ONE_MINUS_SRC_ALPHA, glow::ZERO, glow::ONE_MINUS_SRC_ALPHA);
         if !veils.corners.is_empty() {
-            self.ready_particles(gl, f, veils, depth, post_on);
+            self.ready_particles(gl, f, veils, view_proj, depth, post_on);
         }
         // the faces of one side of a part, or (`None`) all of them
         let part = |i: usize, hidden: Option<u32>| {
@@ -404,10 +531,10 @@ impl Renderer {
     }
 
     /// Sends the particles, and tells their program about the frame.
-    unsafe fn ready_particles(&self, gl: &glow::Context, f: &RenderFrame, veils: &Veils, depth: Option<glow::Texture>, post_on: bool) {
+    unsafe fn ready_particles(&self, gl: &glow::Context, f: &RenderFrame, veils: &Veils, view_proj: &Mat4, depth: Option<glow::Texture>, post_on: bool) {
         let p = &self.fx;
         p.choose(gl);
-        p.mat4(gl, "u_view_proj", &(f.proj * f.view));
+        p.mat4(gl, "u_view_proj", view_proj);
         p.int(gl, "u_post", post_on as i32);
         // light on smoke: the ambient plus some of the sun
         let sun = f.dir_lights.first().map(|l| l.1).unwrap_or([0.0; 3]);
@@ -423,10 +550,10 @@ impl Renderer {
         gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes(&veils.corners), glow::STREAM_DRAW);
     }
 
-    unsafe fn draw_sky(&self, gl: &glow::Context, f: &RenderFrame, post_on: bool) {
+    unsafe fn draw_sky(&self, gl: &glow::Context, f: &RenderFrame, view_proj: &Mat4, post_on: bool) {
         let p = &self.sky;
         p.choose(gl);
-        p.mat4(gl, "u_inv_view_proj", &(f.proj * f.view).inverse());
+        p.mat4(gl, "u_inv_view_proj", &view_proj.inverse());
         p.vec3(gl, "u_top", f.sky_top);
         p.vec3(gl, "u_horizon", f.sky_horizon);
         p.int(gl, "u_post", post_on as i32);
@@ -437,9 +564,8 @@ impl Renderer {
     }
 
     /// Tells the program of the meshes about the camera, the lights and the shadows.
-    unsafe fn send_light(&self, gl: &glow::Context, f: &RenderFrame, light: &Light, picture: [i32; 4], post_on: bool) {
+    unsafe fn send_light(&self, gl: &glow::Context, f: &RenderFrame, light: &Light, panel: &Panel, picture: [i32; 4], post_on: bool) {
         let p = &self.mesh;
-        p.mat4(gl, "u_view_proj", &(f.proj * f.view));
         p.vec3(gl, "u_cam", f.cam_pos.to_array());
         p.vec3(gl, "u_ambient", f.ambient);
         p.float(gl, "u_fog", f.fog.clamp(0.0, 1.0));
@@ -461,8 +587,8 @@ impl Renderer {
         p.vec4(gl, "u_picture", picture.map(|v| v as f32));
         p.vec4(gl, "u_ahead", light.cells.ahead.to_array());
         p.vec3(gl, "u_cuts", light.cells.cuts.to_array());
-        p.picture(gl, "u_lamp_map", 2, self.lamps.texture());
-        p.pile(gl, "u_sun_map", 1, self.sun.texture());
+        p.picture(gl, "u_lamp_map", 2, panel.lamps.texture());
+        p.pile(gl, "u_sun_map", 1, panel.sun.texture());
         p.int(gl, "u_sun_maps", light.sun.as_ref().map_or(0, |s| s.areas.len() as i32));
         if let Some(s) = &light.sun {
             p.mat3(gl, "u_sun_axes", &s.axes);
@@ -514,20 +640,28 @@ impl Renderer {
     }
 
     /// Lines of the editor: grid, camera gizmos, colliders.
-    unsafe fn draw_lines(&self, gl: &glow::Context, f: &RenderFrame) {
-        if f.lines.is_empty() {
-            return;
-        }
+    unsafe fn draw_lines(&self, gl: &glow::Context, f: &RenderFrame, pixels: i32) {
         gl.enable(glow::BLEND);
         gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
         gl.depth_mask(false);
-        self.line.choose(gl);
-        self.line.mat4(gl, "u_view_proj", &(f.proj * f.view));
-        gl.bind_vertex_array(Some(self.line_corners.0));
-        gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.line_corners.1));
-        gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes(&f.lines), glow::DYNAMIC_DRAW);
-        gl.draw_arrays(glow::LINES, 0, (f.lines.len() / 7) as i32);
+        if f.grid {
+            gl.bind_vertex_array(Some(self.nothing));
+            grid::draw(gl, &self.grid, f);
+        }
+        if !f.lines.is_empty() {
+            self.line.choose(gl);
+            self.line.mat4(gl, "u_view_proj", &(f.proj * f.view));
+            let back = f.view.row(2).truncate().extend(0.0);
+            self.line.vec4(gl, "u_eye", if f.flat() { back } else { f.cam_pos.extend(1.0) }.to_array());
+            // as much as two pixels, at the distance where the line is
+            self.line.float(gl, "u_pull", 4.0 / (f.proj.y_axis.y * pixels as f32).abs().max(1e-6));
+            gl.bind_vertex_array(Some(self.line_corners.0));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.line_corners.1));
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes(&f.lines), glow::DYNAMIC_DRAW);
+            gl.draw_arrays(glow::LINES, 0, (f.lines.len() / 7) as i32);
+        }
         gl.depth_mask(true);
+        gl.disable(glow::BLEND);
     }
 }
 

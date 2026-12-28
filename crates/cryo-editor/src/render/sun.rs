@@ -118,6 +118,8 @@ pub struct Sun {
 
 /// The shadows of a frame.
 pub struct Plan {
+    /// Something moved in a map that waits for its turn.
+    pub waits: bool,
     pub axes: Mat3,
     pub areas: Vec<Area>,
     /// What each map must draw; `None`: it already shows what it should.
@@ -137,7 +139,7 @@ impl Sun {
         self.turn += 1;
         let axes = axes(dir);
         let seen: Vec<Vec3> = f.items.iter().map(|item| axes * item.center).collect();
-        let (mut areas, mut draw) = (vec![], vec![]);
+        let (mut areas, mut draw, mut late) = (vec![], vec![], false);
         for (i, (middle, radius)) in stretches(f, reach, count).into_iter().enumerate() {
             let before = self.shown[i].filter(|s| s.dir == dir);
             // the near maps follow the camera; the far ones, with much more to draw, stay for a while
@@ -152,13 +154,14 @@ impl Sun {
             // while a game runs, far away what moves may wait a frame or two
             let waits = f.live && i > 1 && (self.turn + i) % i != 0 && before.is_some_and(|s| s.area == area);
             let same = before == Some(now) || waits;
+            late |= waits && before != Some(now);
             draw.push((!same).then(|| groups.seen(lists, casts)));
             if !same {
                 self.shown[i] = Some(now);
             }
             areas.push(area);
         }
-        Some(Plan { axes, areas, draw, reach: if f.flat() { f32::MAX } else { reach } })
+        Some(Plan { waits: late, axes, areas, draw, reach: if f.flat() { f32::MAX } else { reach } })
     }
 
     pub fn texture(&self) -> Option<glow::Texture> {
@@ -174,6 +177,13 @@ impl Sun {
         gl.clear(glow::DEPTH_BUFFER_BIT);
     }
 
+    pub unsafe fn delete(&mut self, gl: &glow::Context) {
+        if let Some(old) = self.maps.take() {
+            old.buffers.iter().for_each(|b| gl.delete_framebuffer(*b));
+            gl.delete_texture(old.texture);
+        }
+    }
+
     unsafe fn make(&mut self, gl: &glow::Context, count: usize, size: i32) -> Option<()> {
         if self.maps.as_ref().is_some_and(|m| m.size == size && m.buffers.len() == count) {
             return Some(());
@@ -181,10 +191,7 @@ impl Sun {
         if self.failed {
             return None;
         }
-        if let Some(old) = self.maps.take() {
-            old.buffers.iter().for_each(|b| gl.delete_framebuffer(*b));
-            gl.delete_texture(old.texture);
-        }
+        self.delete(gl);
         self.shown = vec![None; count];
         self.maps = Maps::new(gl, count, size).map_err(|e| eprintln!("{}", tr!("no shadows: {e}", "sem sombras: {e}"))).ok();
         self.failed = self.maps.is_none();

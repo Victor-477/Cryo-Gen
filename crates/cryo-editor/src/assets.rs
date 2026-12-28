@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use crate::skel::{Channel, SkClip, Skeleton, Skin, SkinData, Target};
+use crate::texcomp::HOLE;
 use std::sync::Arc;
 
 pub const MODEL_EXTS: &[&str] = &["obj", "gltf", "glb", "fbx", "terrain"];
@@ -989,9 +990,6 @@ enum TexAlpha {
     AsIs,
 }
 
-/// Alpha under which the mesh shader leaves a hole (0.3 of 255).
-const SHADER_CUTOFF: f32 = 0.3 * 255.0;
-
 impl TexAlpha {
     fn apply(self, rgba: &mut [u8]) {
         match self {
@@ -1004,9 +1002,9 @@ impl TexAlpha {
                 for p in rgba.chunks_exact_mut(4) {
                     let a = p[3] as f32;
                     p[3] = if a < cut {
-                        (a / cut * SHADER_CUTOFF).min(SHADER_CUTOFF - 1.0).max(0.0) as u8
+                        (a / cut * HOLE).min(HOLE - 1.0).max(0.0) as u8
                     } else {
-                        (SHADER_CUTOFF + 1.0 + (a - cut) / (255.0 - cut).max(1.0) * (254.0 - SHADER_CUTOFF)).min(255.0) as u8
+                        (HOLE + 1.0 + (a - cut) / (255.0 - cut).max(1.0) * (254.0 - HOLE)).min(255.0) as u8
                     };
                 }
             }
@@ -1601,7 +1599,7 @@ mod tests {
             m.apply(&mut p);
             p[3]
         };
-        let hole = |a: u8| (a as f32) < SHADER_CUTOFF;
+        let hole = |a: u8| (a as f32) < HOLE;
         // a solid material has no holes, whatever its picture says
         assert_eq!(apply(TexAlpha::Opaque, 0), 255);
         assert_eq!(apply(TexAlpha::AsIs, 40), 40);

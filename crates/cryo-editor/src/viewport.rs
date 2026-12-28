@@ -1,13 +1,17 @@
 //! 3D viewports: Scene tab (editor camera, selection, gizmos) and Game tab.
 
 use crate::app::{State, ACCENT};
-use crate::render::{ortho, RenderFrame};
+use crate::render::{ortho, Edges, Quality, RenderFrame};
 use crate::scene::LightKind;
 use eframe::egui::{self, Align2, Color32, FontId, Key, PointerButton, Pos2, Rect, Sense, Stroke, UiBuilder};
 use eframe::egui_glow;
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
+
+/// The views of the program (see `RenderFrame::panel`).
+const SCENE_PANEL: u64 = 1;
+const GAME_PANEL: u64 = 2;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Tool {
@@ -337,9 +341,9 @@ impl State {
         self.select_all(all);
     }
 
-    /// Lowers the scene's effects to the graphics quality chosen by the user.
-    /// `pixels_high`: height of the panel in real pixels.
-    fn apply_quality(&self, frame: &mut RenderFrame, pixels_high: f32) {
+    /// Lowers the scene's effects to the graphics quality chosen by the user. `panel`: a number for
+    /// each view of the program. `pixels_high`: its height in real pixels.
+    fn apply_quality(&self, frame: &mut RenderFrame, panel: u64, pixels_high: f32) {
         // dense screens (Retina, 4K) have more pixels than the lighting needs: the 3D picture is
         // drawn up to a height that depends on the quality, then stretched. CRYO_RENDER_SCALE=1
         // forces full size.
@@ -349,7 +353,9 @@ impl State {
             "ultra" => f32::INFINITY,
             _ => 1500.0,
         };
-        frame.quality = crate::render::Quality::named(&self.settings.graphics);
+        frame.quality = Quality::named(&self.settings.graphics);
+        frame.edges = Edges::named(&self.settings.edges, frame.quality);
+        frame.panel = panel;
         frame.live = self.play.as_ref().is_some_and(|p| !p.paused);
         frame.render_scale = match std::env::var("CRYO_RENDER_SCALE").ok().and_then(|v| v.parse::<f32>().ok()) {
             Some(v) => v.clamp(0.25, 1.0),
@@ -384,10 +390,14 @@ impl State {
             return;
         };
         let frame = Arc::new(frame);
+        let ctx = ui.ctx().clone();
         let cb = egui_glow::CallbackFn::new(move |info, painter| {
             let vp = info.viewport_in_pixels();
             if let Ok(mut r) = renderer.lock() {
-                r.paint(painter.gl(), &frame, [vp.left_px, vp.from_bottom_px, vp.width_px, vp.height_px]);
+                // a picture that is still getting better is drawn again, even if nothing changes
+                if r.paint(painter.gl(), &frame, [vp.left_px, vp.from_bottom_px, vp.width_px, vp.height_px]) {
+                    ctx.request_repaint();
+                }
             }
         });
         ui.painter().add(egui::PaintCallback { rect, callback: Arc::new(cb) });
@@ -863,7 +873,7 @@ impl State {
             // only to see it: a prefab has no sun of its own
             frame.dir_lights.push((Vec3::new(-0.45, -0.8, -0.4).normalize(), [0.95, 0.92, 0.85]));
         }
-        self.apply_quality(&mut frame, rect.height() * ui.ctx().pixels_per_point());
+        self.apply_quality(&mut frame, SCENE_PANEL, rect.height() * ui.ctx().pixels_per_point());
         if let Some(play) = &self.play {
             frame.particles = play.rt.fx.sprites();
             frame.add_fx_lights(&play.rt.fx.lights);
@@ -878,9 +888,7 @@ impl State {
             self.editor_fx.clear();
         }
         frame.pivot = Some(self.cam.pivot());
-        if self.show_grid {
-            frame.add_grid(40);
-        }
+        frame.grid = self.show_grid;
         for e in &self.scene.entities {
             let sel = self.is_selected(e.id);
             let world = self.scene.world_matrix(e.id);
@@ -1159,7 +1167,7 @@ impl State {
         let mut frame = RenderFrame::from_scene(&self.scene, &mut self.assets, view, proj, &[]);
         self.render_cpu_ms += t.elapsed().as_secs_f32() * 1000.0;
         self.objects_drawn = frame.items.iter().filter(|i| i.in_view).count();
-        self.apply_quality(&mut frame, rect.height() * ui.ctx().pixels_per_point());
+        self.apply_quality(&mut frame, GAME_PANEL, rect.height() * ui.ctx().pixels_per_point());
         if let Some(play) = &self.play {
             frame.particles = play.rt.fx.sprites();
             frame.add_fx_lights(&play.rt.fx.lights);

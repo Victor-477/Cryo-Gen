@@ -2,10 +2,12 @@
 //! frame shows is sorted into groups, and each view (the camera, the sun, a lamp) gets the list of
 //! the copies it sees.
 
+use super::smooth::Thing;
 use super::{DrawItem, MeshRef, RenderFrame};
 use crate::scene::Shape;
 use glam::{Mat4, Vec3};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// What copies share to be drawn by the same call.
 #[derive(PartialEq, Eq, Hash)]
@@ -91,6 +93,36 @@ fn mark(item: &DrawItem) -> u64 {
     [&item.model].into_iter().chain(joints).fold(mark, |mark, m| mix(mark, m.to_cols_array().map(|n| n.to_bits() as u64)))
 }
 
+/// A number that changes whenever the picture of a frame does. `marks`: the ones of its things.
+pub fn picture(f: &RenderFrame, marks: &[u64]) -> u64 {
+    // (all by their names, so that whatever is added to a frame has to be thought of here)
+    let RenderFrame {
+        view, proj, items, dir_lights, locals, ambient, sky_top, sky_horizon, fog, render_scale, relief, bloom, ssao,
+        reflections, indirect, particles, shadow, pivot, quality, edges, cam_pos: _, grid: _, lines: _, live: _, panel: _,
+    } = f;
+    let mut mark = mix(0, [*quality as u64, *edges as u64, items.len() as u64, locals.len() as u64]);
+    let mut add = |numbers: &[f32]| mark = mix(mark, numbers.iter().map(|n| n.to_bits() as u64));
+    add(&view.to_cols_array());
+    add(&proj.to_cols_array());
+    [ambient, sky_top, sky_horizon].iter().for_each(|c| add(*c));
+    add(&[*fog, *render_scale, *relief, *bloom, *ssao, *reflections, *indirect, shadow.unwrap_or(-1.0)]);
+    add(&pivot.unwrap_or(Vec3::NAN).to_array());
+    for (dir, color) in dir_lights {
+        add(&[dir.x, dir.y, dir.z, color[0], color[1], color[2]]);
+    }
+    for l in locals {
+        add(&[l.color[0], l.color[1], l.color[2], l.shadow as u8 as f32]);
+    }
+    for p in particles {
+        add(&[p.pos.x, p.pos.y, p.pos.z, p.size, p.color[0], p.color[1], p.color[2], p.color[3], p.vel.x, p.vel.y, p.vel.z, p.angle]);
+        add(&[p.glow as u8 as f32, p.shape as f32, p.seed as f32]);
+    }
+    for i in items {
+        add(&[i.color[0], i.color[1], i.color[2], i.shininess, (i.unlit as u8 + i.selected as u8 * 2 + i.cast_shadow as u8 * 4) as f32]);
+    }
+    mix(mark, marks.iter().copied().chain(locals.iter().map(|l| l.mark())))
+}
+
 /// Stirs numbers into another one.
 pub fn mix(mark: u64, numbers: impl IntoIterator<Item = u64>) -> u64 {
     numbers.into_iter().fold(mark, |mark, n| (mark.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95))
@@ -100,25 +132,28 @@ pub fn mix(mark: u64, numbers: impl IntoIterator<Item = u64>) -> u64 {
 const COPY: usize = 8;
 
 /// The numbers that the shaders read about each copy, in the order of the frame's list, followed by
-/// the joints of the ones that a skeleton moves.
-pub fn describe(f: &RenderFrame) -> Vec<[f32; 4]> {
+/// the joints of the ones that a skeleton moves. `before`: of the ones that moved, how they were in
+/// the last picture (or nothing at all, if no one asks for that).
+pub fn describe(f: &RenderFrame, before: &[Option<Thing>]) -> Vec<[f32; 4]> {
     let items = &f.items;
     let mut out = Vec::with_capacity(items.len() * COPY);
     let mut joints: Vec<[f32; 4]> = vec![];
-    for item in items {
-        let place = match &item.joints {
-            Some(skins) => {
-                let place = items.len() * COPY + joints.len();
-                skins.iter().flatten().for_each(|m| joints.extend(rows(m)));
-                place as f32
-            }
-            None => -1.0,
-        };
+    let mut put = |skins: &Vec<Vec<Mat4>>| {
+        let place = items.len() * COPY + joints.len();
+        skins.iter().flatten().for_each(|m| joints.extend(rows(m)));
+        place as f32
+    };
+    for (i, item) in items.iter().enumerate() {
+        let was = before.get(i).and_then(|b| b.as_ref());
+        let place = item.joints.as_ref().map_or(-1.0, |now| put(now));
+        // (another model has other joints)
+        let alike = |old: &&Arc<Vec<Vec<Mat4>>>| item.joints.as_ref().is_some_and(|now| now.iter().map(Vec::len).eq(old.iter().map(Vec::len)));
+        let old_place = was.and_then(|was| was.joints.as_ref()).filter(alike).map_or(place, |old| put(old));
         out.extend(rows(&item.model));
         let c = item.color;
-        out.push([place, 0.0, 0.0, 0.0]);
+        out.push([place, old_place, 0.0, 0.0]);
         out.push([c[0], c[1], c[2], item.shininess.clamp(0.0, 1.0)]);
-        out.extend(rows(&item.model));
+        out.extend(rows(&was.map_or(item.model, |was| was.model)));
     }
     out.append(&mut joints);
     out

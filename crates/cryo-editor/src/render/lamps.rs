@@ -108,6 +108,8 @@ pub struct Plan {
     /// Of each tile, from 0 to 1 in the map: its corner and its side; and the pixels of its side.
     pub tiles: Vec<[f32; 4]>,
     pub draw: Vec<Job>,
+    /// Something moved in a tile that waits for its turn.
+    pub waits: bool,
 }
 
 struct Map {
@@ -331,6 +333,7 @@ impl Lamps {
             }
         }
         moved.sort_by_key(|m| std::cmp::Reverse((m.0, m.4.id, m.2)));
+        plan.waits = moved.len() > TURNS;
         now.extend(moved.into_iter().take(TURNS));
         for (_, marks, i, sight, l) in now {
             let Some(share) = self.shares.get_mut(&l.id) else { continue };
@@ -357,6 +360,13 @@ impl Lamps {
         gl.clear(glow::DEPTH_BUFFER_BIT);
     }
 
+    pub unsafe fn delete(&mut self, gl: &glow::Context) {
+        if let Some(old) = self.map.take() {
+            gl.delete_framebuffer(old.buffer);
+            gl.delete_texture(old.texture);
+        }
+    }
+
     unsafe fn make(&mut self, gl: &glow::Context, side: i32) -> bool {
         if self.map.as_ref().is_some_and(|m| m.side == side) {
             return true;
@@ -364,10 +374,7 @@ impl Lamps {
         if self.failed {
             return false;
         }
-        if let Some(old) = self.map.take() {
-            gl.delete_framebuffer(old.buffer);
-            gl.delete_texture(old.texture);
-        }
+        self.delete(gl);
         self.shares.clear();
         self.room = Some(Room::new(side));
         self.map = Map::new(gl, side).map_err(|e| eprintln!("{}", tr!("lamps without shadows: {e}", "lâmpadas sem sombras: {e}"))).ok();

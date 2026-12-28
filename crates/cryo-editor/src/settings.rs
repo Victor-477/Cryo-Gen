@@ -24,6 +24,9 @@ pub struct Settings {
     /// quality). 1 draws every pixel of the screen.
     #[serde(default)]
     pub resolution: Option<f32>,
+    /// How the edges of things are made smooth: "taa", "msaa", or empty (the quality decides).
+    #[serde(default)]
+    pub edges: String,
     /// Steps of the gizmo in the editor.
     #[serde(default)]
     pub snap: SnapSteps,

@@ -262,7 +262,8 @@ impl State {
         let result = image::open(&src).map_err(|e| e.to_string()).and_then(|img| {
             let rgba = img.to_rgba8();
             let (w, h) = rgba.dimensions();
-            let t = crate::texcomp::compress(&rgba, w, h, crate::texcomp::format_for(&rgba, kind));
+            let kind = kind.of(&rgba);
+            let t = crate::texcomp::compress(&rgba, w, h, kind, crate::texcomp::format_for(&rgba, kind));
             let bytes = crate::texcomp::write_dds(&t)?;
             let out = src.with_extension("dds");
             std::fs::write(&out, &bytes).map_err(|e| e.to_string())?;

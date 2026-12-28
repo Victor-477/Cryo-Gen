@@ -84,6 +84,8 @@ pub struct Canvas {
     pub renderer: Renderer,
     pub gl: glow::Context,
     pub size: (i32, i32),
+    /// The last picture would be better if it was drawn once more.
+    pub better: bool,
     // after the two above: they need the context to clean up
     _egl: Egl,
 }
@@ -157,7 +159,7 @@ impl Canvas {
                 gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, place, glow::RENDERBUFFER, Some(b));
             }
             assert_eq!(gl.check_framebuffer_status(glow::FRAMEBUFFER), glow::FRAMEBUFFER_COMPLETE);
-            Some(Canvas { renderer, gl, size: (w, h), _egl: egl })
+            Some(Canvas { renderer, gl, size: (w, h), better: false, _egl: egl })
         }
     }
 
@@ -167,7 +169,7 @@ impl Canvas {
             self.gl.viewport(0, 0, w, h);
             self.gl.scissor(0, 0, w, h);
             self.gl.enable(glow::SCISSOR_TEST);
-            self.renderer.paint(&self.gl, frame, [0, 0, w, h]);
+            self.better = self.renderer.paint(&self.gl, frame, [0, 0, w, h]);
             assert_eq!(self.gl.get_error(), glow::NO_ERROR, "OpenGL complained");
             let mut bytes = vec![0u8; (w * h * 4) as usize];
             self.gl.read_pixels(0, 0, w, h, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut bytes)));

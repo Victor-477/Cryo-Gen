@@ -44,6 +44,10 @@ impl Program {
         for (i, name) in attribs.iter().enumerate() {
             gl.bind_attrib_location(program, i as u32, name);
         }
+        // the colour of the pixel, and for some what goes to a second image
+        for (i, name) in ["frag", "motion"].iter().enumerate() {
+            gl.bind_frag_data_location(program, i as u32, name);
+        }
         gl.link_program(program);
         if !gl.get_program_link_status(program) {
             return Err(tr!("shader link error: {}", "erro ao ligar os shaders: {}", gl.get_program_info_log(program)));
@@ -355,7 +359,10 @@ impl Store {
                 self.keep_model(gl, m);
                 for s in &m.subs {
                     let (m, b) = (&s.material, s.material.blend.as_deref());
-                    for t in [&m.texture, &m.finish, &m.glow].into_iter().chain(b.map(|b| &b.texture)).flatten() {
+                    if let Some(t) = &m.texture {
+                        self.keep_picture(gl, t, if m.see_through() { Kind::Clear } else { Kind::Holes });
+                    }
+                    for t in [&m.finish, &m.glow].into_iter().chain(b.map(|b| &b.texture)).flatten() {
                         self.keep_picture(gl, t, Kind::Color);
                     }
                     for t in [&m.normal].into_iter().chain(b.map(|b| &b.normal)).flatten() {
@@ -364,7 +371,7 @@ impl Store {
                 }
             }
             if let Some(t) = &item.texture {
-                self.keep_picture(gl, t, Kind::Color);
+                self.keep_picture(gl, t, Kind::Holes);
             }
         }
         if self.frame % 240 == 0 {
@@ -430,13 +437,21 @@ impl Store {
         let Ok(id) = gl.create_texture() else { return };
         gl.bind_texture(glow::TEXTURE_2D, Some(id));
         gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+        let kind = kind.of(&t.rgba);
         let packed = self.send_packed(gl, t, kind);
         let plain = if packed > 0 { 0 } else { t.rgba.len() * 4 / 3 };
         if packed == 0 {
-            let (w, h) = (t.width as i32, t.height as i32);
-            let pixels = glow::PixelUnpackData::Slice(Some(&t.rgba));
-            gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, w, h, 0, glow::RGBA, glow::UNSIGNED_BYTE, pixels);
-            gl.generate_mipmap(glow::TEXTURE_2D);
+            let send = |level: usize, w: u32, h: u32, rgba: &[u8]| {
+                let pixels = glow::PixelUnpackData::Slice(Some(rgba));
+                gl.tex_image_2d(glow::TEXTURE_2D, level as i32, glow::RGBA8 as i32, w as i32, h as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, pixels);
+            };
+            if matches!(kind, Kind::Holes | Kind::Clear) {
+                let levels = crate::texcomp::mip_chain(&t.rgba, t.width, t.height, kind);
+                levels.iter().enumerate().for_each(|(i, (w, h, rgba))| send(i, *w, *h, rgba));
+            } else {
+                send(0, t.width, t.height, &t.rgba);
+                gl.generate_mipmap(glow::TEXTURE_2D);
+            }
         }
         gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR as i32);
         gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
@@ -454,9 +469,7 @@ impl Store {
         gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
         let bytes = self.tex_bytes;
         self.tex_bytes = (bytes.0 + plain, bytes.1 + packed, bytes.2 + 1);
-        // (the shaders leave out what is clearer than this)
-        let holes = matches!(kind, Kind::Color) && t.rgba.chunks_exact(4).any(|p| p[3] < 77);
-        self.pictures.insert(t.id, Picture { id, holes, used: self.frame, plain, packed });
+        self.pictures.insert(t.id, Picture { id, holes: kind == Kind::Holes, used: self.frame, plain, packed });
     }
 
     /// Sends a picture in a block format when the card draws it: files already compressed as they

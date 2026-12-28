@@ -1153,7 +1153,7 @@ impl State {
                     } else if ["png", "jpg", "jpeg"].contains(&ext) {
                         resp.context_menu(|ui| {
                             if ui.button(tr!("Compress to .dds (colour: BC1 / BC3)", "Comprimir em .dds (cor: BC1 / BC3)")).clicked() {
-                                compress = Some((entry.rel.clone(), crate::texcomp::Kind::Color));
+                                compress = Some((entry.rel.clone(), crate::texcomp::Kind::Holes));
                                 ui.close();
                             }
                             if ui.button(tr!("Compress to .dds (normal map: BC5)", "Comprimir em .dds (normal map: BC5)")).clicked() {

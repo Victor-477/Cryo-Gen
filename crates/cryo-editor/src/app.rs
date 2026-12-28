@@ -1390,6 +1390,20 @@ impl State {
             "On Retina and 4K screens the 3D picture can be drawn smaller and enlarged (faster). 100% is the sharpest.",
             "Em telas Retina e 4K a imagem 3D pode ser desenhada menor e ampliada (mais rápido). 100% é o mais nítido."
         ));
+        ui.label(tr!("Smooth edges", "Bordas suaves"));
+        ui.horizontal(|ui| {
+            for (code, name) in [("", tr!("Auto", "Automáticas")), ("taa", "TAA".to_string()), ("msaa", "MSAA".to_string())] {
+                if ui.selectable_label(self.settings.edges == code, name).clicked() {
+                    self.settings.edges = code.to_string();
+                    self.settings.save();
+                }
+            }
+        })
+        .response
+        .on_hover_text(tr!(
+            "TAA adds up what several pictures in a row see: fences, leaves and glints stop flickering, and the graphics card works less. MSAA only smooths the outline of objects, but what moves fast stays a little sharper. Automatic: TAA, or MSAA with graphics on Low.",
+            "TAA soma o que várias imagens seguidas veem: grades, folhas e brilhos param de cintilar, e a placa de vídeo trabalha menos. MSAA só suaviza o contorno dos objetos, mas o que se move depressa fica um pouco mais nítido. Automáticas: TAA, ou MSAA com os gráficos no Baixo."
+        ));
     }
 
     /// Frame-rate limit of running games: 30, 60, 120 or none.
