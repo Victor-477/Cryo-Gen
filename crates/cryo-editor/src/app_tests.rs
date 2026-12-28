@@ -2568,11 +2568,12 @@ fn a_terrain_can_be_saved_on_the_way_or_left_as_it_was() {
     let mut b = Bot::new("leaveland");
     let id = a_field(&mut b);
     let files = |b: &Bot| -> Vec<(String, Vec<u8>)> {
-        let mut all: Vec<_> = std::fs::read_dir(b.dir.join("models")).unwrap().map(|f| f.unwrap().path()).filter(|p| p.display().to_string().contains("models/terrain")).collect();
+        let mut all: Vec<_> = std::fs::read_dir(b.dir.join("models")).unwrap().map(|f| f.unwrap().path()).filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("terrain")).collect();
         all.sort();
         all.into_iter().map(|p| (p.display().to_string(), std::fs::read(&p).unwrap())).collect()
     };
     let was = files(&b);
+    assert!(was.len() >= 2, "the terrain and its heights: {was:?}");
     b.st().start_terrain_edit(id);
     b.frames(2);
     stroke(&mut b, Vec3::ZERO, Vec3::X);
