@@ -48,6 +48,7 @@ out vec3 v_world;
 out vec3 v_normal;
 out vec2 v_uv;
 flat out vec4 v_look;
+flat out int v_which;
 void main() {
     int copy = listed(u_first + gl_InstanceID) * 8;
     Move m = move_at(copy);
@@ -68,6 +69,7 @@ void main() {
     v_normal = len2 > 0.0 ? n * inversesqrt(len2) : vec3(0.0);
     v_uv = a_uv;
     v_look = number(copy + 4);
+    v_which = int(more.z);
     gl_Position = u_view_proj * vec4(v_world, 1.0);
     if (u_outline > 0.0) {
         v_world += v_normal * u_outline * max(gl_Position.w, 0.1);
@@ -156,6 +158,8 @@ in vec3 v_normal;
 in vec2 v_uv;
 // what changes from one copy to the next: its colour and shininess
 flat in vec4 v_look;
+// which copy it is, from 1; 0: it takes no decals
+flat in int v_which;
 out vec4 frag;
 // of see-through things, how little of the last pictures is left where they are (see smooth.rs)
 out vec4 motion;
@@ -173,6 +177,10 @@ uniform vec3 u_ldir_color[4];
 // the list of the ones that may reach what is in it (see cells.rs)
 uniform int u_lamps;
 uniform int u_cells;
+// the decals: the same, and their pictures. -1: there are none
+uniform int u_marks;
+uniform int u_mark_cells;
+uniform sampler2DArray u_mark_map;
 uniform vec4 u_picture; // its corner and its size, in pixels
 uniform vec4 u_ahead;
 uniform vec3 u_cuts;
@@ -214,14 +222,80 @@ uniform float u_indirect;
 // and not how much it reflects
 uniform int u_holes;
 
-// the lamps that may reach this point: where they are listed and how many they are
-ivec2 lamps_here() {
-    float d = dot(u_ahead, vec4(v_world, 1.0));
+// a direction with length 1, or `other` when `v` has no length: normalizing zero gives "not a
+// number", which spreads through every later step and shows as black specks
+vec3 safe_normal(vec3 v, vec3 other) {
+    float len2 = dot(v, v);
+    return len2 > 1e-20 ? v * inversesqrt(len2) : other;
+}
+
+// what may reach a point, of the kind whose cells begin at `cells`: where it is listed, and how much
+// there is. `pixel`: where the point is seen
+ivec2 reach(int cells, vec3 point, vec2 pixel) {
+    float d = dot(u_ahead, vec4(point, 1.0));
     float away = u_cuts.x < 0.5 ? (d - u_cuts.y) * u_cuts.z : (d > u_cuts.y ? log2(d / u_cuts.y) * u_cuts.z + 1.0 : 0.0);
     if (away < 0.0 || away >= 24.0) return ivec2(0);
-    ivec2 at = clamp(ivec2((gl_FragCoord.xy - u_picture.xy) / u_picture.zw * vec2(16.0, 9.0)), ivec2(0), ivec2(15, 8));
-    int cell = listed(u_cells + (int(away) * 9 + at.y) * 16 + at.x);
+    ivec2 at = clamp(ivec2((pixel - u_picture.xy) / u_picture.zw * vec2(16.0, 9.0)), ivec2(0), ivec2(15, 8));
+    int cell = listed(cells + (int(away) * 9 + at.y) * 16 + at.x);
     return ivec2(cell & 0xFFFFFF, (cell >> 24) & 0xFF);
+}
+
+// what the decals of this point do to it (set by `paint_marks`)
+vec4 g_paint; // their colour, already multiplied by how much of the surface they cover, and that
+float g_paint_rough; // (also multiplied)
+vec3 g_paint_glow;
+vec3 g_paint_tilt; // where their relief turns the surface to
+float g_wet; // how much of the surface has something flat and shiny over it
+
+// each decal is a box: what is inside of it gets the picture (see decals.rs). `face`: where the
+// surface looks; `dx` and `dy`: from this pixel to the next ones, in the world
+void paint_marks(vec3 face, vec3 dx, vec3 dy) {
+    g_paint = vec4(0.0);
+    g_paint_rough = g_wet = 0.0;
+    g_paint_glow = g_paint_tilt = vec3(0.0);
+    if (u_marks < 0 || v_which == 0) return;
+    float finer = exp2(u_finer);
+    // the four pixels that are drawn together look at the list of the first one of them: some cards
+    // choose the size of a picture for all four by that one, which has to be at the same decal
+    vec2 odd = mod(floor(gl_FragCoord.xy), 2.0);
+    vec2 aside = abs(odd - vec2(dFdx(odd.x) > 0.0 ? 0.0 : 1.0, dFdy(odd.y) > 0.0 ? 0.0 : 1.0));
+    ivec2 here = reach(u_mark_cells, v_world - dx * aside.x - dy * aside.y, gl_FragCoord.xy - aside);
+    // from the oldest to the newest, which covers the others
+    for (int i = here.y - 1; i >= 0; i--) {
+        int mark = u_marks + listed(here.x + i) * 6;
+        vec4 ball = number(mark);
+        vec3 d = v_world - ball.xyz;
+        if (dot(d, d) > ball.w * ball.w) continue;
+        // from the world to the box: -0.5 to 0.5, with z going out of the surface
+        vec4 x = number(mark + 1), y = number(mark + 2), z = number(mark + 3), look = number(mark + 4);
+        vec3 p = vec3(dot(x.xyz, d), dot(y.xyz, d), dot(z.xyz, d));
+        if (abs(p.z) >= 0.5 || (z.w > 0.5 && int(z.w) != v_which)) continue;
+        vec2 px = vec2(dot(x.xyz, dx), dot(y.xyz, dx)), py = vec2(dot(x.xyz, dy), dot(y.xyz, dy));
+        // smooth edges, and nothing on what is seen from its side or is about to leave the box
+        vec2 inside = clamp((0.5 - abs(p.xy)) / max(abs(px) + abs(py), vec2(1e-6)) + 0.5, 0.0, 1.0);
+        float cover = look.a * inside.x * inside.y;
+        cover *= smoothstep(0.15, 0.45, dot(face, safe_normal(z.xyz, face)));
+        cover *= 1.0 - smoothstep(0.4, 0.5, abs(p.z));
+        if (cover < 0.002) continue;
+        // (a picture goes from the top to the bottom)
+        const vec2 down = vec2(1.0, -1.0);
+        vec2 uv = p.xy * down + 0.5, ux = px * down * finer, uy = py * down * finer;
+        vec3 color = look.rgb;
+        if (x.w >= 0.0) {
+            vec4 t = textureGrad(u_mark_map, vec3(uv, x.w), ux, uy);
+            color *= t.rgb;
+            cover *= t.a;
+        }
+        vec2 lean = vec2(0.0);
+        if (y.w >= 0.0) lean = textureGrad(u_mark_map, vec3(uv, y.w), ux, uy).ag * 2.0 - 1.0;
+        vec2 finish = number(mark + 5).xy;
+        float rest = 1.0 - cover;
+        g_paint = g_paint * rest + vec4(color, 1.0) * cover;
+        g_paint_rough = g_paint_rough * rest + finish.x * cover;
+        g_paint_glow = g_paint_glow * rest + pow(max(color, vec3(0.0)), vec3(2.2)) * finish.y * cover;
+        g_paint_tilt = g_paint_tilt * rest + (normalize(x.xyz) * lean.x + normalize(y.xyz) * lean.y) * cover;
+        g_wet = g_wet * rest + (1.0 - smoothstep(0.1, 0.4, finish.x)) * cover;
+    }
 }
 
 // how much of the light of a lamp gets here. `lamp`: where it is among the numbers, `aim`: its
@@ -272,13 +346,6 @@ float lamp_shadow(int lamp, bool point, vec4 aim, vec3 d, vec3 n) {
 float g_rough;
 float g_metal;
 vec3 g_f0;
-
-// a direction with length 1, or `other` when `v` has no length: normalizing zero gives "not a
-// number", which spreads through every later step and shows as black specks
-vec3 safe_normal(vec3 v, vec3 other) {
-    float len2 = dot(v, v);
-    return len2 > 1e-20 ? v * inversesqrt(len2) : other;
-}
 
 // physically based light: GGX microfacets, Smith shadowing, Schlick Fresnel
 vec3 shade(vec3 n, vec3 v, vec3 l, vec3 lc, vec3 base) {
@@ -379,19 +446,23 @@ void main() {
         steepness = 1.0 - smoothstep(u_blend_steep - 0.07, u_blend_steep + 0.07, flat_y + detail);
         albedo = mix(albedo, tint * rock, steepness);
     }
+    // models can carry vertices without a normal: the face itself tells where it looks
+    vec3 dx = dFdx(v_world), dy = dFdy(v_world);
+    vec3 n = dot(v_normal, v_normal) > 1e-12 ? normalize(v_normal) : safe_normal(cross(dx, dy), vec3(0.0, 1.0, 0.0));
+    if (!gl_FrontFacing) n = -n;
+    vec3 face = n;
+    paint_marks(face, dx, dy);
+    vec3 bare = albedo;
+    albedo = albedo * (1.0 - g_paint.a) + g_paint.rgb;
     // unlit things (flames, lamps, screens) glow when there is bloom
     if (u_mode == 1) {
         vec3 c = u_post == 1 ? pow(albedo, vec3(2.2)) * 3.0 : albedo;
-        float a = u_opacity * tex_alpha;
+        float a = mix(u_opacity * tex_alpha, 1.0, g_paint.a);
         motion.z = a * 0.5;
         frag = see_through ? vec4(c * a, a) : vec4(c, u_holes == 2 ? covered : 1.0 - float(u_post));
         return;
     }
     vec3 base = pow(max(albedo, vec3(0.0)), vec3(2.2));
-    // models can carry vertices without a normal: the face itself tells where it looks
-    vec3 n = dot(v_normal, v_normal) > 1e-12 ? normalize(v_normal) : safe_normal(cross(dFdx(v_world), dFdy(v_world)), vec3(0.0, 1.0, 0.0));
-    if (!gl_FrontFacing) n = -n;
-    vec3 face = n;
     if (u_blend == 1 && (u_has_normal == 1 || u_has_normal2 == 1)) {
         vec3 n_flat = u_has_normal == 1 ? perturb(u_normal_tex, u_slopes, n, v_world, v_uv) : n;
         vec3 n_steep = u_has_normal2 == 1 ? perturb(u_normal_tex2, u_slopes2, n, v_world, v_uv * u_blend_scale) : n_flat;
@@ -402,22 +473,23 @@ void main() {
         // bump mapping without a normal map: the brightness of the texture is the height,
         // and screen-space derivatives give the slope (Mikkelsen's method)
         float h = dot(texture(u_tex, v_uv, u_finer).rgb, vec3(0.333));
-        vec3 dpx = dFdx(v_world);
-        vec3 dpy = dFdy(v_world);
         float dhx = dFdx(h);
         float dhy = dFdy(h);
-        vec3 r1 = cross(dpy, n);
-        vec3 r2 = cross(n, dpx);
-        float det = dot(dpx, r1);
+        vec3 r1 = cross(dy, n);
+        vec3 r2 = cross(n, dx);
+        float det = dot(dx, r1);
         vec3 grad = sign(det) * (dhx * r1 + dhy * r2);
         n = safe_normal(abs(det) * n - u_relief * 0.06 * grad, n);
     }
+    // water fills the relief that is under it
+    n = safe_normal(mix(n, face, g_wet), face);
+    n = safe_normal(n * sqrt(max(1.0 - dot(g_paint_tilt, g_paint_tilt), 0.05)) + g_paint_tilt, n);
     vec3 v = safe_normal(u_cam - v_world, n);
     // surface finish: from the material, or from the entity's Shininess for older content
     g_rough = u_rough >= 0.0 ? u_rough : clamp(1.0 - v_look.a * 0.9, 0.08, 1.0);
     if (u_relief > 0.0 && u_has_tex == 1 && u_has_normal == 0) {
         // darker spots of a texture (grime, joints) are rougher than the polished ones
-        float bright = dot(albedo, vec3(0.333)) / max(dot(tint, vec3(0.333)), 0.05);
+        float bright = dot(bare, vec3(0.333)) / max(dot(tint, vec3(0.333)), 0.05);
         g_rough = clamp(g_rough + (0.6 - bright) * 0.35, 0.05, 1.0);
     }
     g_metal = clamp(u_metal, 0.0, 1.0);
@@ -428,8 +500,9 @@ void main() {
         g_rough *= finish.g;
         g_metal *= finish.b;
     }
+    g_metal *= 1.0 - g_paint.a;
     // a perfect mirror would divide zero by zero in the highlight
-    g_rough = max(g_rough, 0.03);
+    g_rough = max(g_rough * (1.0 - g_paint.a) + g_paint_rough, 0.03);
     g_f0 = mix(vec3(0.04), base, g_metal);
     vec3 amb = mix(u_ambient * 0.45, u_ambient, n.y * 0.5 + 0.5) * open;
     vec3 col = base * (1.0 - g_metal) * amb;
@@ -440,7 +513,7 @@ void main() {
         float s = i == 0 && dot(n, l) > 0.0 ? sun_shadow(face) : 1.0;
         col += shade(n, v, l, u_ldir_color[i], base) * s;
     }
-    ivec2 here = lamps_here();
+    ivec2 here = reach(u_cells, v_world, gl_FragCoord.xy);
     for (int i = 0; i < here.y; i++) {
         int lamp = u_lamps + listed(here.x + i) * 4;
         vec4 place = number(lamp), look = number(lamp + 1);
@@ -477,10 +550,10 @@ void main() {
     float reflectivity = max(fr.r, max(fr.g, fr.b)) * (1.0 - g_rough) * (1.0 - g_rough) * open;
     vec3 own = u_emissive;
     if (u_has_glow == 1) own *= pow(texture(u_glow, v_uv, u_finer).rgb, vec3(2.2));
-    col += own;
+    col += own * (1.0 - g_paint.a) + g_paint_glow;
     // see-through materials turn more opaque at grazing angles, like real glass; their colour is
     // sent already multiplied by how much of it is seen
-    float alpha = see_through ? mix(u_opacity, 1.0, pow(1.0 - ndv, 4.0)) * tex_alpha : 1.0;
+    float alpha = see_through ? mix(mix(u_opacity, 1.0, pow(1.0 - ndv, 4.0)) * tex_alpha, 1.0, g_paint.a) : 1.0;
     motion.z = alpha * 0.15;
     if (u_post == 1) {
         // post-processing does the tone curve; this pass stays in linear light

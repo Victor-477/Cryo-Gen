@@ -15,6 +15,8 @@ fn entity_icon(e: &Entity) -> &'static str {
         "☀"
     } else if e.emitter.is_some() {
         "✨"
+    } else if e.decal.is_some() {
+        "🖼"
     } else if e.mesh.is_some() {
         "■"
     } else {
@@ -59,7 +61,7 @@ fn vec3_row(ui: &mut egui::Ui, label: impl AsRef<str>, v: &mut Vec3, speed: f32)
 
 /// Colour button that only writes back when the user actually changes it
 /// (egui's internal colour conversion introduces small rounding differences).
-fn color_edit(ui: &mut egui::Ui, color: &mut [f32; 3]) -> egui::Response {
+pub fn color_edit(ui: &mut egui::Ui, color: &mut [f32; 3]) -> egui::Response {
     let mut tmp = *color;
     let resp = ui.color_edit_button_rgb(&mut tmp);
     if resp.changed() {
@@ -68,7 +70,7 @@ fn color_edit(ui: &mut egui::Ui, color: &mut [f32; 3]) -> egui::Response {
     resp
 }
 
-fn row<R>(ui: &mut egui::Ui, label: impl AsRef<str>, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+pub fn row<R>(ui: &mut egui::Ui, label: impl AsRef<str>, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     // in a narrow panel the name and the slider give way, and buttons go on in the next line
     let name = (ui.available_width() * 0.36).clamp(60.0, 110.0);
     ui.horizontal_wrapped(|ui| {
@@ -106,6 +108,12 @@ fn component(ui: &mut egui::Ui, id_key: &str, title: impl AsRef<str>, body: impl
 
 /// A file of the project being dragged from Content.
 pub struct ContentFile(pub String);
+
+impl ContentFile {
+    pub fn is_image(&self) -> bool {
+        crate::assets::IMAGE_EXTS.contains(&crate::assets::ext_of(&self.0).as_str())
+    }
+}
 
 impl State {
     // ------------------------------------------------------------------
@@ -424,6 +432,7 @@ impl State {
             let mut fit_size = false;
             let mut fx_to_save: Option<(String, crate::fx::Emitter)> = None;
             let mut edit_mesh = false;
+            let mut place_decal = false;
             let editing_mesh = self.mesh_edit.is_some();
 
             let clips: Vec<String> = match self.scene.get(id).and_then(|e| e.mesh.as_ref()).and_then(|m| m.model.clone()) {
@@ -547,6 +556,10 @@ impl State {
                     row(ui, tr!("Shininess", "Brilho"), |ui| ui.add(egui::Slider::new(&mut m.shininess, 0.0..=1.0)));
                     row(ui, tr!("Unlit", "Sem iluminação"), |ui| ui.checkbox(&mut m.unlit, ""));
                     row(ui, tr!("Casts shadow", "Projeta sombra"), |ui| ui.checkbox(&mut m.cast_shadow, ""));
+                    row(ui, tr!("Takes decals", "Recebe decalques"), |ui| ui.checkbox(&mut m.decals, "")).on_hover_text(tr!(
+                        "Bullet holes, stains and the like are painted on it. Not on characters: a picture would slide over what a skeleton moves",
+                        "Buracos de tiro, manchas e afins são pintados nele. Não em personagens: a imagem escorregaria sobre o que um esqueleto move"
+                    ));
                 });
                 if fit_size {
                     if let Some(info) = &model_info {
@@ -722,6 +735,17 @@ impl State {
                 }
             }
 
+            if let Some(d) = &mut e.decal {
+                let picture = d.picture.clone();
+                let remove = component(ui, "decal", tr!("🖼 Decal", "🖼 Decalque"), |ui| place_decal = crate::decal_ui::inspector(ui, d, &images));
+                if d.picture != picture {
+                    crate::decal_ui::keep_shape(&mut self.assets, &d.picture, &mut e.scale);
+                }
+                if remove {
+                    e.decal = None;
+                }
+            }
+
             if let Some(p) = &mut e.physics {
                 let remove = component(ui, "physics", tr!("⚛ Physics", "⚛ Física"), |ui| {
                     row(ui, tr!("Body", "Corpo"), |ui| {
@@ -871,6 +895,10 @@ impl State {
                         e.emitter = crate::fx::effect("campfire");
                         ui.close();
                     }
+                    if e.decal.is_none() && ui.button(tr!("🖼 Decal", "🖼 Decalque")).clicked() {
+                        e.decal = Some(crate::decal::with_picture("hole").0);
+                        ui.close();
+                    }
                     if e.agent.is_none() && ui.button(tr!("🚶 Nav Agent", "🚶 Agente de navegação")).clicked() {
                         e.agent = Some(Default::default());
                         ui.close();
@@ -880,6 +908,9 @@ impl State {
 
             if edit_mesh {
                 self.start_mesh_edit(id);
+            }
+            if place_decal {
+                self.start_placing(id);
             }
             if open_graph {
                 self.anim_graph = Some(crate::anim_ui::GraphUi { entity: id, ..Default::default() });

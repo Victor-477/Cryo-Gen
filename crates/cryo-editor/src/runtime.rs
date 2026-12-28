@@ -7,9 +7,10 @@ pub use live::{read_file, read_script, Breakpoints};
 use crate::anim::{Action, Playing};
 use crate::api;
 use crate::audio::Audio;
+use crate::decal::Decal;
 use crate::physics;
 use crate::qte::{Outcome, Qte, QteKind};
-use crate::scene::{BodyKind, ColliderShape, Physics, PropValue, Scene, Shape};
+use crate::scene::{BodyKind, ColliderShape, MeshRenderer, Physics, PropValue, Scene, Shape};
 use cryo_lang::{Host, Instance, Value};
 use glam::Vec3;
 use std::collections::{HashMap, HashSet};
@@ -331,6 +332,7 @@ fn from_json(j: &serde_json::Value) -> Value {
 
 struct EngineHost<'a> {
     fx: &'a mut crate::fx::Particles,
+    marks: &'a mut crate::decal::Marks,
     saves: &'a mut Saves,
     /// The camera looked through, which is where the player hears from.
     camera: Option<u64>,
@@ -374,7 +376,7 @@ fn only_cameras() -> String {
 }
 
 fn no_color() -> String {
-    tr!("this object has no mesh, so it has no `color`", "este objeto não tem malha, então não tem `color`")
+    tr!("this object has no mesh and no decal, so it has no `color`", "este objeto não tem malha nem decalque, então não tem `color`")
 }
 
 fn wrong_type(what: &str, wanted: &str, got: &Value) -> String {
@@ -383,13 +385,27 @@ fn wrong_type(what: &str, wanted: &str, got: &Value) -> String {
 }
 
 /// What a ray found, for scripts.
-fn hit_value(id: u64, point: Vec3, normal: Vec3, distance: f32) -> Value {
+/// What a ray that goes along `d` found.
+fn hit_value((id, distance, normal): (u64, f32, Vec3), from: Vec3, d: Vec3) -> Value {
     Value::map([
         ("entity", Value::Entity(id)),
         ("distance", Value::Num(distance as f64)),
-        ("point", to_v(point)),
+        ("point", to_v(from + d * distance)),
         ("normal", to_v(normal)),
+        ("direction", to_v(d)),
     ])
+}
+
+/// The place that a hit says, for a mark: what `scene.raycast` gives, or a map with at least the
+/// `point` and the `normal`.
+fn spot_of(hit: &Value) -> Result<crate::decal::Spot, String> {
+    let Value::Map(m) = hit else { return Err(wrong_type("fx.mark", "map", hit)) };
+    let m = m.borrow();
+    let get = |name: &str| m.get(name).unwrap_or(&Value::Nil);
+    let (point, normal) = (from_v(get("point"), "point")?, from_v(get("normal"), "normal")?);
+    let on = if let Value::Entity(id) = get("entity") { Some(*id) } else { None };
+    let toward = if let Value::Nil = get("direction") { -normal } else { from_v(get("direction"), "direction")? };
+    Ok(crate::decal::Spot { on, point, normal, toward: toward.normalize_or(Vec3::NEG_Y) })
 }
 
 /// The last arguments of the questions about what is around: an object to ignore and the layers.
@@ -460,9 +476,9 @@ impl Host for EngineHost<'_> {
                     "forward" => to_v(e.forward()),
                     "right" => to_v(e.right()),
                     "up" => to_v(e.up()),
-                    "color" => match &e.mesh {
-                        Some(m) => Value::Vec3(m.color.map(|c| c as f64)),
-                        None => return Err(no_color()),
+                    "color" => match (&e.mesh, &e.decal) {
+                        (Some(MeshRenderer { color, .. }), _) | (None, Some(Decal { color, .. })) => Value::Vec3(color.map(|c| c as f64)),
+                        (None, None) => return Err(no_color()),
                     },
                     "velocity" => to_v(e.physics.as_ref().map(|p| p.velocity).unwrap_or_default()),
                     "emitting" => Value::Bool(e.emitter.as_ref().map(|m| m.playing).unwrap_or(false)),
@@ -580,9 +596,9 @@ impl Host for EngineHost<'_> {
             },
             "color" => {
                 let c = from_v(&value, name)?;
-                match &mut e.mesh {
-                    Some(m) => m.color = [c.x, c.y, c.z],
-                    None => return Err(no_color()),
+                match (&mut e.mesh, &mut e.decal) {
+                    (Some(MeshRenderer { color, .. }), _) | (None, Some(Decal { color, .. })) => *color = c.to_array(),
+                    (None, None) => return Err(no_color()),
                 }
             }
             "velocity" => {
@@ -982,8 +998,8 @@ impl Host for EngineHost<'_> {
                     self.queues.qte_cancel = true;
                     Ok(Value::Nil)
                 }
-                // scene.raycast(origin, direction, max_distance[, ignore_entity[, layer_mask]]):
-                // the first solid thing in that direction, as { entity, point, normal, distance }, or nil
+                // scene.raycast(origin, direction, max_distance[, ignore_entity[, layer_mask]]): the first
+                // solid thing in that direction, as { entity, point, normal, direction, distance }, or nil
                 ("scene", "raycast", [origin, dir, Value::Num(max), rest @ ..]) => {
                     let Some((ignore, mask)) = ignore_and_mask(rest) else { return Err(api::wrong_call(o, name, args)) };
                     let (from, d) = (from_v(origin, "raycast")?, from_v(dir, "raycast")?);
@@ -996,10 +1012,7 @@ impl Host for EngineHost<'_> {
                     } else {
                         physics::raycast_all(self.scene, from, d, *max as f32, ignore, mask).into_iter().next()
                     };
-                    Ok(match hit {
-                        Some((id, t, n)) => hit_value(id, from + d.normalize_or_zero() * t, n, t),
-                        None => Value::Nil,
-                    })
+                    Ok(hit.map_or(Value::Nil, |hit| hit_value(hit, from, d.normalize_or_zero())))
                 }
                 // scene.raycast_all(origin, direction, max_distance[, ignore[, mask]]):
                 // all solid hits sorted nearest first
@@ -1014,7 +1027,7 @@ impl Host for EngineHost<'_> {
                         physics::raycast_all(self.scene, from, d, *max as f32, ignore, mask)
                     };
                     let dn = d.normalize_or_zero();
-                    let list = hits.into_iter().map(|(id, t, n)| hit_value(id, from + dn * t, n, t)).collect();
+                    let list = hits.into_iter().map(|hit| hit_value(hit, from, dn)).collect();
                     Ok(Value::list(list))
                 }
                 // scene.overlap_sphere(center, radius[, ignore[, mask]]):
@@ -1116,6 +1129,37 @@ impl Host for EngineHost<'_> {
                         _ => return Err(api::wrong_call(o, name, args)),
                     }
                     self.fx.play(e, glam::Mat4::from_translation(p));
+                    Ok(Value::Nil)
+                }
+                // fx.mark("hole", scene.raycast(...)), and then the size, how long it stays, its colour
+                // and how much it is turned: a picture left on what the ray found (nothing, no mark)
+                ("fx", "mark", [Value::Text(picture), hit, rest @ ..]) => {
+                    if !crate::decal::READY.contains(&&**picture) && !self.project_dir.join(&**picture).is_file() {
+                        let ready = crate::decal::READY.join(", ");
+                        return Err(tr!("there is no picture `{picture}` for a mark (use a file of the project, or one of: {ready})", "não há a imagem `{picture}` para uma marca (use um arquivo do projeto, ou uma destas: {ready})"));
+                    }
+                    let (mut look, mut size) = crate::decal::with_picture(picture);
+                    let (mut seconds, mut turn) = (None, None);
+                    if rest.len() > 4 {
+                        return Err(api::wrong_call(o, name, args));
+                    }
+                    for (i, v) in rest.iter().enumerate() {
+                        match (i, v) {
+                            (_, Value::Nil) => {}
+                            (0, Value::Num(n)) => size = *n as f32,
+                            (1, Value::Num(n)) => seconds = Some(*n as f32),
+                            (2, Value::Vec3(c)) => look.color = c.map(|c| c as f32),
+                            (3, Value::Num(n)) => turn = Some(*n as f32),
+                            _ => return Err(api::wrong_call(o, name, args)),
+                        }
+                    }
+                    if !matches!(hit, Value::Nil) {
+                        self.marks.leave(self.scene, look, spot_of(hit)?, size, turn, seconds);
+                    }
+                    Ok(Value::Nil)
+                }
+                ("fx", "clear_marks", []) => {
+                    self.marks.clear();
                     Ok(Value::Nil)
                 }
                 ("save", "set", [Value::Text(k), v]) => {
@@ -1522,6 +1566,8 @@ pub struct Runtime {
     pub audio: Audio,
     /// Particles started by scripts.
     pub fx: crate::fx::Particles,
+    /// Marks that scripts left on things.
+    pub marks: crate::decal::Marks,
     pub saves: Saves,
     queues: Queues,
     /// Clips currently playing.
@@ -1615,6 +1661,7 @@ impl Runtime {
             real_time: 0.0,
             contacts: HashSet::new(),
             fx: crate::fx::Particles::default(),
+            marks: Default::default(),
             saves: Saves::open(crate::settings::save_file(project_dir)),
             project_dir: project_dir.to_path_buf(),
             scripts: HashMap::new(),
@@ -1755,6 +1802,14 @@ impl Runtime {
         }
     }
 
+    /// Puts in a picture of the scene what only a running game has: particles, with their light, and
+    /// the marks that scripts left.
+    pub fn show_in(&mut self, frame: &mut crate::render::RenderFrame, scene: &Scene, assets: &mut crate::assets::Assets) {
+        frame.particles = self.fx.sprites();
+        frame.add_fx_lights(&self.fx.lights);
+        frame.add_decals(self.marks.painted(scene, assets));
+    }
+
     /// The engine as the script of an object sees it.
     fn host<'a>(
         &'a mut self,
@@ -1767,6 +1822,7 @@ impl Runtime {
     ) -> EngineHost<'a> {
         EngineHost {
             fx: &mut self.fx,
+            marks: &mut self.marks,
             saves: &mut self.saves,
             camera: self.active_camera,
             scene,
@@ -2219,6 +2275,7 @@ impl Runtime {
         // particles: the scene's emitters, the effects scripts played, every particle moving
         let t = std::time::Instant::now();
         self.fx.run(scene, dt);
+        self.marks.update(scene, dt);
         self.prof.cur.particles += t.elapsed().as_secs_f32() * 1000.0;
 
         // agents walking the baked area
@@ -3304,6 +3361,69 @@ mod tests {
         rt.send_for_test(boss, "hide", vec![]);
         rt.update(&mut scene, &idle, 0.02, &mut logs);
         assert_eq!(rt.take_menu_request().as_deref(), Some(""));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn scripts_leave_marks_on_what_a_ray_finds() {
+        let dir = std::env::temp_dir().join(format!("cryo_marks_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("scripts")).unwrap();
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([0, 255, 0, 255])).save(dir.join("sign.png")).unwrap();
+        std::fs::write(
+            dir.join("scripts/Gun.cryo"),
+            "script Gun {
+                on start() {
+                    let hit = scene.raycast(vec3(0, 1, 5), vec3(0, 0, -1), 50)
+                    fx.mark(\"hole\", hit)
+                    fx.mark(\"sign.png\", hit, 0.5, 2, vec3(1, 0, 0), 90)
+                    fx.mark(\"blood\", {point: vec3(3, 0, 0), normal: vec3(0, 1, 0)}, nil, nil, nil, 0)
+                    // up there, there is nothing
+                    fx.mark(\"hole\", scene.raycast(vec3(0, 50, 0), vec3(0, 1, 0), 10))
+                    hud(\"\" + hit.direction)
+                }
+                on wash() { fx.clear_marks() }
+                on wrong(what) { fx.mark(what, {point: vec3(), normal: vec3(0, 1, 0)}) }
+                on paint() { self.color = vec3(0, 1, 0)\n hud(\"\" + self.color) }
+            }",
+        )
+        .unwrap();
+        let mut scene = Scene::empty();
+        let wall = scene.add_mesh(Shape::Cube);
+        scene.get_mut(wall).unwrap().scale = Vec3::new(4.0, 4.0, 0.2);
+        scene.get_mut(wall).unwrap().physics = Some(Physics::new(BodyKind::Static, ColliderShape::Box));
+        // (an object that is only a decal has a colour too)
+        let gun = scene.add_empty("Gun");
+        let e = scene.get_mut(gun).unwrap();
+        e.decal = Some(Decal::default());
+        e.script = Some(crate::scene::ScriptRef { path: "scripts/Gun.cryo".into(), ..Default::default() });
+        let mut logs = vec![];
+        let mut rt = Runtime::start(&mut scene, &dir, &mut logs);
+        let mut assets = crate::assets::Assets::new(dir.clone());
+        let idle = InputState::default();
+        let told = |logs: &[LogLine]| logs.iter().filter(|l| l.level == LogLevel::Error).map(|l| l.text.clone()).collect::<Vec<_>>();
+        assert_eq!((told(&logs), rt.hud.as_str()), (vec![], "(0, 0, -1)"));
+        let marks = rt.marks.painted(&scene, &mut assets);
+        assert_eq!(marks.iter().map(|m| m.look.picture.as_str()).collect::<Vec<_>>(), ["hole", "sign.png", "blood"]);
+        let (hole, sign, blood) = (&marks[0], &marks[1], &marks[2]);
+        assert!((hole.place.w_axis.truncate() - Vec3::new(0.0, 1.0, 0.1)).length() < 1e-4, "{}", hole.place);
+        assert!(hole.relief.is_some() && sign.relief.is_none() && sign.picture.as_ref().unwrap().rgba[1] == 255);
+        assert_eq!(sign.look.color, [1.0, 0.0, 0.0]);
+        // half a metre wide, with its top to the left
+        assert!((sign.place.y_axis.truncate() - Vec3::NEG_X * 0.5).length() < 1e-4, "{}", sign.place);
+        assert!(blood.look.color[0] > blood.look.color[1] * 5.0 && blood.place.z_axis.y > 0.0);
+        for _ in 0..70 {
+            rt.update(&mut scene, &idle, 1.0 / 30.0, &mut logs);
+        }
+        assert_eq!(rt.marks.painted(&scene, &mut assets).len(), 2, "the sign was to stay for 2 seconds");
+        rt.send_for_test(gun, "paint", vec![]);
+        rt.send_for_test(gun, "wash", vec![]);
+        rt.update(&mut scene, &idle, 1.0 / 30.0, &mut logs);
+        assert!(rt.marks.painted(&scene, &mut assets).is_empty());
+        assert_eq!((rt.hud.as_str(), scene.get(gun).unwrap().decal.as_ref().unwrap().color), ("(0, 1, 0)", [0.0, 1.0, 0.0]));
+        assert_eq!(told(&logs), Vec::<String>::new());
+        rt.send_for_test(gun, "wrong", vec![Value::text("hoel")]);
+        rt.update(&mut scene, &idle, 1.0 / 30.0, &mut logs);
+        assert!(told(&logs)[0].contains("`hoel`") && told(&logs)[0].contains("scorch"), "{:?}", told(&logs));
         std::fs::remove_dir_all(dir).ok();
     }
 

@@ -246,7 +246,7 @@ fn dist_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
 
 /// Ray × axis-aligned box intersection (in local space). Returns the entry `t`.
 /// Accepts negative `t` (needed in orthographic views, whose ray starts behind the scene).
-fn ray_box(o: Vec3, d: Vec3, half: Vec3) -> Option<f32> {
+pub fn ray_box(o: Vec3, d: Vec3, half: Vec3) -> Option<f32> {
     let mut tmin = f32::NEG_INFINITY;
     let mut tmax = f32::INFINITY;
     for i in 0..3 {
@@ -273,10 +273,12 @@ const AXIS_COLORS: [Color32; 3] = [
 
 impl State {
     /// Entity under the ray. `min_t` discards whatever is behind the camera (perspective).
-    fn pick(&self, origin: Vec3, dir: Vec3, min_t: f32) -> Option<u64> {
-        let mut best: Option<(f32, u64)> = None;
+    fn pick(&mut self, origin: Vec3, dir: Vec3, min_t: f32) -> Option<u64> {
+        // where a decal is seen, it is what is there, and not the thing that it is painted on
+        let decal = self.decal_seen(origin, dir);
+        let mut best = decal;
         for e in &self.scene.entities {
-            if !self.scene.is_visible(e.id) {
+            if !self.scene.is_visible(e.id) || e.mesh.is_none() && e.decal.is_some() || decal.is_some() && crate::decal::takes(e, &mut self.assets) {
                 continue;
             }
             let world = self.scene.world_matrix(e.id);
@@ -735,6 +737,8 @@ impl State {
             ends.iter().rev().find(|(_, pos, _, positive)| (p - *pos).length() < if *positive { 10.0 } else { 7.0 }).map(|e| (e.2, e.3))
         });
         let over_widget = pointer.map(|p| (p - widget_c).length() < widget_r + 14.0).unwrap_or(false);
+        let placing = self.placing.is_some();
+        self.place_decal(&resp, resp.hover_pos().filter(|_| !over_widget).map(|p| screen_ray(vp, rect, p)));
         if resp.clicked() {
             if let Some((i, positive)) = widget_hover {
                 let names = [[tr!("Right", "Direita"), tr!("Left", "Esquerda")], [tr!("Top", "Topo"), tr!("Bottom", "Base")], [tr!("Front", "Frente"), tr!("Back", "Trás")]];
@@ -748,7 +752,9 @@ impl State {
         let mut hovered_axis: Option<usize> = None;
         // while editing a mesh the gizmo sits on the selected vertices/faces instead of the entity
         let editing = self.mesh_edit.is_some();
-        let gizmo_origin = if editing {
+        let gizmo_origin = if placing {
+            None
+        } else if editing {
             self.mesh_gizmo_origin()
         } else {
             self.selected.filter(|id| self.scene.get(*id).is_some()).map(|id| self.scene.world_matrix(id).w_axis.truncate())
@@ -784,7 +790,7 @@ impl State {
             hovered_axis = Some(d.axis);
         }
 
-        if resp.drag_started_by(PointerButton::Primary) && !alt {
+        if resp.drag_started_by(PointerButton::Primary) && !alt && !placing {
             self.drag = hovered_axis.map(|axis| GizmoDrag { axis, metres: 0.0, degrees: 0.0, starts: if editing { vec![] } else { self.drag_starts() } });
             // from an empty place: a rectangle that selects what is inside
             if self.drag.is_none() && !editing && !over_widget {
@@ -847,7 +853,7 @@ impl State {
             if resp.hovered() {
                 self.mesh_edit_keys(&ctx);
             }
-        } else if resp.clicked() && hovered_axis.is_none() && widget_hover.is_none() {
+        } else if resp.clicked() && hovered_axis.is_none() && widget_hover.is_none() && !placing {
             if let Some(p) = resp.interact_pointer_pos() {
                 let (o, d) = screen_ray(vp, rect, p);
                 let hit = self.pick(o, d, if self.cam.ortho { f32::NEG_INFINITY } else { 0.0 });
@@ -860,7 +866,7 @@ impl State {
                 }
             }
         }
-        if !editing && resp.double_clicked() && self.selected.is_some() && widget_hover.is_none() {
+        if !editing && resp.double_clicked() && self.selected.is_some() && widget_hover.is_none() && !placing {
             self.focus_selected();
         }
 
@@ -874,9 +880,8 @@ impl State {
             frame.dir_lights.push((Vec3::new(-0.45, -0.8, -0.4).normalize(), [0.95, 0.92, 0.85]));
         }
         self.apply_quality(&mut frame, SCENE_PANEL, rect.height() * ui.ctx().pixels_per_point());
-        if let Some(play) = &self.play {
-            frame.particles = play.rt.fx.sprites();
-            frame.add_fx_lights(&play.rt.fx.lights);
+        if let Some(play) = &mut self.play {
+            play.rt.show_in(&mut frame, &self.scene, &mut self.assets);
         } else if self.preview_fx && self.scene.entities.iter().any(|e| e.emitter.is_some()) {
             // the scene's particle emitters run in the editor too, so effects can be tuned
             let dt = ui.ctx().input(|i| i.stable_dt).min(0.1);
@@ -902,6 +907,15 @@ impl State {
             if let Some(l) = &e.light {
                 if l.kind == LightKind::Spot {
                     frame.add_frustum(world, l.angle * 2.0, 1.0, l.range.min(6.0), [1.0, 0.9, 0.4, 0.8]);
+                }
+            }
+            if e.decal.is_some() {
+                // what it reaches, and from which side
+                let c = [1.0, 0.75, 0.2, 0.9];
+                frame.add_box(world, Vec3::ZERO, Vec3::splat(0.5), c);
+                let at = |x: f32, y: f32, z: f32| world.transform_point3(Vec3::new(x, y, z));
+                for (a, b) in [((0.0, 0.0, 1.0), (0.0, 0.0, 0.0)), ((0.12, 0.0, 0.25), (0.0, 0.0, 0.0)), ((-0.12, 0.0, 0.25), (0.0, 0.0, 0.0))] {
+                    frame.line(at(a.0, a.1, a.2), at(b.0, b.1, b.2), c);
                 }
             }
             // box collider of the selected object (green), as in the well-known engines
@@ -1100,12 +1114,20 @@ impl State {
                 // the solid thing under the pointer, else the ground, else a few metres ahead
                 let ground = (d.y < -0.05).then(|| -o.y / d.y).filter(|t| (0.0..500.0).contains(t));
                 let place = o + d * hit.map(|h| h.1).or(ground).unwrap_or(8.0);
-                let under = self.pick(o, d, if self.cam.ortho { f32::NEG_INFINITY } else { 0.0 });
-                self.drop_content(&file.0, under.map(|id| (id, place)), place);
+                if held.shift && !self.playing() && file.is_image() {
+                    self.drop_decal(&file.0, o, d);
+                } else {
+                    let under = self.pick(o, d, if self.cam.ortho { f32::NEG_INFINITY } else { 0.0 });
+                    self.drop_content(&file.0, under.map(|id| (id, place)), place);
+                }
             }
-        } else if resp.dnd_hover_payload::<crate::panels::ContentFile>().is_some() {
-            ui.painter_at(rect).rect_stroke(rect.shrink(1.0), 0.0, Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
         }
+        let dragged = resp.dnd_hover_payload::<crate::panels::ContentFile>();
+        let painter = ui.painter_at(rect);
+        if dragged.is_some() {
+            painter.rect_stroke(rect.shrink(1.0), 0.0, Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
+        }
+        self.placing_hint(&painter, rect, dragged.is_some_and(|f| f.is_image()));
     }
 
     pub fn game_view(&mut self, ui: &mut egui::Ui) {
@@ -1168,9 +1190,8 @@ impl State {
         self.render_cpu_ms += t.elapsed().as_secs_f32() * 1000.0;
         self.objects_drawn = frame.items.iter().filter(|i| i.in_view).count();
         self.apply_quality(&mut frame, GAME_PANEL, rect.height() * ui.ctx().pixels_per_point());
-        if let Some(play) = &self.play {
-            frame.particles = play.rt.fx.sprites();
-            frame.add_fx_lights(&play.rt.fx.lights);
+        if let Some(play) = &mut self.play {
+            play.rt.show_in(&mut frame, &self.scene, &mut self.assets);
         }
         // a video cutscene covers the whole game screen
         let film = self.play.as_ref().and_then(|p| p.rt.film_frame().map(|(f, i)| (f.file.clone(), f.video.clone(), i)));

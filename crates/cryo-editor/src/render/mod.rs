@@ -5,6 +5,7 @@
 
 mod batch;
 mod cells;
+mod decals;
 mod gpu;
 mod grid;
 mod lamps;
@@ -16,7 +17,9 @@ mod shapes;
 mod smooth;
 mod sun;
 
+pub use decals::Painted;
 pub use renderer::{DrawStats, Renderer};
+pub use shapes::build_mesh;
 
 use crate::assets::{Assets, ModelData, TextureData};
 use crate::scene::{LightKind, Scene, Shape};
@@ -88,6 +91,8 @@ pub struct DrawItem {
     pub unlit: bool,
     pub selected: bool,
     pub cast_shadow: bool,
+    /// Decals are painted on it.
+    pub decals: bool,
     /// Joint matrices per skin, when the model is animated by its skeleton.
     pub joints: Option<Arc<Vec<Vec<Mat4>>>>,
     /// Bounding sphere in world space, used to skip what the camera cannot see.
@@ -203,6 +208,8 @@ pub struct RenderFrame {
     pub lines: Vec<f32>,
     /// Particles to draw.
     pub particles: Vec<crate::fx::Sprite>,
+    /// Pictures projected onto things: the last ones cover the others.
+    pub decals: Vec<Painted>,
     /// The first directional light casts shadows, up to this distance from the camera.
     pub shadow: Option<f32>,
     /// What a view without perspective looks at: its shadows are the ones around it.
@@ -213,6 +220,12 @@ pub struct RenderFrame {
     pub live: bool,
     /// Which view of the program it is for: each one keeps what serves its next picture.
     pub panel: u64,
+}
+
+/// How large a sphere is on the screen: 1 = as much as half of its height.
+fn size_on_screen(proj: &Mat4, cam_pos: Vec3, center: Vec3, radius: f32) -> f32 {
+    let flat = proj.w_axis.w != 0.0;
+    radius * proj.y_axis.y.abs() / if flat { 1.0 } else { center.distance(cam_pos).max(0.01) }
 }
 
 impl RenderFrame {
@@ -240,6 +253,7 @@ impl RenderFrame {
         let mut items = vec![];
         let mut dir_lights = vec![];
         let mut locals = vec![];
+        let mut decals = vec![];
         let mut shadow = None;
         // bodies for the rays of inverse kinematics (gathered once, only when needed)
         let mut rays: Option<crate::physics::RayWorld> = None;
@@ -279,6 +293,7 @@ impl RenderFrame {
                     Some(mesh) => (mesh, m.color),
                     None => (MeshRef::Shape(Shape::Cube), [1.0, 0.0, 1.0]),
                 };
+                let moves = matches!(&mesh, MeshRef::Model(md) if md.skeleton.is_some());
                 let (local_center, local_radius) = match &mesh {
                     // an animated model reaches beyond its rest pose
                     MeshRef::Model(md) => (md.center, md.half.length() * if md.skeleton.is_some() { 1.6 } else { 1.0 }),
@@ -300,7 +315,12 @@ impl RenderFrame {
                     unlit: m.unlit,
                     selected: selected.contains(&e.id),
                     cast_shadow: m.cast_shadow,
+                    // (a picture would slide over what a skeleton moves)
+                    decals: m.decals && !moves,
                 });
+            }
+            if let Some(look) = &e.decal {
+                decals.push(Painted::new(assets, look.clone(), world));
             }
             if let Some(l) = &e.light {
                 let c = [l.color[0] * l.intensity, l.color[1] * l.intensity, l.color[2] * l.intensity];
@@ -356,9 +376,8 @@ impl RenderFrame {
             item.in_shadow = item.cast_shadow && (shades(item) || locals.iter().any(near));
         }
         // far away, detailed models switch to their simpler versions; specks are skipped
-        let focal = proj.y_axis.y.abs();
         for item in &mut items {
-            let size = item.radius * focal / if flat { 1.0 } else { item.center.distance(cam_pos).max(0.01) };
+            let size = size_on_screen(&proj, cam_pos, item.center, item.radius);
             if size < 0.004 && !item.selected {
                 item.in_view = false;
                 item.in_shadow = false;
@@ -375,7 +394,7 @@ impl RenderFrame {
             }
         }
         items.retain(|i| i.in_view || i.in_shadow);
-        RenderFrame {
+        let mut f = RenderFrame {
             view,
             proj,
             cam_pos,
@@ -395,13 +414,16 @@ impl RenderFrame {
             grid: false,
             lines: vec![],
             particles: vec![],
+            decals: vec![],
             shadow,
             pivot: None,
             quality: Quality::default(),
             edges: Edges::default(),
             live: false,
             panel: 0,
-        }
+        };
+        f.add_decals(decals);
+        f
     }
 
     pub fn line(&mut self, a: Vec3, b: Vec3, c: [f32; 4]) {

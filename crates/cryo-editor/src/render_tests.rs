@@ -1,9 +1,10 @@
 //! Pictures drawn by the renderer without a window (see `offscreen.rs`), and what must be seen in them.
 
+use crate::decal::{on_surface, Decal};
 use crate::assets::{finish_map, model_of, Assets, FinishPart, Material, SubMesh, TextureData};
 use crate::fx::Sprite;
 use crate::offscreen::{camera, Canvas, Picture};
-use crate::render::{Edges, Quality, RenderFrame};
+use crate::render::{Edges, Painted, Quality, RenderFrame};
 use crate::scene::{LightKind, Scene, Shape};
 use crate::skel::{Channel, SkClip, Skeleton, Skin, SkinData, Target};
 use glam::{Mat4, Quat, Vec2, Vec3};
@@ -987,6 +988,134 @@ fn lines_on_a_surface_are_seen_whole() {
             assert!(axis > 30.0 && edge > 30.0, "from {eye}, {edges:?} at {scale}: {axis} {edge}");
         }
     }
+}
+
+/// A decal on a surface, 1 m wide unless told otherwise.
+fn decal(s: &mut Stage, look: Decal, at: Vec3, normal: Vec3, size: f32) -> Painted {
+    Painted::new(&mut s.assets, look, on_surface(at, normal, Vec3::Y, Vec3::new(size, size, 0.4), 0.0))
+}
+
+/// A frame with these decals.
+fn painted(s: &mut Stage, decals: Vec<Painted>) -> Picture {
+    let mut f = s.frame();
+    f.add_decals(decals);
+    s.canvas.draw(&f)
+}
+
+fn paint_of(color: [f32; 3]) -> Decal {
+    Decal { color, ..Default::default() }
+}
+
+/// A grey wall in front of the camera, 4 m wide, and light from around.
+fn wall() -> Option<Stage> {
+    let mut s = Stage::new()?;
+    s.scene.ambient = [0.6; 3];
+    let id = s.shape(Shape::Cube, Vec3::new(0.0, 0.0, -0.5), Vec3::new(4.0, 4.0, 1.0));
+    let m = s.scene.get_mut(id).unwrap().mesh.as_mut().unwrap();
+    (m.color, m.shininess) = ([0.5; 3], 0.0);
+    Some(s)
+}
+
+#[test]
+fn a_decal_paints_what_is_inside_its_box() {
+    let Some(mut s) = wall() else { return };
+    let bare = s.draw();
+    // the left half of its picture is red, the right one is green, and its upper part is clear
+    let rgba = (0..64 * 64).flat_map(|i| [if i % 64 < 32 { 255 } else { 0 }, if i % 64 < 32 { 0 } else { 255 }, 0, if i / 64 < 16 { 0 } else { 255 }]);
+    let picture = Arc::new(TextureData::new(64, 64, rgba.collect()));
+    let sign = |s: &mut Stage, at: Vec3| Painted { picture: Some(picture.clone()), ..decal(s, Decal::default(), at, Vec3::Z, 1.0) };
+    let d = sign(&mut s, Vec3::ZERO);
+    let p = painted(&mut s, vec![d]);
+    p.keep("decal_sign");
+    let at = |s: &mut Stage, p: &Picture, x: f32, y: f32| {
+        let (u, v) = seen_at(s, Vec3::new(x, y, 0.0));
+        p.mean(u, v, 1)
+    };
+    let (left, right) = (at(&mut s, &p, -0.25, -0.2), at(&mut s, &p, 0.25, -0.2));
+    assert!(left[0] > left[1] * 3.0 && right[1] > right[0] * 3.0, "{left:?} {right:?}");
+    for (x, y) in [(0.0, 0.4), (-0.7, 0.0), (0.7, 0.0), (0.0, -0.7)] {
+        let (now, before) = (at(&mut s, &p, x, y), at(&mut s, &bare, x, y));
+        assert!(near(now, before, 1.0), "{x} {y}: {now:?} {before:?}");
+    }
+    // another one over it, moved to the right
+    let two = vec![sign(&mut s, Vec3::ZERO), decal(&mut s, paint_of([0.0, 0.0, 1.0]), Vec3::new(0.25, 0.0, 0.0), Vec3::Z, 0.5)];
+    let p = painted(&mut s, two);
+    let (left, right) = (at(&mut s, &p, -0.25, -0.2), at(&mut s, &p, 0.25, -0.2));
+    assert!(left[0] > left[1] * 3.0 && right[2] > right[1] * 3.0, "{left:?} {right:?}");
+    // what is too far from the surface, or turned away from it, does not get there
+    let apart = decal(&mut s, paint_of([1.0, 0.0, 0.0]), Vec3::new(0.0, 0.0, 0.3), Vec3::Z, 1.0);
+    let sideways = decal(&mut s, paint_of([1.0, 0.0, 0.0]), Vec3::ZERO, Vec3::X, 1.0);
+    let p = painted(&mut s, vec![apart, sideways]);
+    assert!(off(&p, &bare) < 0.1, "{}", off(&p, &bare));
+}
+
+#[test]
+fn decals_choose_what_they_are_on() {
+    let Some(mut s) = wall() else { return };
+    let box_ = s.shape(Shape::Cube, Vec3::new(0.5, 0.0, 0.0), Vec3::new(1.0, 1.0, 0.1));
+    s.scene.get_mut(box_).unwrap().mesh.as_mut().unwrap().color = [0.5; 3];
+    let red = |s: &mut Stage, only: Option<u64>| {
+        let d = Painted { only, ..decal(s, paint_of([1.0, 0.0, 0.0]), Vec3::ZERO, Vec3::Z, 0.8) };
+        let p = painted(s, vec![d]);
+        [Vec3::new(-0.2, 0.0, 0.0), Vec3::new(0.2, 0.0, 0.05)].map(|at| {
+            let (u, v) = seen_at(s, at);
+            let c = p.mean(u, v, 1);
+            c[0] > c[1] * 3.0
+        })
+    };
+    assert_eq!(red(&mut s, None), [true, true]);
+    assert_eq!(red(&mut s, Some(box_)), [false, true]);
+    // one that is gone
+    assert_eq!(red(&mut s, Some(999)), [false, false]);
+    s.scene.get_mut(box_).unwrap().mesh.as_mut().unwrap().decals = false;
+    assert_eq!(red(&mut s, None), [true, false]);
+}
+
+#[test]
+fn decals_have_relief_and_shine_and_glow() {
+    let Some(mut s) = wall() else { return };
+    s.sun(Vec3::new(0.0, -1.0, -1.0), 1.5);
+    let lit = |s: &mut Stage, d: Painted| {
+        let p = painted(s, vec![d]);
+        [0.2, -0.2].map(|y| {
+            let (u, v) = seen_at(s, Vec3::new(0.0, y, 0.0));
+            p.light(u, v, 1)
+        })
+    };
+    let grey = paint_of([0.5; 3]);
+    let flat = decal(&mut s, grey.clone(), Vec3::ZERO, Vec3::Z, 1.0);
+    let [top, bottom] = lit(&mut s, flat);
+    assert!((top - bottom).abs() < 2.0, "{top} {bottom}");
+    for map in [lump(), TextureData { green_down: true, rgba: lump().rgba.chunks_exact(4).flat_map(|p| [p[0], 255 - p[1], p[2], p[3]]).collect(), ..lump() }] {
+        let d = Painted { relief: Some(Arc::new(map)), ..decal(&mut s, grey.clone(), Vec3::ZERO, Vec3::Z, 1.0) };
+        let [top, bottom] = lit(&mut s, d);
+        assert!(top > bottom * 1.5, "{top} {bottom}");
+    }
+    // a wet one mirrors the light when it is seen from where that goes
+    (s.eye, s.target) = (Vec3::new(0.0, -3.0, 3.0), Vec3::ZERO);
+    let wet = |s: &mut Stage, shininess| {
+        let d = decal(s, Decal { color: [0.1; 3], shininess, ..Default::default() }, Vec3::ZERO, Vec3::Z, 1.0);
+        painted(s, vec![d]).light(0.5, 0.5, 2)
+    };
+    let (dry, wet) = (wet(&mut s, 0.0), wet(&mut s, 1.0));
+    assert!(wet > dry * 2.0, "{dry} {wet}");
+    // and a glowing one is seen in the dark
+    s.scene.entities.retain(|e| e.light.is_none());
+    s.scene.ambient = [0.0; 3];
+    let d = decal(&mut s, Decal { color: [0.0, 1.0, 0.2], glow: 1.0, ..Default::default() }, Vec3::ZERO, Vec3::Z, 1.0);
+    let p = painted(&mut s, vec![d]);
+    assert!(p.mean(0.5, 0.5, 2)[1] > 150.0 && p.light(0.1, 0.1, 2) < 3.0, "{:?}", p.mean(0.5, 0.5, 2));
+}
+
+#[test]
+fn thousands_of_marks_are_drawn_and_the_last_ones_win() {
+    let Some(mut s) = wall() else { return };
+    let mut many: Vec<Painted> = (0..3000).map(|i| decal(&mut s, paint_of([1.0, 0.0, 0.0]), Vec3::new((i % 60) as f32 * 0.05 - 1.5, (i / 60) as f32 * 0.05 - 1.2, 0.0), Vec3::Z, 0.06)).collect();
+    many.push(decal(&mut s, paint_of([0.0, 0.0, 1.0]), Vec3::ZERO, Vec3::Z, 0.5));
+    let p = painted(&mut s, many);
+    p.keep("decal_many");
+    let (blue, red) = (p.mean(0.5, 0.5, 2), p.mean(0.35, 0.5, 2));
+    assert!(blue[2] > blue[0] * 3.0 && red[0] > red[2] * 3.0, "{blue:?} {red:?}");
 }
 
 #[test]

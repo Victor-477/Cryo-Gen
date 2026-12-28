@@ -1,6 +1,7 @@
 //! What is kept on the graphics card: programs, meshes, pictures, and the numbers of each frame.
 
-use super::{DrawItem, MeshRef, MAX_JOINTS};
+use super::decals::Pile;
+use super::{MeshRef, RenderFrame, MAX_JOINTS};
 use crate::assets::{Material, ModelData, PastEdge, SubMesh, TextureData};
 use crate::scene::Shape;
 use crate::texcomp::Kind;
@@ -303,8 +304,10 @@ pub struct Store {
     anisotropy: f32,
     /// Block formats the card draws directly (compressed textures).
     support: crate::texcomp::Support,
-    /// Bytes of texture memory in use: (plain, compressed) and the number of textures.
-    pub tex_bytes: (usize, usize, usize),
+    /// The pictures of the decals.
+    pub pile: Pile,
+    /// Bytes that the pictures take: (plain, compressed), and how many there are.
+    tex_bytes: (usize, usize, usize),
     /// One white pixel, put where a mesh has no texture: some drivers (notably on macOS) complain
     /// about a sampler with nothing bound even if it is never read.
     pub white: glow::Texture,
@@ -346,15 +349,17 @@ impl Store {
             frame: 0,
             anisotropy,
             support,
+            pile: Pile::default(),
             tex_bytes: (0, 0, 0),
             white,
         })
     }
 
     /// Sends to the card what the frame needs and is not there yet.
-    pub unsafe fn prepare(&mut self, gl: &glow::Context, items: &[DrawItem]) {
+    pub unsafe fn prepare(&mut self, gl: &glow::Context, f: &RenderFrame) {
         self.frame += 1;
-        for item in items {
+        self.pile.keep(gl, &f.decals, self.support, self.anisotropy);
+        for item in &f.items {
             if let MeshRef::Model(m) = &item.mesh {
                 self.keep_model(gl, m);
                 for s in &m.subs {
@@ -395,6 +400,12 @@ impl Store {
             }
             !old(p.used)
         });
+    }
+
+    /// Bytes of texture memory in use: (plain, compressed) and the number of textures.
+    pub fn tex_bytes(&self) -> (usize, usize, usize) {
+        let ((plain, packed, count), pile) = (self.tex_bytes, self.pile.bytes);
+        (plain + pile.0, packed + pile.1, count + self.pile.texture().is_some() as usize)
     }
 
     pub fn parts(&self, mesh: &MeshRef) -> &[GpuMesh] {

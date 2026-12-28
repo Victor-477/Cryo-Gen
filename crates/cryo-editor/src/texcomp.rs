@@ -280,8 +280,16 @@ pub fn compress(rgba: &[u8], w: u32, h: u32, kind: Kind, format: Bc) -> GpuTextu
 
 /// The compressed form of a plain picture, from the cache when it was done before.
 pub fn compressed_for(rgba: &[u8], w: u32, h: u32, kind: Kind) -> GpuTexture {
+    compressed_as(rgba, w, h, kind, format_for(rgba, kind))
+}
+
+/// The same, in a format that is not the usual one for what it is.
+pub fn compressed_as(rgba: &[u8], w: u32, h: u32, kind: Kind, format: Bc) -> GpuTexture {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     (w, h, kind, 2u8).hash(&mut hasher);
+    if format != format_for(rgba, kind) {
+        format.code().hash(&mut hasher);
+    }
     rgba.hash(&mut hasher);
     let key = format!("{:016x}.bct", hasher.finish());
     let file = cache_dir().map(|d| d.join(&key));
@@ -290,7 +298,7 @@ pub fn compressed_for(rgba: &[u8], w: u32, h: u32, kind: Kind) -> GpuTexture {
             return t;
         }
     }
-    let t = compress(rgba, w, h, kind, format_for(rgba, kind));
+    let t = compress(rgba, w, h, kind, format);
     if let Some(f) = &file {
         if let Some(dir) = f.parent() {
             std::fs::create_dir_all(dir).ok();

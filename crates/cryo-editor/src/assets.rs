@@ -146,6 +146,8 @@ pub struct Assets {
     pub project_dir: PathBuf,
     models: HashMap<String, Option<Arc<ModelData>>>,
     textures: HashMap<String, Option<Arc<TextureData>>>,
+    /// Pictures of decals already asked for.
+    decals: HashMap<String, DecalPictures>,
     /// Meshes being edited in the engine: shown instead of the file on disk.
     pub overrides: HashMap<String, Arc<ModelData>>,
     /// Loading errors not yet shown in the Console.
@@ -156,6 +158,8 @@ pub struct Assets {
 }
 
 type PoseKey = u64;
+/// The picture of a decal and its relief.
+type DecalPictures = (Option<Arc<TextureData>>, Option<Arc<TextureData>>);
 
 /// What is known about each clip of every rigged model loaded (by project path): its length,
 /// for state machines that wait for part of a clip, and where its root bone goes, for root motion.
@@ -238,7 +242,7 @@ impl Assets {
         if let Some(c) = cache {
             crate::texcomp::set_cache_dir(c);
         }
-        Assets { project_dir, models: HashMap::new(), textures: HashMap::new(), overrides: HashMap::new(), errors: vec![], posed: HashMap::new(), joint_mats: HashMap::new() }
+        Assets { project_dir, models: HashMap::new(), textures: HashMap::new(), decals: HashMap::new(), overrides: HashMap::new(), errors: vec![], posed: HashMap::new(), joint_mats: HashMap::new() }
     }
 
     /// A model already loaded (never loads anything).
@@ -280,6 +284,29 @@ impl Assets {
         };
         self.textures.insert(rel.to_string(), loaded.clone());
         loaded
+    }
+
+    /// The picture of a decal and its relief, if it has one: a ready one, or a file of the project
+    /// (with the relief of `sign.png` in `sign_n.png`).
+    pub fn decal(&mut self, name: &str) -> DecalPictures {
+        if name.is_empty() {
+            return (None, None);
+        }
+        if let Some(known) = self.decals.get(name) {
+            return known.clone();
+        }
+        let made = match crate::decal::paint(name) {
+            Some((picture, relief)) => (Some(Arc::new(picture)), relief.map(Arc::new)),
+            None => {
+                let beside = name.rsplit_once('.').and_then(|(stem, ext)| {
+                    let files = [ext, "png", "jpg", "jpeg", "dds", "ktx2"].map(|ext| format!("{stem}_n.{ext}"));
+                    files.into_iter().find(|f| self.project_dir.join(f).is_file())
+                });
+                (self.texture(name), beside.and_then(|f| self.texture(&f)))
+            }
+        };
+        self.decals.insert(name.to_string(), made.clone());
+        made
     }
 
     /// Names of the animation clips inside a model (empty when it has no skeleton).
@@ -364,6 +391,7 @@ impl Assets {
     pub fn invalidate(&mut self, rel: &str) {
         self.models.remove(rel);
         self.textures.remove(rel);
+        self.decals.clear();
     }
 }
 

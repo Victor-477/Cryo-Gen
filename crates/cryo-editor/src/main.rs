@@ -21,6 +21,8 @@ mod pose;
 mod animator;
 mod anim_ui;
 mod debug_ui;
+mod decal;
+mod decal_ui;
 mod meshmode;
 mod highlight;
 mod history;

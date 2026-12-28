@@ -77,6 +77,8 @@ pub struct State {
     pub autosaved: crate::autosave::Autosave,
     /// Where the rectangle that selects objects began, in the Scene.
     pub marquee: Option<egui::Pos2>,
+    /// The decal that is following the pointer.
+    pub placing: Option<crate::decal_ui::Placing>,
     /// The steps of the gizmo as they are in the settings file.
     snap_saved: crate::settings::SnapSteps,
     pub renderer: Option<Arc<Mutex<Renderer>>>,
@@ -235,6 +237,7 @@ impl State {
             behind: vec![],
             autosaved: Default::default(),
             marquee: None,
+            placing: None,
             snap_saved: settings.snap,
             renderer: None,
             render_error: None,
@@ -2344,7 +2347,7 @@ impl State {
 
     /// Records an undo step when the scene changes and no edit is in progress.
     fn track_history(&mut self, ctx: &egui::Context) {
-        if self.playing() {
+        if self.playing() || self.placing.is_some() {
             return;
         }
         let busy = ctx.input(|i| i.pointer.any_down()) || ctx.egui_wants_keyboard_input();
@@ -2355,7 +2358,7 @@ impl State {
     }
 
     /// Places a newly created object in front of the editor camera.
-    fn place_new(&mut self, id: u64) {
+    pub fn place_new(&mut self, id: u64) {
         let mut p = self.cam.pos + self.cam.forward() * 8.0;
         p.y = p.y.max(0.5);
         let p = (p * 2.0).round() / 2.0;
@@ -2599,6 +2602,19 @@ impl State {
                 }
             }
         });
+        ui.menu_button(tr!("🖼  Decal", "🖼  Decalque"), |ui| {
+            egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                if let Some(picture) = crate::decal_ui::picture_menu(ui, &self.project_files(crate::assets::IMAGE_EXTS), None) {
+                    self.add_decal(&picture);
+                    ui.close();
+                }
+            });
+        })
+        .response
+        .on_hover_text(tr!(
+            "A picture projected onto what is already there: stains, cracks, signs.",
+            "Uma imagem projetada sobre o que já existe: manchas, rachaduras, placas."
+        ));
         if ui
             .button(tr!("🎬  Cutscene", "🎬  Cutscene"))
             .on_hover_text(tr!(

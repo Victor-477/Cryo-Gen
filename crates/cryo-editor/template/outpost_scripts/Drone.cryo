@@ -63,6 +63,8 @@ script Drone {
             if hit != nil {
                 if hit.entity == hero {
                     hero.send("hit", damage, b.shot.position)
+                } else {
+                    fx.mark("scorch", hit, 0.6)
                 }
                 b.life = 0
             }
@@ -142,6 +144,7 @@ script Drone {
             self.tag = "wreck"
             self.visible = false
             fx.burst(self.position, "explosion", 40)
+            fx.mark("scorch", scene.raycast(self.position, vec3(0, -1, 0), 6, self), 2.5)   // on the floor under it
             audio.play_at("sounds/boom.wav", self.position, 1)
             emit("enemy_down", area)
             after(0.3, "vanish")

@@ -24,7 +24,7 @@ name: text | Its name in the Hierarchy | O nome dele na Hierarquia
 tag: text<tag> | Its tag, to tell kinds of object apart | A etiqueta dele, para separar tipos de objeto
 parent: entity, read-only | The object it is inside of (`nil` at the top) | O objeto em que ele está dentro (`nil` se nenhum)
 visible: bool | Whether it is drawn. Hidden objects do not collide | Se é desenhado. Objetos escondidos não colidem
-color: vec3 | Colour of the mesh, each channel from 0 to 1 | Cor da malha, cada canal de 0 a 1
+color: vec3 | Colour of the mesh, or of the decal, each channel from 0 to 1 | Cor da malha, ou do decalque, cada canal de 0 a 1
 grounded: bool, read-only | Standing on something (needs Physics) | Apoiado em algo (precisa de Física)
 trigger: bool | Whether its body is a trigger: it notices touches and stops nobody | Se o corpo é um gatilho: percebe toques e não barra ninguém
 layer: num | Collision layer of its body, 0 to 15 | Camada de colisão do corpo, de 0 a 15
@@ -91,6 +91,7 @@ path(from: vec3, to: vec3, radius?: num): list<vec3> | The corners of a way arou
 entity: entity, read-only | What was hit | O que foi atingido
 point: vec3, read-only | Where, in the world | Onde, no mundo
 normal: vec3, read-only | The direction the surface faces | A direção para onde a superfície aponta
+direction: vec3, read-only | The direction the ray was going | A direção em que o raio ia
 distance: num, read-only | How far from the start | A que distância do início
 
 [time]
@@ -115,6 +116,8 @@ playing(clip: text<clip>): bool | Whether it is playing | Se está tocando
 burst(position: vec3, effect: text<burst>, count?: num, color?: vec3|nil, direction?: vec3) | Particles that burst out at once | Partículas que saem de uma vez
 play(effect: text<effect>, position: vec3, seconds?: num) | Plays a ready effect, or a .cryofx file, at a place | Toca um efeito pronto, ou um arquivo .cryofx, em um lugar
 clear() | Removes every particle | Remove todas as partículas
+mark(picture: text<mark>, hit: hit|map|nil, size?: num|nil, seconds?: num|nil, color?: vec3|nil, turn?: num|nil) | Leaves a picture on what `scene.raycast` found: a bullet hole, blood, burns | Deixa uma imagem no que `scene.raycast` achou: um buraco de tiro, sangue, queimado
+clear_marks() | Removes every mark | Remove todas as marcas
 
 [video]
 play(file: text<video>) | Shows a video over the game, which waits; `on video_end(file)` when it ends | Mostra um vídeo sobre o jogo, que espera; `on video_end(file)` quando termina

@@ -76,7 +76,8 @@ script Trooper {
                 hit.entity.send("hit", damage, hit.point)
                 fx.burst(hit.point, "sparks", 18, nil, hit.normal)
             } else {
-                // a bullet on a wall or the floor: sparks and a puff of dust off the surface
+                // a bullet on a wall or the floor: a hole, sparks and a puff of dust off the surface
+                fx.mark("hole", hit)
                 fx.burst(hit.point, "sparks", 8, nil, hit.normal)
                 fx.burst(hit.point + hit.normal * 0.05, "dust", 5, nil, hit.normal)
             }

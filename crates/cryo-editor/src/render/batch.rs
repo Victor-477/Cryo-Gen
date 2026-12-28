@@ -98,7 +98,7 @@ pub fn picture(f: &RenderFrame, marks: &[u64]) -> u64 {
     // (all by their names, so that whatever is added to a frame has to be thought of here)
     let RenderFrame {
         view, proj, items, dir_lights, locals, ambient, sky_top, sky_horizon, fog, render_scale, relief, bloom, ssao,
-        reflections, indirect, particles, shadow, pivot, quality, edges, cam_pos: _, grid: _, lines: _, live: _, panel: _,
+        reflections, indirect, particles, decals, shadow, pivot, quality, edges, cam_pos: _, grid: _, lines: _, live: _, panel: _,
     } = f;
     let mut mark = mix(0, [*quality as u64, *edges as u64, items.len() as u64, locals.len() as u64]);
     let mut add = |numbers: &[f32]| mark = mix(mark, numbers.iter().map(|n| n.to_bits() as u64));
@@ -118,9 +118,16 @@ pub fn picture(f: &RenderFrame, marks: &[u64]) -> u64 {
         add(&[p.glow as u8 as f32, p.shape as f32, p.seed as f32]);
     }
     for i in items {
-        add(&[i.color[0], i.color[1], i.color[2], i.shininess, (i.unlit as u8 + i.selected as u8 * 2 + i.cast_shadow as u8 * 4) as f32]);
+        let ways = i.unlit as u8 + i.selected as u8 * 2 + i.cast_shadow as u8 * 4 + i.decals as u8 * 8;
+        add(&[i.color[0], i.color[1], i.color[2], i.shininess, ways as f32]);
     }
-    mix(mark, marks.iter().copied().chain(locals.iter().map(|l| l.mark())))
+    for d in decals {
+        let look = &d.look;
+        add(&d.place.to_cols_array());
+        add(&[look.color[0], look.color[1], look.color[2], look.opacity, look.shininess, look.glow]);
+    }
+    let pictures = decals.iter().flat_map(|d| [d.picture.as_ref().map_or(0, |t| t.id), d.relief.as_ref().map_or(0, |t| t.id), d.only.map_or(0, |id| id + 1)]);
+    mix(mark, marks.iter().copied().chain(locals.iter().map(|l| l.mark())).chain(pictures))
 }
 
 /// Stirs numbers into another one.
@@ -151,7 +158,8 @@ pub fn describe(f: &RenderFrame, before: &[Option<Thing>]) -> Vec<[f32; 4]> {
         let old_place = was.and_then(|was| was.joints.as_ref()).filter(alike).map_or(place, |old| put(old));
         out.extend(rows(&item.model));
         let c = item.color;
-        out.push([place, old_place, 0.0, 0.0]);
+        // (which one it is, from 1, for the decals painted only on it; 0: it takes none)
+        out.push([place, old_place, if item.decals { i as f32 + 1.0 } else { 0.0 }, 0.0]);
         out.push([c[0], c[1], c[2], item.shininess.clamp(0.0, 1.0)]);
         out.extend(rows(&was.map_or(item.model, |was| was.model)));
     }

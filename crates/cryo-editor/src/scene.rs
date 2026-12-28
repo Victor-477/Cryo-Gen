@@ -70,6 +70,9 @@ pub struct MeshRenderer {
     pub unlit: bool,
     #[serde(default = "yes")]
     pub cast_shadow: bool,
+    /// Whether decals are painted on it (never on what a skeleton moves).
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub decals: bool,
     /// Bounding box of the imported model (centre, half size), in local space.
     #[serde(default)]
     pub model_bounds: Option<([f32; 3], [f32; 3])>,
@@ -335,6 +338,7 @@ impl MeshRenderer {
             shininess: 0.3,
             unlit: false,
             cast_shadow: true,
+            decals: true,
             model_bounds: None,
             animation: String::new(),
             anim_speed: 1.0,
@@ -613,6 +617,9 @@ pub struct Entity {
     /// Particles it keeps emitting (Inspector > Particles).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emitter: Option<crate::fx::Emitter>,
+    /// A picture projected onto what is inside its box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decal: Option<crate::decal::Decal>,
     /// Walks the baked navigation area by itself (scripts: `move_to`, `chase`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<crate::navmesh::NavAgent>,
@@ -623,6 +630,10 @@ pub struct Entity {
 
 fn yes() -> bool {
     true
+}
+
+fn is_yes(on: &bool) -> bool {
+    *on
 }
 
 impl Entity {
@@ -842,6 +853,7 @@ impl Scene {
             physics: None,
             script: None,
             emitter: None,
+            decal: None,
             agent: None,
             prefab: None,
         });

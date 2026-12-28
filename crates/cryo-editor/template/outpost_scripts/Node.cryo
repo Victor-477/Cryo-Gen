@@ -15,6 +15,7 @@ script Node {
         if health <= 0 {
             fx.burst(self.position + vec3(0, 1, 0), "explosion", 60)
             fx.burst(self.position + vec3(0, 1, 0), "magic", 40)
+            fx.mark("scorch", scene.raycast(self.position + vec3(0, 1, 0), vec3(0, -1, 0), 6, self), 3.5)
             audio.play_at("sounds/boom.wav", self.position, 1)
             emit("node_down")
             self.destroy()

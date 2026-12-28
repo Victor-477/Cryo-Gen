@@ -2,6 +2,7 @@
 
 use super::batch::{self, describe, Groups, Run};
 use super::cells::{self, Cells};
+use super::decals;
 use super::gpu::{bytes, stream, GpuMesh, Numbers, Program, Store, Timer};
 use super::grid;
 use super::lamps::{self, Lamps};
@@ -88,12 +89,14 @@ impl Panel {
     }
 }
 
-/// The lights of a frame, as the program of the meshes gets to know them.
+/// The lights and the decals of a frame, as the program of the meshes gets to know them.
 struct Light {
     sun: Option<sun::Plan>,
     cells: Cells,
     /// Where the lamps begin among the numbers of the frame.
     lamps: usize,
+    /// The same for the decals, if there are any.
+    marks: Option<usize>,
 }
 
 /// The lamps of a frame: if there are too many, the ones nearest to the camera.
@@ -229,7 +232,7 @@ impl Renderer {
 
     /// Bytes of texture memory in use: (plain, compressed) and the number of textures.
     pub fn tex_bytes(&self) -> (usize, usize, usize) {
-        self.store.tex_bytes
+        self.store.tex_bytes()
     }
 
     /// Draws a frame. `viewport` = [x, y, width, height] in pixels (already set up by egui).
@@ -256,7 +259,7 @@ impl Renderer {
     }
 
     unsafe fn paint_frame(&mut self, gl: &glow::Context, f: &RenderFrame, panel: &mut Panel, viewport: [i32; 4]) {
-        self.store.prepare(gl, &f.items);
+        self.store.prepare(gl, f);
         let screen = gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
         let mut clip = [0i32; 4];
         gl.get_parameter_i32_slice(glow::SCISSOR_BOX, &mut clip);
@@ -302,9 +305,15 @@ impl Renderer {
         let lamps = lit_by(f);
         let shadows = panel.lamps.plan(gl, f, &lamps, viewport[3] as f32, &groups, &mut lists);
         panel.waits = shadows.waits || sun.as_ref().is_some_and(|s| s.waits);
+        let marks = decals::shown(f);
         let balls: Vec<(Vec3, f32)> = lamps.iter().map(|l| l.ball(f.indirect > 0.0)).collect();
-        let light = Light { sun, cells: cells::cut(f, &balls, &mut lists), lamps: numbers.len() };
+        let mark_balls: Vec<(Vec3, f32)> = marks.iter().map(|d| d.ball()).collect();
+        let mut light = Light { sun, cells: cells::cut(f, [&balls, &mark_balls], &mut lists), lamps: numbers.len(), marks: None };
         describe_lamps(&lamps, &shadows, &mut numbers);
+        if !marks.is_empty() {
+            light.marks = Some(numbers.len());
+            decals::describe(&marks, &f.items, &self.store.pile, &mut numbers);
+        }
         let numbers = self.numbers.send(gl, &mut numbers);
         let lists = self.lists.send(gl, &mut lists);
 
@@ -421,7 +430,7 @@ impl Renderer {
         gl.disable(glow::BLEND);
         panel.stats = draw.stats.get();
         self.stats += panel.stats;
-        for unit in (0..11).rev() {
+        for unit in (0..12).rev() {
             gl.active_texture(glow::TEXTURE0 + unit);
             gl.bind_texture(glow::TEXTURE_2D, None);
             gl.bind_texture(glow::TEXTURE_2D_ARRAY, None);
@@ -585,7 +594,10 @@ impl Renderer {
             p.vec3s(gl, "u_ldir_color[0]", &suns.iter().map(|l| l.1).collect::<Vec<_>>());
         }
         p.int(gl, "u_lamps", light.lamps as i32);
-        p.int(gl, "u_cells", light.cells.first as i32);
+        p.int(gl, "u_cells", light.cells.first[0] as i32);
+        p.int(gl, "u_marks", light.marks.map_or(-1, |first| first as i32));
+        p.int(gl, "u_mark_cells", light.cells.first[1] as i32);
+        p.pile(gl, "u_mark_map", 11, self.store.pile.texture());
         p.vec4(gl, "u_picture", picture.map(|v| v as f32));
         p.vec4(gl, "u_ahead", light.cells.ahead.to_array());
         p.vec3(gl, "u_cuts", light.cells.cuts.to_array());

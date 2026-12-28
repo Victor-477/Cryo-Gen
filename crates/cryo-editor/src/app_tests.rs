@@ -1745,10 +1745,157 @@ fn texts_of_source(src: &str) -> String {
     out
 }
 
+/// Where a place of the world shows in the Scene.
+fn in_the_scene(b: &mut Bot, p: Vec3) -> Pos2 {
+    let r = b.st().tab_rects[&crate::app::Tab::Scene];
+    let cam = &b.st().cam;
+    crate::viewport::project(cam.projection(r.width() / r.height()) * cam.view(), r, p).unwrap()
+}
+
+/// A wall that faces the camera, on a floor. Returns the wall.
+fn a_wall(b: &mut Bot) -> u64 {
+    b.st().scene.entities.clear();
+    let mut slab = |name: &str, at: Vec3, size: Vec3| {
+        let id = b.st().scene.add_mesh(Shape::Cube);
+        let e = b.st().scene.get_mut(id).unwrap();
+        (e.name, e.position, e.scale) = (name.into(), at, size);
+        id
+    };
+    slab("Floor", Vec3::new(0.0, -0.5, 0.0), Vec3::new(20.0, 1.0, 20.0));
+    let wall = slab("Wall", Vec3::new(0.0, 2.0, -1.0), Vec3::new(8.0, 4.0, 2.0));
+    let cam = &mut b.st().cam;
+    (cam.pos, cam.yaw, cam.pitch, cam.ortho) = (Vec3::new(0.0, 2.5, 7.0), 0.0, -0.2, false);
+    b.st().focus_tab = Some(crate::app::Tab::Scene);
+    b.frames(60);
+    wall
+}
+
+#[test]
+fn a_decal_goes_where_the_pointer_is_until_a_click() {
+    let mut b = Bot::new("decalplace");
+    let wall = a_wall(&mut b);
+    assert!(b.st().cam.forward().distance(Vec3::new(0.0, -0.199, -0.98)) < 0.01, "{}", b.st().cam.forward());
+    let pose = |b: &mut Bot, id: u64| {
+        let world = b.st().scene.world_matrix(id);
+        (world.w_axis.truncate(), world.transform_vector3(Vec3::NEG_Z).normalize(), world.transform_vector3(Vec3::Y).normalize())
+    };
+    // at first in the middle of the view, which is on the wall
+    b.st().add_decal("hole");
+    let id = b.st().selected.unwrap();
+    let (at, ahead, _) = pose(&mut b, id);
+    assert!(at.x.abs() < 1e-3 && at.z.abs() < 1e-3 && ahead.distance(Vec3::NEG_Z) < 1e-3, "{at} {ahead}");
+    b.key(Key::Escape);
+    assert!(b.st().scene.get(id).is_none(), "a new one is given up");
+
+    b.click("+ Create");
+    b.click("🖼  Decal");
+    b.click("Blood");
+    let id = b.st().selected.unwrap();
+    assert!(b.sees("Click where the decal goes"));
+    // it follows the pointer: over the wall, and over the floor with its top away from the camera
+    let on_wall = Vec3::new(2.0, 1.5, 0.0);
+    let to = in_the_scene(&mut b, on_wall);
+    b.frame(vec![Event::PointerMoved(to)]);
+    let (at, ahead, up) = pose(&mut b, id);
+    assert!(at.distance(on_wall) < 0.02 && ahead.distance(Vec3::NEG_Z) < 1e-3 && up.distance(Vec3::Y) < 1e-3, "{at} {ahead} {up}");
+    let on_floor = Vec3::new(-1.5, 0.0, 2.0);
+    let to = in_the_scene(&mut b, on_floor);
+    b.click_at(to);
+    let (at, ahead, up) = pose(&mut b, id);
+    assert!(at.distance(on_floor) < 0.02 && ahead.distance(Vec3::NEG_Y) < 1e-3 && up.distance(Vec3::NEG_Z) < 1e-3, "{at} {ahead} {up}");
+    // the click left it there
+    assert!(!b.sees("Click where the decal goes"));
+    let away = in_the_scene(&mut b, on_wall);
+    b.frame(vec![Event::PointerMoved(away)]);
+    assert!(pose(&mut b, id).0.distance(on_floor) < 0.02);
+
+    // where it is seen, a click selects it, and beside it what is there
+    b.st().selected = Some(wall);
+    b.click_at(to);
+    assert_eq!(b.st().selected, Some(id));
+    // (on the side without the arrows of the gizmo)
+    let beside = in_the_scene(&mut b, on_floor - Vec3::X * 0.6);
+    b.click_at(beside);
+    assert_eq!(b.st().selected.and_then(|id| b.app.st.scene.get(id)).map(|e| e.name.clone()).as_deref(), Some("Floor"));
+
+    // making it and placing it are one thing to undo
+    b.cmd(Key::Z);
+    assert!(b.st().scene.get(id).is_none() && b.st().scene.entities.len() == 2);
+    assert_eq!(b.errors(), Vec::<String>::new());
+}
+
+#[test]
+fn several_decals_are_left_with_shift_and_escape_gives_up() {
+    let mut b = Bot::new("decalshift");
+    a_wall(&mut b);
+    let decals = |b: &mut Bot| b.st().scene.entities.iter().filter(|e| e.decal.is_some()).map(|e| e.position).collect::<Vec<_>>();
+    b.st().add_decal("hole");
+    b.frames(2);
+    b.mods = Modifiers::SHIFT;
+    for x in [-1.0, 0.0, 1.0] {
+        let to = in_the_scene(&mut b, Vec3::new(x, 1.0, 0.0));
+        b.click_at(to);
+    }
+    b.mods = Modifiers::NONE;
+    b.key(Key::Escape);
+    let left = decals(&mut b);
+    assert_eq!(left.iter().map(|p| p.x.round()).collect::<Vec<_>>(), [-1.0, 0.0, 1.0], "the one that was still following is gone: {left:?}");
+    // one that has its place goes back to it
+    let id = b.st().scene.entities.iter().find(|e| e.decal.is_some()).unwrap().id;
+    b.st().selected = Some(id);
+    b.frames(2);
+    b.click("Place on a surface");
+    let to = in_the_scene(&mut b, Vec3::new(3.0, 3.0, 0.0));
+    b.frame(vec![Event::PointerMoved(to)]);
+    assert!(decals(&mut b)[0].x > 2.9);
+    b.key(Key::Escape);
+    assert_eq!(decals(&mut b), left);
+    // the camera can be turned in the meantime
+    b.click("Place on a surface");
+    b.mods = Modifiers::ALT;
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::ALT };
+    b.frame(vec![Event::PointerMoved(to)]);
+    b.frame(vec![button(to, true)]);
+    b.frame(vec![Event::PointerMoved(to + egui::vec2(60.0, 0.0))]);
+    b.frame(vec![button(to + egui::vec2(60.0, 0.0), false)]);
+    b.mods = Modifiers::NONE;
+    b.frames(1);
+    assert!(b.sees("Click where the decal goes"));
+}
+
+#[test]
+fn a_picture_dropped_with_shift_is_a_decal() {
+    let mut b = Bot::new("decaldrop");
+    let wall = a_wall(&mut b);
+    image::RgbaImage::from_pixel(64, 32, image::Rgba([200, 30, 30, 255])).save(b.dir.join("textures/Exit.png")).unwrap();
+    image::RgbaImage::from_pixel(64, 32, image::Rgba([128, 128, 255, 255])).save(b.dir.join("textures/Exit_n.png")).unwrap();
+    let (from, toward) = (Vec3::new(1.0, 2.0, 5.0), Vec3::NEG_Z);
+    b.st().drop_decal("textures/Exit.png", from, toward);
+    let id = b.st().selected.unwrap();
+    let e = b.st().scene.get(id).unwrap().clone();
+    assert_eq!((e.name.as_str(), e.decal.as_ref().unwrap().picture.as_str()), ("Exit", "textures/Exit.png"));
+    // twice as wide as it is tall, like the picture
+    assert!((e.scale.x - 1.0).abs() < 1e-3 && (e.scale.y - 0.5).abs() < 1e-3, "{}", e.scale);
+    assert!(e.position.distance(Vec3::new(1.0, 2.0, 0.0)) < 1e-3);
+    assert!(b.st().scene.get(wall).unwrap().mesh.as_ref().unwrap().texture.is_none());
+    b.st().drop_decal("textures/Exit.png", from, Vec3::Z);
+    assert_eq!(b.st().scene.entities.len(), 3, "nothing is there to take it");
+    // another picture is chosen in the Inspector: a square one, with the look of the ready ones.
+    // The relief of a picture is not offered as a picture
+    b.frames(2);
+    b.click("Exit.png");
+    assert!(!b.sees("Exit_n.png") && b.sees("(only a colour)"));
+    b.click("Blood");
+    let e = b.st().scene.get(id).unwrap();
+    assert_eq!((e.scale.x, e.scale.y), (1.0, 1.0));
+    assert_eq!(e.decal, Some(crate::decal::with_picture("blood").0));
+    assert_eq!(b.errors(), Vec::<String>::new());
+}
+
 /// The Rust files of the editor, without their tests.
 fn sources() -> Vec<(String, String)> {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let files = [src.clone(), src.join("runtime")].iter().flat_map(|d| std::fs::read_dir(d).unwrap()).map(|e| e.unwrap().path()).collect::<Vec<_>>();
+    let files = [src.clone(), src.join("runtime"), src.join("render")].iter().flat_map(|d| std::fs::read_dir(d).unwrap()).map(|e| e.unwrap().path()).collect::<Vec<_>>();
     let rust = files.into_iter().filter(|f| f.extension().is_some_and(|e| e == "rs") && !f.ends_with("app_tests.rs"));
     rust.map(|f| {
         let text = std::fs::read_to_string(&f).unwrap();
@@ -1784,7 +1931,7 @@ fn every_symbol_of_the_editor_can_be_drawn() {
         ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
     }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let folders = ["src", "src/runtime", "template", "template/scripts", "template/ashen_scripts", "template/outpost_scripts"];
+    let folders = ["src", "src/runtime", "src/render", "template", "template/scripts", "template/ashen_scripts", "template/outpost_scripts"];
     let mut files: Vec<PathBuf> = folders.iter().flat_map(|d| std::fs::read_dir(root.join(d)).unwrap()).map(|e| e.unwrap().path()).collect();
     files.sort();
     let mut missing = vec![];

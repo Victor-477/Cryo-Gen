@@ -75,6 +75,10 @@ impl State {
                 files(self, &mut out, &["cryofx"]);
             }
             "burst" => words(&mut out, crate::fx::PRESETS),
+            "mark" => {
+                crate::decal::READY.iter().for_each(|p| add(&mut out, p, crate::decal::ready_name(p)));
+                files(self, &mut out, crate::assets::IMAGE_EXTS);
+            }
             "clip" => {
                 for c in &self.scene.animations {
                     add(&mut out, &c.name, tr!("Timeline, {:.1} s", "Linha do tempo, {:.1} s", c.duration));
