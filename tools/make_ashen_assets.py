@@ -903,6 +903,43 @@ def slab(mat, w, d):
     m.box(mat, (0, -0.5, 0), (w, 1.0, d))
     return m
 
+def stairs(steps=9, rise=0.28, run=0.42, wide=3.4, top=3.6):
+    """The guards' walk along a wall: up one side and down the other, with a parapet on the outside.
+    Only what is seen is there: it is also what the characters walk on."""
+    m = Mesh()
+    half = top / 2 + (steps - 1) * run
+    walk = [(-half + i * run, -half + (i + 1) * run, (i + 1) * rise) for i in range(steps - 1)]
+    walk = walk + [(-top / 2, top / 2, steps * rise)] + [(-b, -a, h) for a, b, h in reversed(walk)]
+    def face(mat, n, *corners):
+        m.quad(mat, *[(np.array(c, float), np.array(n, float), None, (0, 0)) for c in corners])
+    def strip(x0, x1, parts, mat, left, right):
+        """Blocks side by side along Z, each from, to and how high; `left` and `right`: from which
+        height their sides are seen (None: not at all)."""
+        before = 0.0
+        for z, _, h in parts + [(half, half, 0.0)]:
+            low, high, up = min(h, before), max(h, before), h > before
+            near, far = (x0, x1) if up else (x1, x0)
+            if high > low:
+                face("stone", (0, 0, -1 if up else 1), (near, low, z), (near, high, z), (far, high, z), (far, low, z))
+            before = h
+        for (z0, z1, h), l, r in zip(parts, left, right):
+            face(mat, (0, 1, 0), (x0, h, z0), (x0, h, z1), (x1, h, z1), (x1, h, z0))
+            if l is not None:
+                face("stone", (-1, 0, 0), (x0, l, z1), (x0, h, z1), (x0, h, z0), (x0, l, z0))
+            if r is not None:
+                face("stone", (1, 0, 0), (x1, r, z0), (x1, h, z0), (x1, h, z1), (x1, r, z1))
+    ground, hidden = [0.0] * len(walk), [None] * len(walk)
+    strip(-wide / 2, wide / 2, walk, "flag", ground, hidden)
+    # the parapet goes up with the steps, two at a time, and has merlons over the landing
+    parapet = [(a, b, h + (0.55 if i % 2 == 0 else 0.55 - rise)) for i, (a, b, h) in enumerate(walk[:steps - 1])]
+    level = steps * rise + 0.6
+    third = top / 5
+    landing = [(-top / 2 + k * third, -top / 2 + (k + 1) * third, level + (0.55 if k % 2 == 0 else 0.0)) for k in range(5)]
+    parapet = parapet + landing + [(-b, -a, h) for a, b, h in reversed(parapet)]
+    floor = [h for _, _, h in walk[:steps - 1]] + [steps * rise] * 5 + [h for _, _, h in walk[steps:]]
+    strip(wide / 2, wide / 2 + 0.4, parapet, "stone", floor, [0.0] * len(parapet))
+    return m
+
 def throne():
     m = Mesh()
     m.box("stone", (0, 0.2, 0), (3.6, 0.4, 3.0))
@@ -926,7 +963,7 @@ if __name__ == "__main__":
                        ("pier", wall(3.5, 8.0, 3.2)), ("lintel", wall(6.0, 2.6, 3.2)), ("tower", tower()), ("pillar", pillar()),
                        ("portcullis", portcullis()), ("torch", torch()), ("barrel", barrel()), ("crate", crate()),
                        ("pine", pine()), ("rock", rock()), ("ruin", ruin()), ("banner", banner()), ("shrine", shrine()), ("potion", potion()),
-                       ("throne", throne()), ("ground_grass", slab("grass", 80, 56)), ("ground_cobble", slab("cobble", 36, 36)),
+                       ("throne", throne()), ("stairs", stairs()), ("ground_grass", slab("grass", 80, 56)), ("ground_cobble", slab("cobble", 36, 36)),
                        ("ground_hall", slab("flag", 26, 34))):
         write_obj(name, mesh, MAT, tile=4.0 if name.startswith("ground") else 3.0)
     for style, palette in (("knight", "knight"), ("boss", "boss"), ("skeleton", "bone"), ("archer", "bone"), ("brute", "bone")):

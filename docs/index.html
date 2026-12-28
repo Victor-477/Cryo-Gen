@@ -602,6 +602,8 @@ fade(<span class="n">1</span>, <span class="n">0.5</span>)   <span class="c">// 
 <tr><td><code>layer("Clip", weight)</code>, <code>layer("Clip", weight, "Bone")</code></td><td>Play a clip over the main one, optionally only on a bone and below; weight 0 fades it out.</td></tr>
 <tr><td><code>set_param("name", value)</code>, <code>trigger("name")</code>, <code>param("name")</code></td><td>Parameters of the model's Animator (numbers or true/false; a trigger lasts until a transition uses it).</td></tr>
 <tr><td><code>ik_look(target)</code>, <code>ik_reach("left"|"right", target)</code>, <code>foot_ik(on)</code></td><td>Inverse kinematics: head towards an entity or point, a hand to a point (<code>nil</code> stops), feet on the ground.</td></tr>
+<tr><td><code>ragdoll(true)</code>, <code>ragdoll(true, speed)</code>, <code>ragdoll(false)</code></td><td>Let a rigged model fall like a <a href="#ragdoll">rag doll</a>, thrown at a speed if you like, and get it up. Answers whether it is falling (needs the Rapier physics).</td></tr>
+<tr><td><code>add_impulse(v)</code>, <code>add_force(v)</code>, <code>add_torque(v)</code></td><td>Push a dynamic body: at once, all the time (every frame), or making it spin. With Rapier heavier bodies move less with the same impulse; characters are thrown too.</td></tr>
 <tr><td><code>move_to(point)</code>, <code>chase(entity)</code>, <code>stop_moving()</code></td><td>Walk over the baked walkable area (adds a Nav Agent if it has none); <code>on arrived()</code> when it gets there. <code>chase</code> keeps following.</td></tr>
 <tr><td><code>destroy()</code>, <code>exists()</code></td><td>Remove at the end of the frame / check it is still there. Once destroyed, it takes part in no more contacts: a coin is picked up once.</td></tr>
 <tr><td><code>add_physics("dynamic"|"static", "box"|"sphere")</code></td><td>Give a spawned entity a body.</td></tr>
@@ -736,6 +738,25 @@ self.layer(<span class="s">"Attack1"</span>, <span class="n">0</span>)          
 <pre><code>model.ik_look(hero)                  <span class="c">// an entity (at head height) or a point; nil stops</span>
 model.ik_reach(<span class="s">"right"</span>, lever.position) <span class="c">// a hand reaches for a point; nil lets go</span>
 model.foot_ik(<span class="k">false</span>)                 <span class="c">// e.g. while jumping</span></code></pre>
+<h3 id="ragdoll">Rag dolls</h3>
+<p><code>ragdoll(true)</code> lets a model with a skeleton fall: from the pose it is in, each part of its body turns into a solid piece, joined to the others as its bones are. There is nothing to set up. The shape and the weight of the pieces come from the model, and how far each joint turns comes from its clips: a knee bends in the fall as it does in the walk, and to the same side.</p>
+<figure><img src="img/ragdoll.png" alt="A skeleton with a bow in its hand tumbling down stone stairs along a castle wall">
+<figcaption>The archer of Ashen Keep, on its way down the stairs of the courtyard.</figcaption></figure>
+<pre><code><span class="k">on</span> hit(damage, from) {
+    health -= damage
+    <span class="k">if</span> health &lt;= <span class="n">0</span> {
+        <span class="k">let</span> away = normalize(self.position - from) * <span class="n">4</span>
+        <span class="k">if not</span> model.ragdoll(<span class="k">true</span>, away + vec3(<span class="n">0</span>, <span class="n">2</span>, <span class="n">0</span>)) {   <span class="c">// thrown by the blow</span>
+            model.animate(<span class="s">"Die"</span>, <span class="n">1</span>, <span class="k">false</span>)                <span class="c">// (in a scene with the classic physics)</span>
+        }
+    }
+}</code></pre>
+<ul>
+  <li>It needs the <b>Rapier</b> <a href="#physics">physics</a>. With the classic one the call answers <code>false</code>, and a clip can play instead.</li>
+  <li>The second value is the speed it is thrown at, if you like. The speed it had and the movement of its clip go along, so who dies running rolls on. <code>add_impulse</code>, <code>add_force</code> and a second <code>ragdoll(true, speed)</code> throw it again.</li>
+  <li>The entity, or its first parent with Physics, goes with the body: <code>self.position</code> is where it lies, and rays and contacts find it there. It falls on floors, stairs and loose things; living characters walk through it.</li>
+  <li><code>ragdoll(false)</code> gets it up where it lies, back to its clip in less than half a second.</li>
+</ul>
 
 <h2 id="controls">Gamepads and controls</h2>
 <p>Plug in a gamepad (Xbox, PlayStation, Switch Pro and most others) and games answer to it with no changes:</p>
@@ -879,6 +900,7 @@ talents.rank(<span class="s">"keen_edge"</span>)   talents.open()
   <li><b>Character controller</b> (Physics &gt; Character controller, dynamic bodies): climbs steps up to 45 cm (half its own height at most), walks up slopes up to 46° and slides down steeper ones, keeps its feet on the ground on stairs and on the way down, and slides along walls. It pushes loose things, light ones at its own pace and heavy ones slowly, and weighs on what it stands on. A jump is as high at any frame rate. Scripts set <code>self.velocity</code> and read <code>self.grounded</code> as usual.</li>
   <li><b>Fast moving (CCD)</b>: bullets and thrown objects never pass through thin walls.</li>
   <li><b>Joints</b> (Physics &gt; + Joint) to another body or to the world: Hinge (doors, wheels, levers, with angle limits), Ball (chains, shoulders), Fixed, Spring (rest length, stiffness, damping) and Rope (a maximum length).</li>
+  <li><b>Rag dolls</b>: characters that fall as their bodies do, down the stairs too, from one line of a script. See <a href="#ragdoll">Rag dolls</a>.</li>
 </ul>
 <p><b>Collision layers</b> work in both: each body is on a layer (0 to 15) and chooses which layers it collides with; two bodies collide only when each one accepts the other's layer (ghosts through walls, enemies that ignore each other, pickups only the player touches).</p>
 
@@ -974,7 +996,7 @@ color = 1 1 1</code></pre>
 <tr><td>Block</td><td>hold <kbd>Shift</kbd></td></tr>
 <tr><td>Potion</td><td><kbd>Q</kbd></td></tr>
 </table></div>
-<p>Clear the bailey to raise the first gate, clear the courtyard (soldiers, archers and a brute) to raise the second, and face the Ashen Warden in the great hall. When it kneels, a quick time event decides the fight. Shrines are checkpoints.</p>
+<p>Clear the bailey to raise the first gate, clear the courtyard (soldiers, archers and a brute) to raise the second, and face the Ashen Warden in the great hall. When it kneels, a quick time event decides the fight. Shrines are checkpoints. Who dies falls like a <a href="#ragdoll">rag doll</a>: strike the archer that keeps watch at the top of the stairs, in the courtyard.</p>
 <h3>How it is built</h3>
 <div class="table-wrap"><table>
 <tr><td><code>Hero.cryo</code></td><td>The knight as a state machine: free, attack, heavy, roll, block, hurt, dead.</td></tr>

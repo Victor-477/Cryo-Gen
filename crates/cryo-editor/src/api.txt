@@ -58,6 +58,7 @@ trigger(name: text) | Fires a trigger of the model's Animator | Dispara um gatil
 param(name: text): num | Reads a parameter of the model's Animator | Lê um parâmetro do Animator do modelo
 ik_look(target: entity|vec3|nil) | Turns the head towards an object or a point; `nil` stops | Vira a cabeça para um objeto ou ponto; `nil` para
 ik_reach(hand: text<side>, target: entity|vec3|nil) | Takes the "left" or "right" hand to an object or a point; `nil` stops | Leva a mão "left" ou "right" até um objeto ou ponto; `nil` para
+ragdoll(on: bool, throw?: vec3): bool | Falls like a rag doll from the pose it is in, thrown at a speed if you like; `false` gets it up. Says whether it is falling (needs the Rapier physics) | Cai como um boneco de pano a partir da pose em que está, arremessado a uma velocidade se quiser; `false` o levanta. Diz se está caindo (precisa da física Rapier)
 foot_ik(on: bool) | Keeps the feet on the ground on slopes and steps | Mantém os pés no chão em rampas e degraus
 move_to(goal: entity|vec3) | Walks to a point over the walkable area; `on arrived()` when it gets there | Anda até um ponto pela área caminhável; `on arrived()` quando chega
 chase(target: entity) | Keeps walking after another object | Segue andando atrás de outro objeto

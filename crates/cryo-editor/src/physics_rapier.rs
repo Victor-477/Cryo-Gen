@@ -7,11 +7,12 @@
 //! scripts keep moving entities and setting velocities as they always did.
 
 use crate::physics::{collider_box, ride, stand, Contact};
+use crate::ragdoll::{is_piece, Doll, Fall};
 use crate::scene::{BodyKind, ColliderShape, JointKind, Scene};
 use crate::walker::{upright, Hit, Walker, SKIN};
 use glam::{Quat, Vec3};
 use rapier3d::prelude as rp;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 
 type RVec = rapier3d::math::Vector;
@@ -23,13 +24,13 @@ pub(crate) fn rv(v: Vec3) -> RVec {
 pub(crate) fn gv(v: RVec) -> Vec3 {
     Vec3::new(v.x, v.y, v.z)
 }
-fn rq(q: Quat) -> RQuat {
+pub(crate) fn rq(q: Quat) -> RQuat {
     RQuat::from_xyzw(q.x, q.y, q.z, q.w)
 }
-fn gq(q: RQuat) -> Quat {
+pub(crate) fn gq(q: RQuat) -> Quat {
     Quat::from_xyzw(q.x, q.y, q.z, q.w)
 }
-fn pose(pos: Vec3, rot: Quat) -> rapier3d::math::Pose {
+pub(crate) fn pose(pos: Vec3, rot: Quat) -> rapier3d::math::Pose {
     rapier3d::math::Pose::from_parts(rv(pos), rq(rot))
 }
 
@@ -68,12 +69,36 @@ pub struct RapierWorld {
     meshes: HashMap<usize, (rp::SharedShape, KeepAlive)>,
     /// Bodies created or moved since the last step, which rays do not see in place yet.
     stale: Vec<rp::RigidBodyHandle>,
+    /// The models that fell like rag dolls, and how many did in all.
+    dolls: BTreeMap<u64, Doll>,
+    falls: u32,
 }
 
 impl Default for RapierWorld {
     fn default() -> Self {
-        RapierWorld { w: rp::PhysicsWorld::default(), links: HashMap::new(), joints: HashMap::new(), meshes: HashMap::new(), stale: vec![] }
+        RapierWorld { w: rp::PhysicsWorld::default(), links: HashMap::new(), joints: HashMap::new(), meshes: HashMap::new(), stale: vec![], dolls: BTreeMap::new(), falls: 0 }
     }
+}
+
+/// The solid things on some layers.
+fn solid(mask: u32) -> rp::QueryFilter<'static> {
+    let layers = rp::InteractionGroups::new(rp::Group::ALL, rp::Group::from_bits_retain(mask), rp::InteractionTestMode::And);
+    rp::QueryFilter::default().exclude_sensors().groups(layers)
+}
+
+/// Whether a model is one that fell like a rag doll.
+fn is_limp(scene: &Scene, model: u64) -> bool {
+    scene.get(model).and_then(|e| e.mesh.as_ref()).is_some_and(|m| m.anim.limp.is_some())
+}
+
+/// Whether a shape is there, and not of a certain object.
+fn all_but(ignore: Option<u64>) -> impl Fn(rp::ColliderHandle, &rp::Collider) -> bool {
+    move |_, c| c.is_enabled() && Some(c.user_data as u64) != ignore
+}
+
+/// Whether a shape is of anything but someone who fell.
+fn no_piece(_: rp::ColliderHandle, c: &rp::Collider) -> bool {
+    !is_piece(c.user_data)
 }
 
 fn groups(p: &crate::scene::Physics) -> rp::InteractionGroups {
@@ -84,14 +109,42 @@ fn groups(p: &crate::scene::Physics) -> rp::InteractionGroups {
     )
 }
 
+/// The pieces of who fell pass through some others of the same body, through what it wears, and
+/// through who walks (a foot would press them into the ground).
+struct Pieces<'a>(&'a BTreeMap<u64, Doll>, &'a HashMap<u64, Link>);
+
+impl rp::PhysicsHooks for Pieces<'_> {
+    fn filter_contact_pair(&self, pair: &rp::PairFilterContext) -> Option<rp::SolverFlags> {
+        let label = |c| pair.colliders.get(c).map_or(0, |c| c.user_data);
+        let (a, b) = (label(pair.collider1), label(pair.collider2));
+        let doll = |x| self.0.values().find(|d| d.is_mine(x));
+        let stops = |d: &Doll, other: u64| !d.holds(other) && !self.1.get(&other).is_some_and(|l| l.character);
+        let stop = match (doll(a), doll(b)) {
+            (Some(d), Some(_)) if d.is_mine(b) => d.meet(a, b),
+            (Some(d), None) => stops(d, b as u64),
+            (None, Some(d)) => stops(d, a as u64),
+            _ => true,
+        };
+        stop.then_some(rp::SolverFlags::COMPUTE_RIGID_IMPULSES)
+    }
+}
+
 impl RapierWorld {
     /// Brings the Rapier world in line with the scene: new, changed and removed bodies, poses
     /// and velocities set by scripts. Bodies created or moved are noted in `stale`.
     fn sync_in(&mut self, scene: &Scene) {
         self.w.gravity = RVec::new(0.0, scene.gravity, 0.0);
+        let gone: Vec<u64> = self.dolls.keys().copied().filter(|id| !is_limp(scene, *id)).collect();
+        for id in gone {
+            self.dolls.remove(&id).into_iter().for_each(|d| d.remove(&mut self.w));
+        }
+        for (id, doll) in &mut self.dolls {
+            doll.show(&mut self.w, scene.is_visible(*id));
+            self.stale.extend(doll.go_along(&mut self.w, scene));
+        }
         let mut alive = std::collections::HashSet::new();
         for e in &scene.entities {
-            let Some(p) = &e.physics else { continue };
+            let Some(p) = e.physics.as_ref().filter(|p| !p.fallen) else { continue };
             if !scene.is_visible(e.id) {
                 continue;
             }
@@ -280,6 +333,10 @@ impl RapierWorld {
             // triggers and characters also notice static and kinematic things
             cb = cb.active_collision_types(rp::ActiveCollisionTypes::all());
         }
+        if character && cb.shape.as_round_cylinder().is_some() {
+            // (Rapier weighs only what is inside of the rounding: nearly nothing)
+            cb = cb.mass(std::f32::consts::PI * half.x.min(half.z).powi(2) * 2.0 * half.y);
+        }
         let (body, collider) = self.w.insert(body, cb);
         Link { body, collider, sig, pos, rot, offset, dynamic: dynamic && !character, character }
     }
@@ -385,7 +442,7 @@ impl RapierWorld {
         let (shape, at) = (self.w.colliders.get(l.collider)?.shared_shape(), *self.w.bodies.get(l.body)?.position());
         let before = p.ground.and_then(|g| self.links.get(&g.id)).map(|l| l.body);
         let the_same = |_: rp::ColliderHandle, c: &rp::Collider| c.parent() == before;
-        let any = rp::QueryFilter::default().exclude_rigid_body(l.body).exclude_sensors().groups(groups(p));
+        let any = rp::QueryFilter::default().exclude_rigid_body(l.body).exclude_sensors().groups(groups(p)).predicate(&no_piece);
         let options = rapier3d::parry::query::ShapeCastOptions { max_time_of_impact: 0.1, ..Default::default() };
         let look = |filter| self.w.query_pipeline_with_filter(filter).cast_shape(&at, RVec::new(0.0, -1.0, 0.0), &**shape, options);
         let (found, _) = before.filter(|_| p.grounded).and_then(|_| look(any.predicate(&the_same))).or_else(|| look(any)).filter(|_| p.grounded)?;
@@ -405,7 +462,8 @@ impl RapierWorld {
         let (speed, mean) = (p.velocity, p.velocity - Vec3::Y * weight * dt * 0.5);
         let standing = p.use_gravity && speed.y <= 0.0 && p.ground.is_some();
         let ground = p.ground.and_then(|g| self.links.get(&g.id)).map(|l| l.body);
-        let filter = rp::QueryFilter::default().exclude_rigid_body(body).exclude_sensors().groups(groups(p));
+        // (who fell is not in the way of who walks)
+        let filter = rp::QueryFilter::default().exclude_rigid_body(body).exclude_sensors().groups(groups(p)).predicate(&no_piece);
         let mut me = Walker { world: self.w.query_pipeline_with_filter(filter), shape: &*shape, turned: start.rotation, at: gv(start.translation), hits: vec![] };
         // (loose things make way for it by themselves)
         me.world.filter.flags |= rp::QueryFilterFlags::EXCLUDE_DYNAMIC;
@@ -415,7 +473,7 @@ impl RapierWorld {
         let fixed = |c| self.w.colliders.get(c).and_then(|c| self.links.get(&(c.user_data as u64))).is_some_and(|l| !l.dynamic && !l.character);
         let grounded = if standing { me.walk(mean * level * dt, fixed) || me.fly(Vec3::Y * mean.y * dt) } else { me.fly(mean * dt) };
         // the ground is still where it was: both move in the step that comes after this
-        let not_ground = |_: rp::ColliderHandle, c: &rp::Collider| c.parent() != ground;
+        let not_ground = |h: rp::ColliderHandle, c: &rp::Collider| c.parent() != ground && no_piece(h, c);
         me.world.filter = filter.predicate(&not_ground);
         me.go(way);
         let (at, hits) = (me.at, me.hits);
@@ -475,6 +533,48 @@ impl RapierWorld {
         its + more
     }
 
+    /// The solid things that touch each other.
+    fn touching(&self) -> Vec<Contact> {
+        let entity = |c: rp::ColliderHandle| self.w.colliders.get(c).map(|c| c.user_data as u64);
+        let mut out = vec![];
+        for pair in self.w.narrow_phase.contact_pairs().filter(|p| p.has_any_active_contact()) {
+            let (Some(e1), Some(e2)) = (entity(pair.collider1), entity(pair.collider2)) else { continue };
+            // (not two pieces of who fell)
+            if let Some(m) = pair.manifolds().iter().find(|m| !m.points.is_empty()).filter(|_| e1 != e2) {
+                out.push(Contact { a: e2, b: e1, normal: gv(m.data.normal) });
+            }
+        }
+        out
+    }
+
+    /// One step of the world. While someone falls, the long ones of a slow computer go in parts: its
+    /// joints would give way, and it would end inside the ground. Returns what touched before the end.
+    fn advance(&mut self, dt: f32) -> Vec<Contact> {
+        let falling = self.dolls.values().any(|d| d.moves(&self.w));
+        let parts = if falling { (dt * 50.0).ceil().max(1.0) as usize } else { 1 };
+        // (what is moved from outside goes a part of the way each time)
+        let moved = self.w.bodies.iter().filter(|(_, b)| parts > 1 && b.is_kinematic());
+        let ways: Vec<_> = moved.map(|(h, b)| (h, *b.position(), *b.next_position())).filter(|(_, from, to)| from != to).collect();
+        self.w.integration_parameters.dt = dt / parts as f32;
+        let mut on_the_way = vec![];
+        for k in 1..=parts {
+            if k > 1 {
+                on_the_way.extend(self.touching());
+            }
+            let t = k as f32 / parts as f32;
+            for (body, from, to) in &ways {
+                if let Some(b) = self.w.bodies.get_mut(*body) {
+                    b.set_next_kinematic_position(pose(gv(from.translation).lerp(gv(to.translation), t), gq(from.rotation).slerp(gq(to.rotation), t)));
+                }
+            }
+            for doll in self.dolls.values() {
+                doll.stiffen(&mut self.w, dt / parts as f32);
+            }
+            self.w.step_with_events(&Pieces(&self.dolls, &self.links), &());
+        }
+        on_the_way
+    }
+
     /// Advances the scene's physics by `dt` with Rapier. Returns the contacts, like
     /// `physics::step`.
     pub fn step(&mut self, scene: &mut Scene, dt: f32) -> Vec<Contact> {
@@ -482,10 +582,23 @@ impl RapierWorld {
         for e in &mut scene.entities {
             if let Some(p) = &mut e.physics {
                 p.grounded = false;
+                // (who has no model any more, or a whole one again, gets its body back)
+                p.fallen = false;
+            }
+            // (a copy of who fell, or another model in its place, stands)
+            if let Some(m) = e.mesh.as_mut().filter(|m| m.anim.limp.is_some()) {
+                if self.dolls.get(&e.id).is_none_or(|d| d.file != m.model) {
+                    m.anim.limp = None;
+                }
+            }
+        }
+        for (id, doll) in &self.dolls {
+            let limp = is_limp(scene, *id);
+            if let Some(p) = scene.get_mut(doll.owner).and_then(|e| e.physics.as_mut()) {
+                p.fallen |= limp;
             }
         }
         self.sync_for_query(scene);
-        self.w.integration_parameters.dt = dt;
 
         // characters: the controller moves them along the world, climbing steps
         let mut contacts: Vec<Contact> = vec![];
@@ -495,7 +608,7 @@ impl RapierWorld {
             self.walk(scene, id, dt, &mut contacts);
         }
 
-        self.w.step();
+        let on_the_way = self.advance(dt);
         // everything the step moved is in its place in the search tree
         self.stale.clear();
 
@@ -538,18 +651,13 @@ impl RapierWorld {
             }
         }
 
+        for (id, doll) in &mut self.dolls {
+            doll.write(&self.w, scene, *id);
+        }
+
         // contacts: touching pairs (normal from b towards a) and triggers
         let solid_end = contacts.len();
-        let entity = |c: rp::ColliderHandle| self.w.colliders.get(c).map(|c| c.user_data as u64);
-        for pair in self.w.narrow_phase.contact_pairs() {
-            if !pair.has_any_active_contact() {
-                continue;
-            }
-            let (Some(e1), Some(e2)) = (entity(pair.collider1), entity(pair.collider2)) else { continue };
-            let Some(m) = pair.manifolds().iter().find(|m| !m.points.is_empty()) else { continue };
-            let n = gv(m.data.normal);
-            contacts.push(Contact { a: e2, b: e1, normal: n });
-        }
+        contacts.extend(self.touching());
         let non_sensor_end = contacts.len();
         // standing on something solid (never on trigger sensors); characters know it by themselves
         let mut stands: HashMap<u64, u64> = self.links.iter().filter(|(_, l)| l.character).filter_map(|(id, l)| Some((*id, self.under(scene.get(*id)?.physics.as_ref()?, l)?))).collect();
@@ -568,7 +676,7 @@ impl RapierWorld {
                 }
             }
         }
-        let movers: Vec<u64> = self.links.iter().filter(|(_, l)| l.dynamic || l.character).map(|(id, _)| *id).collect();
+        let movers: Vec<u64> = self.links.iter().filter(|(_, l)| l.dynamic || l.character).map(|(id, _)| *id).chain(self.dolls.values().map(|d| d.owner)).collect();
         for id in movers {
             stand(scene, id, stands.get(&id).copied());
         }
@@ -578,9 +686,13 @@ impl RapierWorld {
             }
             let _ = (c1, c2);
             let (e1, e2) = (col1.user_data as u64, col2.user_data as u64);
+            if self.dolls.values().any(|d| d.owner == e1 && d.holds(e2) || d.owner == e2 && d.holds(e1)) {
+                continue;
+            }
             let n = (gv(col1.position().translation) - gv(col2.position().translation)).normalize_or(Vec3::Y);
             contacts.push(Contact { a: e1, b: e2, normal: n });
         }
+        contacts.extend(on_the_way);
         let mut seen = std::collections::HashSet::with_capacity(contacts.len());
         contacts.retain(|c| seen.insert((c.a.min(c.b), c.a.max(c.b))));
         contacts
@@ -602,19 +714,8 @@ impl RapierWorld {
         }
         self.sync_for_query(scene);
         let ray = rp::Ray::new(rv(origin), rv(d));
-        let mut filter = rp::QueryFilter::default()
-            .exclude_sensors()
-            .groups(rp::InteractionGroups::new(
-                rp::Group::ALL,
-                rp::Group::from_bits_retain(mask),
-                rp::InteractionTestMode::And,
-            ));
-        if let Some(id) = ignore {
-            if let Some(l) = self.links.get(&id) {
-                filter = filter.exclude_rigid_body(l.body);
-            }
-        }
-        let qp = self.w.query_pipeline_with_filter(filter);
+        let others = all_but(ignore);
+        let qp = self.w.query_pipeline_with_filter(solid(mask).predicate(&others));
         let (handle, hit) = qp.cast_ray_and_get_normal(&ray, max, true)?;
         let id = self.w.colliders.get(handle)?.user_data as u64;
         Some((id, hit.time_of_impact, gv(hit.normal)))
@@ -636,19 +737,8 @@ impl RapierWorld {
         }
         self.sync_for_query(scene);
         let ray = rp::Ray::new(rv(origin), rv(d));
-        let mut filter = rp::QueryFilter::default()
-            .exclude_sensors()
-            .groups(rp::InteractionGroups::new(
-                rp::Group::ALL,
-                rp::Group::from_bits_retain(mask),
-                rp::InteractionTestMode::And,
-            ));
-        if let Some(id) = ignore {
-            if let Some(l) = self.links.get(&id) {
-                filter = filter.exclude_rigid_body(l.body);
-            }
-        }
-        let qp = self.w.query_pipeline_with_filter(filter);
+        let others = all_but(ignore);
+        let qp = self.w.query_pipeline_with_filter(solid(mask).predicate(&others));
         let mut hits = vec![];
         for (handle, _, hit) in qp.intersect_ray(ray, max, true) {
             if let Some(c) = self.w.colliders.get(handle) {
@@ -656,6 +746,9 @@ impl RapierWorld {
             }
         }
         hits.sort_by(|a, b| a.1.total_cmp(&b.1));
+        // (each object once: who fell has many pieces)
+        let mut seen = std::collections::HashSet::new();
+        hits.retain(|h| seen.insert(h.0));
         hits
     }
 
@@ -671,19 +764,8 @@ impl RapierWorld {
         self.sync_for_query(scene);
         let ball = rp::Ball::new(radius.max(0.001));
         let pos = pose(center, Quat::IDENTITY);
-        let mut filter = rp::QueryFilter::default()
-            .exclude_sensors()
-            .groups(rp::InteractionGroups::new(
-                rp::Group::ALL,
-                rp::Group::from_bits_retain(mask),
-                rp::InteractionTestMode::And,
-            ));
-        if let Some(id) = ignore {
-            if let Some(l) = self.links.get(&id) {
-                filter = filter.exclude_rigid_body(l.body);
-            }
-        }
-        let qp = self.w.query_pipeline_with_filter(filter);
+        let others = all_but(ignore);
+        let qp = self.w.query_pipeline_with_filter(solid(mask).predicate(&others));
         let mut out = vec![];
         for (handle, _) in qp.intersect_shape(pos, &ball) {
             if let Some(c) = self.w.colliders.get(handle) {
@@ -696,39 +778,126 @@ impl RapierWorld {
         out
     }
 
-    /// Applies an instant linear impulse to a dynamic Rapier rigid body and syncs the resulting velocity to the scene.
-    pub fn apply_impulse(&mut self, scene: &mut Scene, id: u64, impulse: Vec3) -> bool {
+    /// Gives a push to a body: it goes as much faster as it is light.
+    pub fn apply_impulse(&mut self, scene: &mut Scene, id: u64, impulse: Vec3) {
         self.sync_in(scene);
-        if let Some(l) = self.links.get(&id) {
-            if let Some(b) = self.w.bodies.get_mut(l.body) {
+        let Some(p) = scene.get_mut(id).and_then(|e| e.physics.as_mut()) else { return };
+        if let Some(doll) = self.dolls.values().find(|d| d.owner == id) {
+            doll.add_speed(&mut self.w, impulse / doll.mass);
+            p.velocity += impulse / doll.mass;
+        } else if let Some(l) = self.links.get(&id) {
+            let mass = self.w.colliders.get(l.collider).map_or(1.0, |c| c.mass());
+            if l.character && mass > 0.0 {
+                // (moved by the controller, that goes by the speed in the scene)
+                p.velocity += impulse / mass;
+            } else if let Some(b) = self.w.bodies.get_mut(l.body) {
                 b.apply_impulse(rv(impulse), true);
-                let v = gv(b.linvel());
-                if let Some(p) = scene.get_mut(id).and_then(|e| e.physics.as_mut()) {
-                    p.velocity = v;
-                    if impulse.y > 0.05 {
-                        p.grounded = false;
-                    }
-                }
-                return true;
+                p.velocity = gv(b.linvel());
             }
         }
-        false
+        if impulse.y > 0.05 {
+            p.grounded = false;
+        }
     }
 
-    /// Applies an instant torque impulse to a dynamic Rapier rigid body and syncs the resulting angular velocity to the scene.
-    pub fn apply_torque_impulse(&mut self, scene: &mut Scene, id: u64, torque: Vec3) -> bool {
+    #[cfg(test)]
+    pub fn doll(&self, model: u64) -> Option<&Doll> {
+        self.dolls.get(&model)
+    }
+
+    #[cfg(test)]
+    pub fn inside(&self) -> &rp::PhysicsWorld {
+        &self.w
+    }
+
+    /// Makes all of who fell go faster (`false` if this one did not fall).
+    pub fn speed_up(&mut self, id: u64, more: Vec3) -> bool {
+        let doll = self.dolls.values().find(|d| d.owner == id);
+        doll.inspect(|d| d.add_speed(&mut self.w, more)).is_some()
+    }
+
+    /// Makes a body spin.
+    pub fn apply_torque_impulse(&mut self, scene: &mut Scene, id: u64, torque: Vec3) {
         self.sync_in(scene);
-        if let Some(l) = self.links.get(&id) {
-            if let Some(b) = self.w.bodies.get_mut(l.body) {
-                b.apply_torque_impulse(rv(torque), true);
-                let w = gv(b.angvel());
-                if let Some(p) = scene.get_mut(id).and_then(|e| e.physics.as_mut()) {
-                    p.angular = w;
-                }
-                return true;
+        let Some(p) = scene.get_mut(id).and_then(|e| e.physics.as_mut()) else { return };
+        if let Some(doll) = self.dolls.values().find(|d| d.owner == id) {
+            doll.spin(&mut self.w, torque);
+        } else if let Some(b) = self.links.get(&id).and_then(|l| self.w.bodies.get_mut(l.body)) {
+            b.apply_torque_impulse(rv(torque), true);
+            p.angular = gv(b.angvel());
+        }
+    }
+
+    /// Lets a rigged model fall like a rag doll from the pose it is in, thrown at a speed; the body
+    /// that moves it (its own, or the first one up the tree) goes along. `false` if it has no bones.
+    pub fn fall(&mut self, scene: &mut Scene, model: u64, project: &std::path::Path, throw: Vec3) -> bool {
+        self.sync_in(scene);
+        if let Some(doll) = self.dolls.get(&model) {
+            doll.add_speed(&mut self.w, throw);
+            return true;
+        }
+        let Some(mesh) = scene.get(model).and_then(|e| e.mesh.as_ref()).filter(|_| scene.is_visible(model)) else { return false };
+        let Some(rig) = mesh.model.as_ref().and_then(|rel| crate::ragdoll::rig(&project.join(rel))) else { return false };
+        let up = std::iter::successors(Some(model), |id| scene.get(*id).and_then(|e| e.parent)).take(64);
+        let owner = up.into_iter().find(|id| scene.get(*id).is_some_and(|e| e.physics.is_some() || e.agent.is_some())).unwrap_or(model);
+        // the pose of now, with the feet on the ground, and the one of a moment before
+        let inside = scene.subtree(owner);
+        let world = scene.world_matrix(model);
+        let around = |_: rp::ColliderHandle, c: &rp::Collider| no_piece(rp::ColliderHandle::invalid(), c) && !inside.contains(&(c.user_data as u64));
+        let below = self.w.query_pipeline_with_filter(solid(u32::MAX).predicate(&around));
+        let ground = |from: Vec3, max: f32| below.cast_ray(&rp::Ray::new(rv(from), rv(Vec3::NEG_Y)), max, true).map(|(_, d)| from.y - d);
+        let world = crate::pose::World { world, ground: &ground };
+        let dt = 1.0 / 60.0;
+        let mut earlier = mesh.clone();
+        earlier.anim.time -= dt * earlier.anim_speed;
+        earlier.anim.prev_time -= dt * earlier.anim.prev_speed;
+        earlier.layers.iter_mut().for_each(|l| l.time -= dt * l.speed);
+        let (now, before) = (crate::pose::globals(&rig.skeleton, mesh, Some(&world)), crate::pose::globals(&rig.skeleton, &earlier, Some(&world)));
+        let body = scene.get(owner).and_then(|e| e.physics.as_ref());
+        let moves = body.filter(|p| p.kind == BodyKind::Dynamic);
+        // (it weighs as much as before)
+        let mass = moves.and_then(|_| self.links.get(&owner)).and_then(|l| self.w.colliders.get(l.collider)).map(|c| c.mass()).filter(|m| *m > 0.0);
+        let groups = body.map_or(rp::InteractionGroups::new(rp::Group::GROUP_1, rp::Group::ALL, rp::InteractionTestMode::And), groups);
+        self.falls += 1;
+        // (its speed is the one over what it stands on)
+        let speed = moves.map_or(Vec3::ZERO, |p| p.velocity + p.ground.and_then(|g| g.speed).unwrap_or_default());
+        let fall = Fall { model, owner, rig, now, before, dt, speed, throw, mass, groups, scene };
+        let Some(mut doll) = Doll::new(&mut self.w, self.falls, fall) else { return false };
+        self.remove(owner);
+        self.stale.extend(doll.bodies());
+        doll.write(&self.w, scene, model);
+        self.dolls.insert(model, doll);
+        if let Some(e) = scene.get_mut(owner) {
+            if let Some(p) = &mut e.physics {
+                p.fallen = true;
+                p.ground = None;
+            }
+            if let Some(a) = &mut e.agent {
+                a.state = Default::default();
             }
         }
-        false
+        true
+    }
+
+    /// Who fell stands as before, when the game goes on with the other physics.
+    pub fn leave(self, scene: &mut Scene) {
+        for (id, doll) in &self.dolls {
+            if let Some(m) = scene.get_mut(*id).and_then(|e| e.mesh.as_mut()) {
+                m.anim.limp = None;
+            }
+            if let Some(p) = scene.get_mut(doll.owner).and_then(|e| e.physics.as_mut()) {
+                p.fallen = false;
+            }
+        }
+    }
+
+    /// Who fell gets up where it lies: its body stands on the ground there, and the model goes from
+    /// the pose it lies in to its clips.
+    pub fn rise(&mut self, scene: &mut Scene, model: u64) {
+        self.sync_in(scene);
+        let Some(doll) = self.dolls.remove(&model) else { return };
+        doll.rise(&self.w, scene, model);
+        doll.remove(&mut self.w);
     }
 }
 
@@ -916,7 +1085,7 @@ mod tests {
         assert!(near.contains(&t1) && !near.contains(&trig) && !near.contains(&t2));
 
         // apply_impulse accelerates the dynamic ball and stays synced into `step`
-        assert!(w.apply_impulse(&mut s, ball, Vec3::new(10.0, 0.0, 0.0)));
+        w.apply_impulse(&mut s, ball, Vec3::new(10.0, 0.0, 0.0));
         w.step(&mut s, 1.0 / 60.0);
         assert!(s.get(ball).unwrap().physics.as_ref().unwrap().velocity.x > 5.0);
     }

@@ -224,6 +224,10 @@ pub struct AnimState {
     pub look: Option<Vec3>,
     /// World points the left and right hands reach for (scripts: `reach`).
     pub hands: [Option<Vec3>; 2],
+    /// Where the bones are while it falls like a rag doll: the clips wait.
+    pub limp: Option<crate::ragdoll::Limp>,
+    /// The pose it gets up from, instead of the clip before, until the fade is over.
+    pub lying: Option<std::sync::Arc<Vec<crate::skel::Trs>>>,
 }
 
 fn one() -> f32 {
@@ -245,6 +249,13 @@ impl MeshRenderer {
 
     /// Switches to another clip, cross-fading over `seconds` (0 = cut).
     pub fn play_animation_over(&mut self, clip: &str, seconds: f32) {
+        // (getting up, it goes on from the ground)
+        if seconds > 0.0 && self.anim.lying.is_some() && self.anim.fade > 0.0 {
+            self.animation = clip.to_string();
+            self.anim.time = 0.0;
+            return;
+        }
+        self.anim.lying = None;
         self.anim.prev = std::mem::replace(&mut self.animation, clip.to_string());
         self.anim.prev_blend = (self.blend_clip.clone(), self.blend);
         self.anim.prev_time = self.anim.time;
@@ -299,6 +310,9 @@ impl MeshRenderer {
         self.anim.prev_time += dt * self.anim.prev_speed;
         let len = if self.anim.fade_len > 0.0 { self.anim.fade_len } else { 0.25 };
         self.anim.fade = (self.anim.fade - dt / len).max(0.0);
+        if self.anim.fade <= 0.0 {
+            self.anim.lying = None;
+        }
         if !self.root_motion {
             return Vec3::ZERO;
         }
@@ -468,6 +482,9 @@ pub struct Physics {
     /// Joined to another body or to the world (Rapier physics).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub joint: Option<Joint>,
+    /// Its model fell like a rag doll: the pieces of the model are its body now.
+    #[serde(skip)]
+    pub fallen: bool,
 }
 
 fn is_zero_u8(v: &u8) -> bool {
@@ -570,6 +587,7 @@ impl Physics {
             character: false,
             ccd: false,
             joint: None,
+            fallen: false,
         }
     }
 

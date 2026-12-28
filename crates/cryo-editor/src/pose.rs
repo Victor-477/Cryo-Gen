@@ -19,6 +19,10 @@ pub struct World<'a> {
 pub fn key(model_id: u64, m: &MeshRenderer, world: Option<&World>) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     model_id.hash(&mut h);
+    if let Some(limp) = &m.anim.limp {
+        limp.mark.hash(&mut h);
+        return h.finish();
+    }
     let f = |h: &mut std::collections::hash_map::DefaultHasher, x: f32| x.to_bits().hash(h);
     m.animation.hash(&mut h);
     f(&mut h, m.anim.time);
@@ -31,6 +35,7 @@ pub fn key(model_id: u64, m: &MeshRenderer, world: Option<&World>) -> u64 {
         f(&mut h, m.anim.prev_time);
         m.anim.prev_blend.0.hash(&mut h);
         f(&mut h, m.anim.prev_blend.1);
+        m.anim.lying.as_ref().map(std::sync::Arc::as_ptr).hash(&mut h);
     }
     m.root_motion.hash(&mut h);
     for (c, w) in &m.mix {
@@ -56,7 +61,7 @@ pub fn key(model_id: u64, m: &MeshRenderer, world: Option<&World>) -> u64 {
 }
 
 pub fn uses_ik(m: &MeshRenderer) -> bool {
-    m.ik.weight > 0.0 && (m.ik.feet || (m.ik.look && m.anim.look.is_some()) || m.anim.hands.iter().any(|h| h.is_some()))
+    m.anim.limp.is_none() && m.ik.weight > 0.0 && (m.ik.feet || (m.ik.look && m.anim.look.is_some()) || m.anim.hands.iter().any(|h| h.is_some()))
 }
 
 /// A clip at a time, mixed with a second clip that plays in step with it.
@@ -91,6 +96,28 @@ fn sample_mix(sk: &Skeleton, mix: &[(String, f32)], t: f32, looping: bool) -> Ve
     pose
 }
 
+/// Where every node is now, in the space of the model.
+pub fn globals(sk: &Skeleton, m: &MeshRenderer, world: Option<&World>) -> Vec<Mat4> {
+    match m.anim.limp.as_ref().filter(|l| l.bones.len() == sk.names.len()) {
+        Some(limp) => limp.bones.to_vec(),
+        None => sk.globals(&locals(sk, m, world)),
+    }
+}
+
+/// The same places, each one measured from its parent.
+pub fn locals_of(sk: &Skeleton, globals: &[Mat4]) -> Vec<Trs> {
+    let of = |i: usize| match sk.parents[i] {
+        Some(p) => globals[p].inverse() * globals[i],
+        None => globals[i],
+    };
+    (0..globals.len())
+        .map(|i| {
+            let (scale, turn, at) = of(i).to_scale_rotation_translation();
+            (at, turn, scale)
+        })
+        .collect()
+}
+
 pub fn locals(sk: &Skeleton, m: &MeshRenderer, world: Option<&World>) -> Vec<Trs> {
     let mut pose = if m.mix.is_empty() {
         sample(sk, &m.animation, m.anim.time, m.anim_loop, (&m.blend_clip, m.blend))
@@ -100,7 +127,10 @@ pub fn locals(sk: &Skeleton, m: &MeshRenderer, world: Option<&World>) -> Vec<Trs
     let fade = m.anim.fade.clamp(0.0, 1.0);
     if fade > 0.0 {
         // cross-fade from the pose the model was in when the clip changed
-        let prev = sample(sk, &m.anim.prev, m.anim.prev_time, m.anim.prev_loop, (&m.anim.prev_blend.0, m.anim.prev_blend.1));
+        let prev = match m.anim.lying.as_ref().filter(|l| l.len() == pose.len()) {
+            Some(lying) => lying.to_vec(),
+            None => sample(sk, &m.anim.prev, m.anim.prev_time, m.anim.prev_loop, (&m.anim.prev_blend.0, m.anim.prev_blend.1)),
+        };
         pose = Skeleton::blend(&pose, &prev, fade);
     }
     if m.root_motion {

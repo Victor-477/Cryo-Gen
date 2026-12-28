@@ -51,6 +51,7 @@ mod find;
 mod names;
 mod script_ui;
 mod qte;
+mod ragdoll;
 mod render;
 #[cfg(all(test, target_os = "linux"))]
 mod render_tests;

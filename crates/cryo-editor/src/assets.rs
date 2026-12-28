@@ -260,7 +260,9 @@ impl Assets {
         let loaded = match load_model(&self.project_dir.join(rel)) {
             Ok(m) => {
                 register_clips(rel, &m);
-                Some(Arc::new(m))
+                let m = Arc::new(m);
+                crate::ragdoll::remember(&self.project_dir.join(rel), &m);
+                Some(m)
             }
             Err(e) => {
                 self.errors.push(format!("{rel}: {e}"));
@@ -336,8 +338,7 @@ impl Assets {
                 return Some(mats.clone());
             }
         }
-        let locals = crate::pose::locals(sk, m, world);
-        let mats = Arc::new(sk.skin_matrices(&sk.globals(&locals)));
+        let mats = Arc::new(sk.skin_matrices(&crate::pose::globals(sk, m, world)));
         if self.joint_mats.len() > 2048 {
             self.joint_mats.clear();
         }
@@ -355,8 +356,7 @@ impl Assets {
             Some((_, model)) => (model.id, model.version + 1),
             None => (next_id(), 0),
         };
-        let locals = crate::pose::locals(sk, m, world);
-        let mats = sk.skin_matrices(&sk.globals(&locals));
+        let mats = sk.skin_matrices(&crate::pose::globals(sk, m, world));
         let subs = base
             .subs
             .iter()

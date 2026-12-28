@@ -246,11 +246,14 @@ script Enemy {
             } else if random() < 0.2 {
                 inventory.add("potion")
             }
-            model.animate("Die", 1, false)
+            // it falls like a rag doll, thrown by the blow (with the simple physics, its clip plays)
+            if not model.ragdoll(true) {
+                model.animate("Die", 1, false)
+            }
             audio.play_at("sounds/bones.wav", self.position, 0.8)
             fx.burst(self.position, "dust", 30)
             emit("enemy_down", area)
-            after(2.6, "vanish")
+            after(5, "vanish")
         }
         on update(dt) {
             drive(vec3(0))

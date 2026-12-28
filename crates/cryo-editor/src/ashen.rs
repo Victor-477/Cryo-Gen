@@ -440,6 +440,11 @@ pub fn build_scene(dir: &Path) -> Scene {
         adopt(&mut s, walls, id);
     }
 
+    // the guards' walk along the west wall of the courtyard: up by one side, down by the other
+    let walk = model(&mut s, "Guards' Walk", "stairs.obj", v(-15.8, 0.0, -17.0), 0.0);
+    s.get_mut(walk).unwrap().physics = Some(Physics::new(BodyKind::Static, ColliderShape::Mesh));
+    adopt(&mut s, walls, walk);
+
     // ------------------------------------------------------------ gates
     for (name, z, area) in [("Bailey Gate", 2.0, "bailey"), ("Hall Gate", -34.0, "courtyard")] {
         let id = model(&mut s, name, "portcullis.obj", v(0.0, 0.0, z), 0.0);
@@ -497,7 +502,7 @@ pub fn build_scene(dir: &Path) -> Scene {
     for (x, z) in [(-12.0, -6.0), (-13.1, -6.4), (-12.4, -7.3), (13.0, -20.0), (14.0, -20.6), (-14.0, -30.0), (8.0, -2.0)] {
         prop(&mut s, "Barrel", "barrel.obj", x, z, x * 50.0, 1.0, true);
     }
-    for (x, z, yaw) in [(11.0, -6.0, 12.0), (12.3, -5.6, 40.0), (-14.5, -18.0, 5.0), (-9.0, -31.0, 30.0)] {
+    for (x, z, yaw) in [(11.0, -6.0, 12.0), (12.3, -5.6, 40.0), (-12.8, -13.0, 5.0), (-9.0, -31.0, 30.0)] {
         prop(&mut s, "Crate", "crate.obj", x, z, yaw, 1.0, true);
     }
     for (x, z, yaw) in [(-7.0, -1.0, 0.0), (7.0, -1.0, 0.0), (-7.0, -31.0, 0.0), (7.0, -31.0, 0.0), (-11.5, -48.0, 90.0), (11.5, -48.0, -90.0), (-11.5, -60.0, 90.0), (11.5, -60.0, -90.0)] {
@@ -516,7 +521,7 @@ pub fn build_scene(dir: &Path) -> Scene {
         let root = s.add_empty(name);
         {
             let e = s.get_mut(root).unwrap();
-            e.position = v(pos.x, 0.92 * size, pos.z);
+            e.position = pos + v(0.0, 0.92 * size, 0.0);
             e.scale = v(0.8, 1.8, 0.8) * size;
             let mut p = Physics::new(BodyKind::Dynamic, ColliderShape::Box);
             p.friction = 0.0;
@@ -546,7 +551,7 @@ pub fn build_scene(dir: &Path) -> Scene {
     }
     let foes = group(&mut s, "Enemies");
     let num = PropValue::Num;
-    let mut enemy = |s: &mut Scene, kind: &str, x: f32, z: f32, area: &str| {
+    let mut enemy = |s: &mut Scene, kind: &str, at: Vec3, area: &str| {
         let (file, size, props): (&str, f32, Vec<(&str, PropValue)>) = match kind {
             "archer" => ("archer.gltf", 1.0, vec![("max_health", num(40.0)), ("damage", num(14.0)), ("speed", num(2.6)), ("sight", num(19.0)), ("ranged", PropValue::Bool(true)), ("rest", num(1.4)), ("xp", num(35.0))]),
             "brute" => ("brute.gltf", 1.4, vec![("max_health", num(190.0)), ("damage", num(24.0)), ("speed", num(2.7)), ("reach", num(2.9)), ("windup", num(0.7)), ("rest", num(1.5)), ("xp", num(90.0)), ("loot", PropValue::Text("knight_blade".into()))]),
@@ -558,8 +563,8 @@ pub fn build_scene(dir: &Path) -> Scene {
             _ => "Skeleton",
         };
         // no two of the dead are quite the same height
-        let size = size * (1.0 + (x * 7.3 + z * 3.1).sin() * 0.06);
-        let id = character(s, name, file, "Model", v(x, 0.0, z), size, 180.0);
+        let size = size * (1.0 + (at.x * 7.3 + at.z * 3.1).sin() * 0.06);
+        let id = character(s, name, file, "Model", at, size, 180.0);
         let mut props = props;
         props.push(("area", PropValue::Text(area.into())));
         let e = s.get_mut(id).unwrap();
@@ -569,11 +574,11 @@ pub fn build_scene(dir: &Path) -> Scene {
     };
     // outer bailey: two patrols and an archer by the gate
     for (kind, x, z) in [("skeleton", -3.0, 32.0), ("skeleton", 3.5, 30.0), ("skeleton", 0.0, 27.0), ("skeleton", -6.0, 14.0), ("skeleton", 5.0, 12.0), ("archer", 0.0, 8.0)] {
-        enemy(&mut s, kind, x, z, "bailey");
+        enemy(&mut s, kind, v(x, 0.0, z), "bailey");
     }
-    // courtyard: soldiers, two archers at the back and the brute guarding the hall
-    for (kind, x, z) in [("skeleton", -6.0, -10.0), ("skeleton", 6.0, -11.0), ("skeleton", -9.0, -20.0), ("skeleton", 9.0, -21.0), ("archer", -12.0, -27.0), ("archer", 12.0, -27.0), ("brute", 0.0, -27.0)] {
-        enemy(&mut s, kind, x, z, "courtyard");
+    // courtyard: soldiers, an archer up on the walk, another at the back and the brute guarding the hall
+    for (kind, x, y, z) in [("skeleton", -6.0, 0.0, -10.0), ("skeleton", 6.0, 0.0, -11.0), ("skeleton", -9.0, 0.0, -20.0), ("skeleton", 9.0, 0.0, -21.0), ("archer", -15.6, 2.52, -17.0), ("archer", 12.0, 0.0, -27.0), ("brute", 0.0, 0.0, -27.0)] {
+        enemy(&mut s, kind, v(x, y, z), "courtyard");
     }
     let boss = character(&mut s, "Ashen Warden", "boss.gltf", "Model", v(0.0, 0.0, -61.0), 1.55, 180.0);
     {
@@ -966,6 +971,62 @@ mod tests {
         assert!(st.cooldowns.get("whirlwind").copied().unwrap_or(0.0) > 5.0, "the skill fired and is cooling down");
         let after = g.scene.get(foe).unwrap().position;
         assert!(after.distance(near) > 0.3 || g.scene.get(foe).unwrap().tag != "enemy", "the spin knocked the soldier back");
+    }
+
+    /// The archer that watches the courtyard from the top of the stairs is hit from the side of
+    /// the wall, once or more, and falls: where the bones of it lie at the end.
+    fn the_archer_of_the_walk_falls(engine: PhysicsEngine) -> (Game, u64, Vec<Vec3>) {
+        let mut g = Game::start_in(&format!("stairs_{engine:?}"), engine);
+        let who = g.id("Skeleton Archer 2");
+        let at = g.pos("Skeleton Archer 2");
+        assert!((at.y - 3.44).abs() < 0.1 && at.with_y(0.0).distance(Vec3::new(-15.6, 0.0, -17.0)) < 0.2, "it stands on the walk: {at}");
+        let from = (at + Vec3::new(0.3, 0.0, 1.6)).to_array().map(|c| c as f64);
+        g.rt.send_for_test(who, "hit", vec![cryo_lang::Value::Num(999.0), cryo_lang::Value::Vec3(from)]);
+        g.run(4.0, &[], &[]);
+        let model = g.scene.entities.iter().find(|e| e.parent == Some(who) && e.mesh.as_ref().is_some_and(|m| m.model.is_some())).unwrap().id;
+        let (e, world) = (g.scene.get(model).unwrap(), g.scene.world_matrix(model));
+        let m = e.mesh.as_ref().unwrap();
+        let file = crate::assets::load_model(&g.dir.join(m.model.as_ref().unwrap())).unwrap();
+        let sk = file.skeleton.as_ref().unwrap();
+        // (its first node is the mesh, and not a bone)
+        let bones = crate::pose::globals(sk, m, None).iter().skip(sk.node("Hips").unwrap()).map(|b| (world * *b).w_axis.truncate()).collect();
+        (g, model, bones)
+    }
+
+    #[test]
+    fn a_skeleton_falls_down_the_stairs() {
+        let (mut g, model, bones) = the_archer_of_the_walk_falls(PhysicsEngine::Rapier);
+        assert!(g.scene.get(model).unwrap().mesh.as_ref().unwrap().anim.limp.is_some());
+        // most falls end at the foot of the stairs, and some on the last steps (the walk is 2.5 m high)
+        for b in &bones {
+            assert!(b.y > -0.05 && b.y < 2.1 && (b.z + 17.0).abs() > 2.4 && (b.x + 15.8).abs() < 3.5, "{b}");
+        }
+        assert!(g.scene.find_by_name("Skeleton Archer 2").is_some(), "it lies there for a while");
+        g.run(3.0, &[], &[]);
+        assert!(g.scene.find_by_name("Skeleton Archer 2").is_none());
+    }
+
+    #[test]
+    fn without_rag_dolls_it_falls_where_it_stands() {
+        let (g, model, bones) = the_archer_of_the_walk_falls(PhysicsEngine::Classic);
+        let m = g.scene.get(model).unwrap().mesh.as_ref().unwrap();
+        assert!(m.anim.limp.is_none() && m.animation == "Die");
+        assert!(bones.iter().all(|b| b.y > 2.3 && b.y < 3.6), "{bones:?}");
+    }
+
+    #[test]
+    fn the_knight_climbs_the_stairs_of_the_walk() {
+        let mut g = Game::start("climb");
+        g.foes("courtyard").into_iter().for_each(|id| g.scene.remove(id));
+        g.place_hero(-15.8, -10.0);
+        let mut high = 0f32;
+        for _ in 0..16 {
+            g.run(0.25, &[], &["w"]);
+            high = high.max(g.pos("Hero").y);
+        }
+        let at = g.pos("Hero");
+        assert!((high - 3.44).abs() < 0.12, "up to {high}");
+        assert!(at.y < 1.1 && at.z < -21.0 && (at.x + 15.8).abs() < 1.7, "and down on the other side: {at}");
     }
 
     #[test]

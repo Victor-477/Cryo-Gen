@@ -800,6 +800,9 @@ impl Host for EngineHost<'_> {
                         let dt = self.dt as f32;
                         let p = self.entity(id)?.physics.as_mut().ok_or_else(|| needs_physics(name))?;
                         p.velocity += f * dt;
+                        if p.fallen {
+                            self.rapier.get_or_insert_with(Default::default).speed_up(id, f * dt);
+                        }
                     }
                     ("add_torque", [v]) => {
                         let tq = from_v(v, name)?;
@@ -862,6 +865,31 @@ impl Host for EngineHost<'_> {
                                 l.time = 0.0;
                             }
                         }
+                    }
+                    // ragdoll(true) lets it fall from the pose it is in, ragdoll(true, vec3(0, 3, 6)) throws
+                    // it, and ragdoll(false) gets it up again
+                    ("ragdoll", [Value::Bool(on), rest @ ..]) => {
+                        let throw = match rest {
+                            [] => Vec3::ZERO,
+                            [v] if *on => from_v(v, name)?,
+                            _ => return Err(api::wrong_call("entity", name, args)),
+                        };
+                        if self.entity(id)?.mesh.as_ref().is_none_or(|m| m.model.is_none()) {
+                            return Err(needs_rig(name));
+                        }
+                        if self.scene.physics_engine != crate::scene::PhysicsEngine::Rapier {
+                            let note = tr!("`ragdoll` needs the Rapier physics (Scene settings > Physics)", "`ragdoll` precisa da física Rapier (Configurações da cena > Física)");
+                            if *on && !self.logs.iter().any(|l| l.text == note) {
+                                log(self.logs, LogLevel::Warn, note);
+                            }
+                            return Ok(Value::Bool(false));
+                        }
+                        let world = self.rapier.get_or_insert_with(Default::default);
+                        if !on {
+                            world.rise(self.scene, id);
+                            return Ok(Value::Bool(false));
+                        }
+                        return Ok(Value::Bool(world.fall(self.scene, id, self.project_dir, throw)));
                     }
                     // the state machine (Animator): parameters, triggers, current state
                     ("set_param", [Value::Text(p), v]) => {
@@ -2298,7 +2326,8 @@ impl Runtime {
         let t = std::time::Instant::now();
         let mut moved = vec![];
         for e in &mut scene.entities {
-            if let Some(m) = &mut e.mesh {
+            // (the clips of who fell wait until it gets up)
+            if let Some(m) = e.mesh.as_mut().filter(|m| m.anim.limp.is_none()) {
                 let d = m.advance_animation(dt);
                 if d != Vec3::ZERO {
                     moved.push((e.id, d));
@@ -2322,6 +2351,7 @@ impl Runtime {
         let contacts = if scene.physics_engine == crate::scene::PhysicsEngine::Rapier {
             self.rapier.get_or_insert_with(Default::default).step(scene, dt)
         } else {
+            self.rapier.take().into_iter().for_each(|w| w.leave(scene));
             physics::step(scene, dt)
         };
         self.prof.cur.physics += t.elapsed().as_secs_f32() * 1000.0;
@@ -3778,6 +3808,113 @@ mod tests {
 
     fn errors(logs: &[LogLine]) -> Vec<String> {
         logs.iter().filter(|l| l.level == LogLevel::Error).map(|l| l.text.clone()).collect()
+    }
+
+    /// The cube of `one_script` becomes a skeleton that walks, with a body of its size, on a floor.
+    fn a_walker(dir: &Path, scene: &mut Scene, cube: u64, engine: crate::scene::PhysicsEngine) {
+        let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("template/ashen");
+        for f in std::fs::read_dir(from).unwrap().flatten().filter(|f| ["skeleton", "tex_"].iter().any(|n| f.file_name().to_string_lossy().starts_with(n))) {
+            std::fs::copy(f.path(), dir.join(f.file_name())).unwrap();
+        }
+        (scene.physics_engine, scene.gravity) = (engine, -9.81);
+        let floor = scene.add_mesh(Shape::Cube);
+        let e = scene.get_mut(floor).unwrap();
+        (e.position, e.scale) = (Vec3::new(0.0, -0.5, 0.0), Vec3::new(40.0, 1.0, 40.0));
+        e.physics = Some(Physics::new(BodyKind::Static, ColliderShape::Box));
+        let e = scene.get_mut(cube).unwrap();
+        e.position = Vec3::new(0.0, 0.02, 0.0);
+        let mut body = Physics::new(BodyKind::Dynamic, ColliderShape::Box);
+        body.character = true;
+        e.physics = Some(body);
+        let m = e.mesh.as_mut().unwrap();
+        (m.model, m.animation) = (Some("skeleton.gltf".into()), "Walk".into());
+        m.model_bounds = Some(([0.0, 0.9, 0.0], [0.4, 0.9, 0.4]));
+    }
+
+    #[test]
+    fn scripts_let_a_model_fall_like_a_rag_doll_and_get_it_up() {
+        use crate::scene::PhysicsEngine;
+        for engine in [PhysicsEngine::Rapier, PhysicsEngine::Classic] {
+            let (dir, mut scene, cube) = one_script(
+                &format!("ragdoll_{engine:?}"),
+                "script T {\n var n = 0\n var fell = false\n\
+                 on update(dt) {\n n += 1\n self.velocity = vec3(0, self.velocity.y, 0)\n\
+                 if n >= 20 and n < 25 { fell = self.ragdoll(true, vec3(0, 1, 1)) }\n\
+                 if n == 200 { self.ragdoll(false) }\n\
+                 hud(str(fell)) }\n}",
+            );
+            a_walker(&dir, &mut scene, cube, engine);
+            let (mut logs, input) = (vec![], InputState::default());
+            let mut rt = Runtime::start(&mut scene, &dir, &mut logs);
+            let mut frames = |scene: &mut Scene, n: usize, logs: &mut Vec<LogLine>| {
+                (0..n).for_each(|_| rt.update(scene, &input, 1.0 / 60.0, logs));
+                rt.hud.clone()
+            };
+            frames(&mut scene, 60, &mut logs);
+            let time = |scene: &Scene| scene.get(cube).unwrap().mesh.as_ref().unwrap().anim.time;
+            let clip = time(&scene);
+            let hud = frames(&mut scene, 60, &mut logs);
+            let e = scene.get(cube).unwrap();
+            let (limp, fallen) = (e.mesh.as_ref().unwrap().anim.limp.is_some(), e.physics.as_ref().unwrap().fallen);
+            let notes = logs.iter().filter(|l| l.level == LogLevel::Warn && l.text.contains("Rapier")).count();
+            if engine == PhysicsEngine::Rapier {
+                assert!(hud == "true" && limp && fallen && notes == 0);
+                assert!(e.position.z > 0.8, "thrown five times: {}", e.position);
+                assert_eq!(time(&scene), clip, "its clip waits");
+                frames(&mut scene, 120, &mut logs);
+                let e = scene.get(cube).unwrap();
+                assert!(e.mesh.as_ref().unwrap().anim.limp.is_none() && !e.physics.as_ref().unwrap().fallen);
+                assert!(e.physics.as_ref().unwrap().grounded && time(&scene) > clip, "up again, it walks");
+                // and it stands when the game changes to the classic physics while it lies
+                scene.get_mut(cube).unwrap().mesh.as_mut().unwrap().play_animation("Idle", false);
+                let project = dir.clone();
+                let mut world = crate::physics_rapier::RapierWorld::default();
+                assert!(world.fall(&mut scene, cube, &project, Vec3::ZERO));
+                world.leave(&mut scene);
+                let e = scene.get(cube).unwrap();
+                assert!(e.mesh.as_ref().unwrap().anim.limp.is_none() && !e.physics.as_ref().unwrap().fallen);
+            } else {
+                assert!(hud == "false" && !limp && !fallen && time(&scene) > clip);
+                assert_eq!(notes, 1, "says what is missing, once: {:?}", logs.iter().map(|l| &l.text).collect::<Vec<_>>());
+            }
+            assert_eq!(errors(&logs), Vec::<String>::new());
+            std::fs::remove_dir_all(dir).ok();
+        }
+        // on an object without a model, the error says what it needs
+        let (dir, mut scene, cube) = one_script("ragdoll_none", "script T {\n on start() { self.ragdoll(true) }\n}");
+        scene.get_mut(cube).unwrap().mesh.as_mut().unwrap().model = None;
+        let mut logs = vec![];
+        Runtime::start(&mut scene, &dir, &mut logs).update(&mut scene, &InputState::default(), 0.05, &mut logs);
+        assert!(errors(&logs).iter().any(|e| e.contains(&needs_rig("ragdoll"))), "{:?}", errors(&logs));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn impulses_throw_characters_too() {
+        use crate::scene::PhysicsEngine;
+        // how high an impulse of 6 takes it: for Rapier someone tall weighs 0.7 and one as wide as tall
+        // 0.79 (their volume), and the classic physics knows no weight
+        for (engine, tall, most) in [(PhysicsEngine::Rapier, 1.8, 3.7), (PhysicsEngine::Rapier, 1.0, 2.98), (PhysicsEngine::Classic, 1.8, 1.83)] {
+            let (dir, mut scene, cube) = one_script(
+                &format!("impulse_{engine:?}_{tall}"),
+                "script T {\n var n = 0\n on update(dt) {\n n += 1\n if n == 20 { self.add_impulse(vec3(4, 6, 0)) } }\n}",
+            );
+            a_walker(&dir, &mut scene, cube, engine);
+            if tall < 1.5 {
+                scene.get_mut(cube).unwrap().mesh.as_mut().unwrap().model_bounds = Some(([0.0, 0.5, 0.0], [0.5; 3]));
+            }
+            let mut logs = vec![];
+            let mut rt = Runtime::start(&mut scene, &dir, &mut logs);
+            let mut high = 0f32;
+            for _ in 0..80 {
+                rt.update(&mut scene, &InputState::default(), 1.0 / 60.0, &mut logs);
+                high = high.max(scene.get(cube).unwrap().position.y);
+            }
+            assert_eq!(errors(&logs), Vec::<String>::new());
+            let far = scene.get(cube).unwrap().position.x;
+            assert!((high - most).abs() < 0.15 && (3.0..6.0).contains(&far), "{engine:?} {tall}: {high} m up, {far} m away");
+            std::fs::remove_dir_all(dir).ok();
+        }
     }
 
     #[test]

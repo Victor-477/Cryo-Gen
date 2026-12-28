@@ -37,6 +37,8 @@ pub const FILES: &[(&str, &[u8])] = &[
     ("shrine.mtl", include_bytes!("../template/ashen/shrine.mtl")),
     ("shrine.obj", include_bytes!("../template/ashen/shrine.obj")),
     ("skeleton.gltf", include_bytes!("../template/ashen/skeleton.gltf")),
+    ("stairs.mtl", include_bytes!("../template/ashen/stairs.mtl")),
+    ("stairs.obj", include_bytes!("../template/ashen/stairs.obj")),
     ("tex_bone.jpg", include_bytes!("../template/ashen/tex_bone.jpg")),
     ("tex_bone_n.jpg", include_bytes!("../template/ashen/tex_bone_n.jpg")),
     ("tex_cliff.jpg", include_bytes!("../template/ashen/tex_cliff.jpg")),

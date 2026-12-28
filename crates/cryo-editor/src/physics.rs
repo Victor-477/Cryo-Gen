@@ -82,7 +82,7 @@ fn gather(scene: &Scene) -> Vec<Body> {
         .iter()
         .enumerate()
         .filter_map(|(idx, e)| {
-            let p = e.physics.as_ref()?;
+            let p = e.physics.as_ref().filter(|p| !p.fallen)?;
             if !scene.is_visible(e.id) {
                 return None;
             }
@@ -507,7 +507,7 @@ pub struct Ground {
     /// Where the body was.
     body: Vec3,
     /// How fast it took the body along (not known in its first step on it).
-    speed: Option<Vec3>,
+    pub speed: Option<Vec3>,
 }
 
 /// Farther than this in one step, things were put elsewhere and did not move there.
