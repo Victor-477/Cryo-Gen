@@ -12,7 +12,7 @@ A native 3D game engine (Rust + OpenGL) with a Unity/Unreal-style visual editor.
 
 ## Download
 
-Pre-built editors for Windows, macOS and Linux are on the [Releases page](https://github.com/Victor-477/Cryo-Gen/releases). Unzip and run; no installation and no source code needed.
+Pre-built editors for Windows, macOS and Linux are on the [Releases page](https://github.com/Victor-477/Cryo-Gen/releases). Windows has an installer (`-setup.exe`, no administrator needed) and Linux an `.AppImage`; the zips of the three systems run without installing anything. The editor says when there is a new version.
 
 On first launch the editor creates the example project in `~/CryoProjects/FrostpeakIsles` and starts a short welcome tour.
 
@@ -184,6 +184,8 @@ crates/
     src/panels.rs    Hierarchy, Inspector, Content, Console
     src/tutorial.rs  built-in guided tours
     src/i18n.rs      interface languages
+    src/texts.rs     the texts of a game in several languages (texts.csv); texts_ui.rs its window
+    src/updates.rs   the notice of new versions
     src/app_tests.rs the whole editor driven in tests without a window, random clicks included
     src/project.rs   project on disk, example game, import and export
     src/project_ui.rs the Project settings window
@@ -197,6 +199,7 @@ crates/
 tools/             make_ashen_assets.py, make_outpost_assets.py, make_hands.py, make_terrains.py, make_rpg_icons.py:
                    build the example games' models, textures and terrains
 docs/              documentation site (GitHub Pages)
+scripts/           package.sh (zips, installer.nsi for Windows, AppImage), checks of games and packages
 ```
 
 ## Free assets

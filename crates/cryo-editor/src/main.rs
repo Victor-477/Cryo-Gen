@@ -24,6 +24,7 @@ mod mesh_ops;
 mod csg;
 mod rereading;
 mod unfold;
+mod updates;
 mod uv_ui;
 mod pose;
 mod animator;
@@ -115,6 +116,9 @@ struct Args {
     /// Folder to export the game to, and the engine program to put in it.
     export: Option<PathBuf>,
     runtime: Option<PathBuf>,
+    /// Folder for the files that the packages of the engine take (see scripts/package.sh).
+    package: Option<PathBuf>,
+    version: bool,
 }
 
 fn usage() -> String {
@@ -135,7 +139,8 @@ Usage: cryo [project_folder] [--play | --game | --bench[=seconds] | --check[=sec
                    title, icon, version and first scene of its Project settings; opens no window
   --runtime file   with --export: the `cryo` program of another system, to export for it
   --ashen          creates the Ashen Keep example game in the folder (if it has no scene) and opens it
-  --outpost        the same with the Outpost Kestrel example",
+  --outpost        the same with the Outpost Kestrel example
+  --version        says which version this is",
         "Cryo Engine
 
 Uso: cryo [pasta_do_projeto] [--play | --game | --bench[=segundos] | --check[=segundos]] [--ashen | --outpost]
@@ -152,7 +157,8 @@ Uso: cryo [pasta_do_projeto] [--play | --game | --bench[=segundos] | --check[=se
                      ícone, a versão e a primeira cena das Configurações do projeto; não abre janela
   --runtime arquivo  com --export: o programa `cryo` de outro sistema, para exportar para ele
   --ashen            cria o jogo de exemplo Ashen Keep na pasta (se ela não tem cena) e abre
-  --outpost          o mesmo com o exemplo Outpost Kestrel"
+  --outpost          o mesmo com o exemplo Outpost Kestrel
+  --version          diz que versão é esta"
     )
 }
 
@@ -181,9 +187,11 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--ashen" => out.ashen = true,
             "--outpost" => out.outpost = true,
             "-h" | "--help" => out.help = true,
+            "-V" | "--version" => out.version = true,
             b if b == "--bench" || b.starts_with("--bench=") => out.bench = Some(seconds(b, "--bench", 20.0)?),
             c if c == "--check" || c.starts_with("--check=") => out.check = Some(seconds(c, "--check", 10.0)?),
             e if e == "--export" || e.starts_with("--export=") => out.export = Some(path(e, "--export", &mut args)?),
+            p if p == "--package-files" || p.starts_with("--package-files=") => out.package = Some(path(p, "--package-files", &mut args)?),
             r if r == "--runtime" || r.starts_with("--runtime=") => out.runtime = Some(path(r, "--runtime", &mut args)?),
             // the Finder of older macOS versions adds this to every program it opens
             p if p.starts_with("-psn_") => {}
@@ -219,6 +227,23 @@ fn export(project: &std::path::Path, dest: &std::path::Path, runtime: Option<&st
     }
 }
 
+/// What the packages of the engine take: its icon as each system wants it, and on Windows the
+/// program with that icon.
+fn package_files(folder: &std::path::Path) -> Result<(), String> {
+    let icon = icon::cryo();
+    std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+    let write = |name: &str, bytes: Vec<u8>| std::fs::write(folder.join(name), bytes).map_err(|e| e.to_string());
+    write("cryo.png", icon::png(&icon))?;
+    write("cryo.ico", icon::ico(&icon))?;
+    write("cryo.icns", icon::icns(&icon))?;
+    write("side.bmp", icon::setup_picture(&icon))?;
+    if cfg!(windows) {
+        let program = std::env::current_exe().and_then(std::fs::read).map_err(|e| e.to_string())?;
+        write("cryo.exe", icon::brand_exe(program, &icon, "Cryo Engine", updates::current(), "Cryo Engine")?)?;
+    }
+    Ok(())
+}
+
 /// A Windows program with windows has no console of its own: what it writes goes to the one it
 /// was called from.
 #[cfg(windows)]
@@ -247,6 +272,17 @@ fn main() -> eframe::Result {
     };
     if args.help {
         println!("{}", usage());
+        return Ok(());
+    }
+    if args.version {
+        println!("Cryo Engine {}", updates::current());
+        return Ok(());
+    }
+    if let Some(folder) = &args.package {
+        if let Err(e) = package_files(folder) {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
         return Ok(());
     }
     if let Some(secs) = args.bench {

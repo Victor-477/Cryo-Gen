@@ -84,7 +84,7 @@ fn sized(icon: &RgbaImage, side: u32) -> RgbaImage {
     })
 }
 
-fn png(icon: &RgbaImage) -> Vec<u8> {
+pub fn png(icon: &RgbaImage) -> Vec<u8> {
     let mut out = std::io::Cursor::new(vec![]);
     icon.write_to(&mut out, image::ImageFormat::Png).ok();
     out.into_inner()
@@ -155,6 +155,32 @@ pub fn icns(icon: &RgbaImage) -> Vec<u8> {
     let mut out = b"icns".to_vec();
     out.extend((parts.len() as u32 + 8).to_be_bytes());
     out.extend(parts);
+    out
+}
+
+/// The picture at the side of the last page of the Windows installer, as a bitmap: the icon over
+/// the dark blue of the engine.
+pub fn setup_picture(icon: &RgbaImage) -> Vec<u8> {
+    let (w, h) = (164u32, 314u32);
+    let mut picture = RgbaImage::from_fn(w, h, |_, y| {
+        let t = y as f32 / h as f32;
+        let mix = |a: f32, b: f32| (a + (b - a) * t) as u8;
+        image::Rgba([mix(24.0, 8.0), mix(54.0, 14.0), mix(104.0, 34.0), 255])
+    });
+    imageops::overlay(&mut picture, &sized(icon, 112), 26, 60);
+    // three bytes a pixel, bottom row first, each row made up to a multiple of four
+    let row = (w * 3).next_multiple_of(4);
+    let mut out = b"BM".to_vec();
+    for n in [54 + row * h, 0, 54, 40, w, h, 1 | 24 << 16, 0, row * h, 2835, 2835, 0, 0] {
+        out.extend(n.to_le_bytes());
+    }
+    for y in (0..h).rev() {
+        for x in 0..w {
+            let [r, g, b, _] = picture.get_pixel(x, y).0;
+            out.extend([b, g, r]);
+        }
+        out.extend(vec![0; (row - w * 3) as usize]);
+    }
     out
 }
 

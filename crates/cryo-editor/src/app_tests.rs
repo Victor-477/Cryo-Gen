@@ -3240,6 +3240,33 @@ fn projects_of_old_versions_open_and_play() {
     assert!(seen >= 4, "{seen}");
 }
 
+/// The editor tells about a new version, shows what is in it and forgets it when told to.
+#[test]
+fn a_new_version_is_told_about() {
+    let mut b = Bot::new("updates");
+    b.frames(3);
+    assert!(!b.sees("99.0.0"));
+    b.st().updates.found = Some(Ok(Some(crate::updates::Release { version: "99.0.0".into(), page: "https://github.com/Victor-477/Cryo-Gen/releases/tag/v99.0.0".into(), notes: "## New in 99.0.0\n- **Everything** is new".into() })));
+    b.frames(2);
+    b.click("\u{2b06} 99.0.0");
+    b.frames(2);
+    assert!(b.sees("Cryo Engine 99.0.0 is out") && b.sees("Everything is new"));
+    b.click("Skip this version");
+    b.frames(2);
+    assert!(!b.sees("99.0.0"));
+    // whoever asks still sees it
+    b.click("Help");
+    b.click("Look for updates…");
+    b.frames(2);
+    assert!(b.sees("Looking for a new version…") || b.sees("could not be read"));
+    until(&mut b, |b| b.sees("could not be read")); // (the tests have no network)
+    let daily = b.st().settings.updates;
+    b.click("Look for new versions once a day");
+    assert_eq!((daily, b.st().settings.updates), (None, Some(false)));
+    // a game never looks
+    assert!(!b.st().updates.looking());
+}
+
 /// Every file inside of a folder, by its way from it.
 fn files_under(dir: &Path) -> Vec<PathBuf> {
     let mut out = vec![];

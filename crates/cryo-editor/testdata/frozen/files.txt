@@ -687,6 +687,9 @@ settings.snap.on: yes or no
 settings.snap.scale: num
 settings.tour_seen: yes or no
 settings.tutorials_done[]: text
+settings.update_skipped: text
+settings.updates: yes or no
+settings.updates_looked: whole
 settings.volume_ambience: num
 settings.volume_effects: num
 settings.volume_master: num

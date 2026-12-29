@@ -38,6 +38,23 @@ jobs:
           else
             "$RUNNER_TEMP/out/Outpost.app/Contents/MacOS/Outpost" --help
           fi
+      - name: Make the package of a release, install it and take it off
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get install -y squashfs-tools
+            cargo build -p cryo-editor
+          fi
+          if [ "$RUNNER_OS" = Windows ] && [ ! -e "/c/Program Files (x86)/NSIS/makensis.exe" ]; then
+            choco install nsis -y --no-progress
+          fi
+          case "$RUNNER_OS" in
+            Windows) name=windows-x86_64 ;;
+            macOS) name=macos-universal ;;
+            *) name=linux-x86_64 ;;
+          esac
+          BIN=target/debug bash scripts/package.sh v0.0.1-test $name
+          bash scripts/check-package.sh v0.0.1-test $name
 
   examples:
     name: Play the examples (Linux, software graphics)

@@ -171,6 +171,7 @@ pub struct State {
     hud_sel: usize,
     pub show_hud_editor: bool,
     pub texts: crate::texts_ui::GameTexts,
+    pub updates: crate::updates::Updates,
     /// The RPG data being edited (Game > RPG).
     rpg_edit: crate::rpg::Rpg,
     rpg_edit_for: PathBuf,
@@ -301,6 +302,7 @@ impl State {
             hud_sel: 0,
             show_hud_editor: false,
             texts: Default::default(),
+            updates: Default::default(),
             rpg_edit: crate::rpg::Rpg::default(),
             rpg_edit_for: PathBuf::new(),
             show_rpg_editor: false,
@@ -3442,6 +3444,7 @@ impl App {
         if !game_only {
             st.look_for_autosave();
         }
+        st.look_for_updates(ctx);
         if (autoplay && st.autosaved.found.is_none()) || game_only {
             st.start_play();
         }
@@ -3700,6 +3703,10 @@ impl App {
                     "https://victor-477.github.io/Cryo-Gen/",
                 );
                 ui.separator();
+                if ui.button(tr!("Look for updates…", "Procurar atualizações…")).clicked() {
+                    st.ask_for_updates(ui.ctx(), true);
+                    ui.close();
+                }
                 if ui.button(tr!("About Cryo Engine", "Sobre a Cryo Engine")).clicked() {
                     st.show_about = true;
                     ui.close();
@@ -3716,6 +3723,12 @@ impl App {
                 })
                 .response
                 .on_hover_text("Language / Idioma");
+                if let Some(new) = st.new_version().map(|r| r.version.clone()) {
+                    let hint = tr!("There is a new version: see what is in it", "Há uma versão nova: veja o que ela traz");
+                    if ui.button(RichText::new(format!("⬆ {new}")).color(ACCENT)).on_hover_text(hint).clicked() {
+                        st.updates.open = true;
+                    }
+                }
             });
         });
     }
@@ -4013,6 +4026,7 @@ impl App {
         self.st.hud_editor_ui(&ctx);
         self.st.rpg_editor_ui(&ctx);
         self.st.texts_window_ui(&ctx);
+        self.st.updates_ui(&ctx);
         self.st.animator_ui(&ctx);
         self.st.debugger_ui(&ctx);
         self.st.profiler_ui(&ctx);

@@ -150,13 +150,19 @@ footer { margin-top: 70px; color: var(--muted); font-size: .86rem; border-top: 1
 </div>
 
 <h2 id="install">Download and install</h2>
-<p>Get the zip for your system from the <a href="https://github.com/Victor-477/Cryo-Gen/releases">Releases page</a>, unzip it and run the editor. There is nothing to install.</p>
+<p>Get the file for your system from the <a href="https://github.com/Victor-477/Cryo-Gen/releases">Releases page</a>.</p>
 <div class="table-wrap"><table>
-<tr><th>System</th><th>How to start</th></tr>
-<tr><td>Windows 10/11</td><td>Double-click <code>cryo.exe</code>.</td></tr>
-<tr><td>macOS 11 or later</td><td>Right-click <b>Cryo Engine.app</b> and choose <b>Open</b> the first time (the app is not signed).</td></tr>
-<tr><td>Linux (x86_64)</td><td>Run <code>./cryo</code> in a terminal.</td></tr>
+<tr><th>System</th><th>File</th><th>How to start</th></tr>
+<tr><td rowspan="2">Windows 10/11</td><td><code>…-setup.exe</code></td><td>The installer: it needs no administrator, puts the Cryo Engine in the Start menu and installs a new version over the old one. Windows may say it does not know the program (it is not signed): <b>More info &gt; Run anyway</b>.</td></tr>
+<tr><td><code>….zip</code></td><td>Without installing: unzip and double-click <code>cryo.exe</code>.</td></tr>
+<tr><td rowspan="2">Linux (x86_64)</td><td><code>….AppImage</code></td><td>One file: allow it to run (<code>chmod +x</code>, or the Properties of the file) and double-click it. Where disks cannot be mounted, start it with <code>--appimage-extract-and-run</code>.</td></tr>
+<tr><td><code>….zip</code></td><td>Unzip and run <code>./cryo</code> in a terminal.</td></tr>
+<tr><td>macOS 11 or later</td><td><code>….zip</code></td><td>Unzip, right-click <b>Cryo Engine.app</b> and choose <b>Open</b> the first time (the app is not signed).</td></tr>
 </table></div>
+<p>Uninstalling (in the Settings of Windows, or by deleting the file) leaves your projects and settings where they are.</p>
+<h3>New versions</h3>
+<p>Once a day the editor reads the list of versions on GitHub, and shows <b>⬆</b> and a number at the top right when there is a newer one: click it to see what is new and to open the download page. Nothing about you or your projects is sent, and games never do this. <b>Help &gt; Look for updates</b> asks at any time, and has the box that turns the daily look off (or start the editor with <code>CRYO_NO_UPDATES=1</code>). Beta versions are only told about to who uses a beta.</p>
+<h3>The first time</h3>
 <p>On first launch the editor creates the example project in <code>~/CryoProjects/FrostpeakIsles</code> and starts the welcome tour. Editor settings are kept in <code>~/.cryo-engine/settings.json</code>.</p>
 
 <h2 id="first-steps">First steps</h2>
@@ -1264,7 +1270,7 @@ planted_squares = 1</code></pre>
   <li>Cryo writes a folder (an <code>.app</code> on macOS) with the executable and a copy of the project. It opens straight into the game; <kbd>Esc</kbd> opens the pause menu. On Windows and macOS the program itself has the game's icon and version; on Linux only its window does.</li>
 </ol>
 <p>Each exported game keeps its own saves, controls and options on the player's computer, under the game's title.</p>
-<p>To ship for another system without leaving yours, choose <b>File &gt; Export for another system</b> and pick the <code>cryo</code> program from the Cryo Engine download for that system (<code>cryo.exe</code> for Windows, <code>cryo</code> inside the Linux or macOS download). The game is laid out for that system.</p>
+<p>To ship for another system without leaving yours, choose <b>File &gt; Export for another system</b> and pick the <code>cryo</code> program from the Cryo Engine download for that system (<code>cryo.exe</code> or <code>cryo</code>, from inside the <b>zip</b>: not the installer, and not the AppImage). The game is laid out for that system.</p>
 
 <h2 id="versions">Versions and old projects</h2>
 <p>A project made with 1.0 opens in every 1.x, looks the same and plays the same, without any change in it. That goes for the files (scenes, prefabs, menus, HUD, RPG lists, controls, effects, animators, terrains, videos, the games that players saved) and for the scripts: every word of the language, every function, event and name of the engine stays, with what it takes and gives.</p>
@@ -1281,7 +1287,8 @@ planted_squares = 1</code></pre>
 <pre><code>cryo MyGame --export out                    <span class="c"># exports the game into the folder `out`</span>
 cryo MyGame --export out --runtime cryo.exe <span class="c"># the same for another system, with its `cryo` program</span>
 cryo MyGame --check=20                      <span class="c"># plays the game by itself for 20 seconds</span>
-cryo MyGame --bench=20                      <span class="c"># measures its speed into bench-report.txt</span></code></pre>
+cryo MyGame --bench=20                      <span class="c"># measures its speed into bench-report.txt</span>
+cryo --version                              <span class="c"># says which version it is</span></code></pre>
 <p><code>--check</code> spends half of the time on the main menu and half in the game. It prints what the Console says and ends with code 1 when there is an error or the screen is black, so a test server notices; the last picture stays in <code>.cryo/check.png</code>. It needs a screen: on a Linux server, <code>xvfb-run -a cryo MyGame --check</code>. <code>--export</code> needs none, and also ends with code 1 when it fails. <code>cryo --help</code> lists every option.</p>
 
 <h2 id="source">Building from source</h2>
@@ -1295,7 +1302,8 @@ cargo run --release -- MyGame --game     <span class="c"># run only the game (--
 cargo test                               <span class="c"># all tests</span>
 bash scripts/check-examples.sh           <span class="c"># plays, exports and plays again the three examples (Linux)</span>
 bash scripts/random-walks.sh             <span class="c"># clicks and types at random, looking for crashes</span>
-cargo build --profile dist               <span class="c"># the shipped build (thin LTO, stripped): slower to build</span></code></pre>
+cargo build --profile dist               <span class="c"># the shipped build (thin LTO, stripped): slower to build</span>
+bash scripts/package.sh v1.0.0 linux-x86_64   <span class="c"># the zip, the AppImage or the installer, in dist</span></code></pre>
 <p><code>--release</code> builds are incremental: after the first build, changing a file of the engine rebuilds in a few seconds. Development builds (<code>cargo build</code>) optimise the dependencies fully and keep only line numbers as debug information.</p>
 <p>The workspace has two crates: <code>cryo-lang</code> (the language, with no dependencies) and <code>cryo-editor</code> (engine and editor). The <a href="https://github.com/Victor-477/Cryo-Gen#repository-layout">README</a> maps the source files.</p>
 

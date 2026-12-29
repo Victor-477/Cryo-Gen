@@ -54,6 +54,14 @@ pub struct Settings {
     /// The language the player chose for a game that has several, per project.
     #[serde(default)]
     pub game_language: std::collections::HashMap<String, String>,
+    /// The editor looks for new versions once a day (not set: yes), when it last did (seconds
+    /// since 1970), and the one that is not to be told about.
+    #[serde(default)]
+    pub updates: Option<bool>,
+    #[serde(default)]
+    pub updates_looked: u64,
+    #[serde(default)]
+    pub update_skipped: String,
 }
 
 /// Moving, rotating and scaling by steps (Ctrl does the opposite of `on` while held).

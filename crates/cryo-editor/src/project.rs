@@ -971,16 +971,19 @@ impl TargetOs {
     }
 
     pub fn of_file(path: &Path) -> Result<TargetOs, String> {
-        use std::io::Read;
-        let mut head = [0u8; 4];
-        std::fs::File::open(path)
-            .and_then(|mut f| f.read_exact(&mut head))
-            .map_err(|e| tr!("could not read `{}`: {e}", "não foi possível ler `{}`: {e}", path.display()))?;
-        match head {
-            [b'M', b'Z', _, _] => Ok(TargetOs::Windows),
-            [0x7F, b'E', b'L', b'F'] => Ok(TargetOs::Linux),
-            [0xCF, 0xFA, 0xED, 0xFE] | [0xFE, 0xED, 0xFA, 0xCF] | [0xCA, 0xFE, 0xBA, 0xBE] => Ok(TargetOs::MacOs),
-            _ => Err(tr!("`{}` is not a Cryo Engine executable (choose the `cryo` program from the download for that system)", "`{}` não é um executável da Cryo Engine (escolha o programa `cryo` do download daquele sistema)",
+        let program = std::fs::read(path).map_err(|e| tr!("could not read `{}`: {e}", "não foi possível ler `{}`: {e}", path.display()))?;
+        let os = match program.get(..4) {
+            Some([b'M', b'Z', _, _]) => Some(TargetOs::Windows),
+            Some([0x7F, b'E', b'L', b'F']) => Some(TargetOs::Linux),
+            Some([0xCF, 0xFA, 0xED, 0xFE] | [0xFE, 0xED, 0xFA, 0xCF] | [0xCA, 0xFE, 0xBA, 0xBE]) => Some(TargetOs::MacOs),
+            _ => None,
+        };
+        // (every engine has the names of its files inside; compressed ones do not show them)
+        let name = SCENE_EXT.as_bytes();
+        match os {
+            Some(os) if (0..program.len()).any(|i| program[i] == name[0] && program[i..].starts_with(name)) => Ok(os),
+            Some(_) => Err(tr!("`{}` is not the program of the engine: take `cryo` out of the zip for that system (not the installer, and not the AppImage)", "`{}` não é o programa da engine: tire o `cryo` do zip daquele sistema (não o instalador, nem o AppImage)", path.display())),
+            None => Err(tr!("`{}` is not a Cryo Engine executable (choose the `cryo` program from the download for that system)", "`{}` não é um executável da Cryo Engine (escolha o programa `cryo` do download daquele sistema)",
                 path.display()
             )),
         }
@@ -1130,17 +1133,23 @@ mod tests {
 
         // with the engine program of another system, the game is laid out for that system
         let win = base.join("cryo.exe");
-        std::fs::write(&win, b"MZ\x90\x00 not really a program").unwrap();
+        std::fs::write(&win, b"MZ\x90\x00 not really a program, but it knows .cryoscene").unwrap();
         let out = export_game_with(&proj, &scene, "My Game", &base.join("win"), Some(&win)).unwrap();
         assert!(out.join("My_Game.exe").is_file() && out.join("game/scripts/Player.cryo").is_file());
         let mac = base.join("cryo-mac");
-        std::fs::write(&mac, [0xCF, 0xFA, 0xED, 0xFE, 1, 2, 3]).unwrap();
+        std::fs::write(&mac, b"\xCF\xFA\xED\xFE\x01 .cryoscene").unwrap();
         let out = export_game_with(&proj, &scene, "My Game", &base.join("mac"), Some(&mac)).unwrap();
         assert!(out.ends_with("My_Game.app") && out.join("Contents/MacOS/My_Game").is_file());
         assert!(out.join("Contents/Info.plist").is_file() && out.join("Contents/Resources/game/sounds/coin.wav").is_file());
         let junk = base.join("notes.txt");
         std::fs::write(&junk, "hello").unwrap();
         assert!(export_game_with(&proj, &scene, "x", &base.join("junk"), Some(&junk)).is_err());
+        // an installer is a program of Windows, but it would not play the game
+        let setup = base.join("setup.exe");
+        std::fs::write(&setup, b"MZ\x90\x00 with everything compressed").unwrap();
+        assert!(export_game_with(&proj, &scene, "x", &base.join("setup"), Some(&setup)).unwrap_err().contains("zip"));
+        // the program that runs this is an engine
+        assert_eq!(TargetOs::of_file(&std::env::current_exe().unwrap()), Ok(TargetOs::current()));
         std::fs::remove_dir_all(base).ok();
     }
 
@@ -1151,7 +1160,7 @@ mod tests {
         let proj = base.join("MyGame");
         let scene = ensure_project(&proj).unwrap();
         let lin = base.join("cryo-linux");
-        std::fs::write(&lin, [0x7F, b'E', b'L', b'F', 1, 2]).unwrap();
+        std::fs::write(&lin, b"\x7FELF\x01 .cryoscene").unwrap();
         // the folder that holds the project: the game would be written over the project itself
         assert!(export_game_with(&proj, &scene, "MyGame", &base, Some(&lin)).is_err());
         assert!(proj.join("scripts/Player.cryo").is_file(), "the project is still there");
