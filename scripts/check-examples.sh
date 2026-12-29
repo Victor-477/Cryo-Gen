@@ -1,7 +1,7 @@
 #!/bin/bash
 # Plays the three example games by themselves for a few seconds, exports them and plays what
 # came out. Fails on an error in the Console, a black screen or an export that does not run.
-# Linux; without a screen it needs xvfb-run. Nothing is committed or published.
+# Linux (without a screen it needs xvfb-run) and macOS. Nothing is committed or published.
 #
 #   bash scripts/check-examples.sh [program] [seconds]
 #
@@ -12,7 +12,9 @@ CRYO=${1:-target/debug/cryo}; SECS=${2:-16}
 OUT=$PWD/target/check; rm -rf "$OUT"; mkdir -p "$OUT/pictures"
 export CRYO_HOME=$OUT/home CRYO_NO_TOUR=1
 SCREEN=()
-[ -z "$DISPLAY" ] && SCREEN=(xvfb-run -a -s "-screen 0 1280x800x24")
+[ "$(uname)" = Darwin ] || [ -n "$DISPLAY" ] || SCREEN=(xvfb-run -a -s "-screen 0 1280x800x24")
+# (a Mac has no `timeout`)
+command -v timeout > /dev/null || timeout() { perl -e 'alarm shift; exec @ARGV' "$@"; }
 FAILED=0
 
 # play NAME PROGRAM ARGS... : --check, with the picture kept
@@ -36,11 +38,16 @@ example() {
   "$CRYO" "$OUT/$name" --export "$OUT/exported" > "$OUT/$name-export.log" 2>&1 \
     || { echo "$name: the export FAILED"; cat "$OUT/$name-export.log"; FAILED=1; return; }
   # the folder is named after the title; its program has the same name
-  local folder program
+  local folder program game
   folder=$(ls -td "$OUT"/exported/*/ | head -1)
   program=$folder$(basename "$folder")
+  game=${folder}game
+  if [ "$(uname)" = Darwin ]; then
+    program=${folder}Contents/MacOS/$(basename "$folder" .app)
+    game=${folder}Contents/Resources/game
+  fi
   play "$name-exported" "$program"
-  cp "$folder/game/.cryo/check.png" "$OUT/pictures/$name-exported.png" 2>/dev/null
+  cp "$game/.cryo/check.png" "$OUT/pictures/$name-exported.png" 2>/dev/null
 }
 
 example Frostpeak ""

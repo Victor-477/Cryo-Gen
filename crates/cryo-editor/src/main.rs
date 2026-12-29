@@ -370,12 +370,15 @@ fn main() -> eframe::Result {
         None => icon::cryo(),
     };
 
+    // CRYO_WINDOW=640x400: the size to open with (for automatic checks where there is no graphics card)
+    let asked = std::env::var("CRYO_WINDOW").ok().and_then(|s| s.split_once('x').and_then(|(w, h)| Some([w.parse().ok()?, h.parse().ok()?])));
+    let (size, least) = asked.map_or(([1440.0, 880.0], [900.0, 560.0]), |s: [f32; 2]| (s, s));
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(title)
             .with_icon(icon::window(&icon))
-            .with_inner_size([1440.0, 880.0])
-            .with_min_inner_size([900.0, 560.0]),
+            .with_inner_size(size)
+            .with_min_inner_size(least),
         depth_buffer: 24,
         // the benchmark measures how fast frames can be made, not the screen's refresh rate
         glow_options: eframe::egui_glow::GlowConfiguration { vsync: app::BENCH_SECONDS.get().is_none() && settings.fps() != 0, ..Default::default() },

@@ -27,6 +27,7 @@ Install, or unzip and run. On first launch the editor creates the example game i
 - `cryo --version`. The program for Windows and the app for macOS have the snowflake as their icon.
 
 **Corrected**
+- **Nothing could be drawn on a Mac** since 0.24: the editor and the games closed as soon as a scene showed, because the timer of the graphics card asked for a function that OpenGL has only in versions that macOS does not have. The tests that draw now have only what a Mac has, and the automatic checks play the examples on one.
 - **The menus of exported games did not answer to the mouse** (since 0.17), only to the keyboard and to gamepads: the main menu, the pause, the options, the inventory and the talents.
 - **`input.json` with a mistake** was left aside without a word: the Console says what is wrong.
 - **Long titles and buttons** of menus shrink to fit, and the heading of the inventory does not cover the line below it.

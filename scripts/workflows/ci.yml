@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   test:
@@ -38,6 +39,20 @@ jobs:
           else
             "$RUNNER_TEMP/out/Outpost.app/Contents/MacOS/Outpost" --help
           fi
+      - name: Play the examples, and what is exported from them (graphics of a Mac)
+        if: runner.os == 'macOS'
+        run: bash scripts/check-examples.sh target/debug/cryo 6
+        env:
+          # (there is no graphics card: Apple's software draws a small window in the time of a frame
+          # or two of a large one)
+          CRYO_WINDOW: 640x400
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os == 'macOS'
+        with:
+          name: pictures-of-the-examples-on-a-mac
+          path: |
+            target/check/pictures
+            target/check/*.log
       - name: Make the package of a release, install it and take it off
         shell: bash
         run: |
@@ -55,6 +70,8 @@ jobs:
           esac
           BIN=target/debug bash scripts/package.sh v0.0.1-test $name
           bash scripts/check-package.sh v0.0.1-test $name
+        env:
+          CRYO_WINDOW: 640x400
 
   examples:
     name: Play the examples (Linux, software graphics)
