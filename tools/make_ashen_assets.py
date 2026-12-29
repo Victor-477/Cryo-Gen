@@ -70,6 +70,14 @@ class Mesh:
     """Triangles grouped by material. A vertex is (position, normal, skin, uv)."""
     def __init__(self):
         self.tris = {}
+        self.morphs = {}   # name -> (rotation matrix, the point it turns around, {material: its vertices})
+
+    def turning(self, name, turn, around, build):
+        """What `build` adds turns when there is some of the morph `name`: jaws."""
+        before = {mat: len(v) for mat, v in self.tris.items()}
+        build()
+        moved = {mat: range(before.get(mat, 0), len(v)) for mat, v in self.tris.items() if len(v) > before.get(mat, 0)}
+        self.morphs[name] = (rot(*turn), np.array(around, float), moved)
 
     def tri(self, mat, a, b, c):
         self.tris.setdefault(mat, []).extend([a, b, c])
@@ -233,12 +241,29 @@ def write_gltf(name, mesh, materials, joints, clips, external=False):
         acc.update(extra or {})
         accessors.append(acc)
         return len(accessors) - 1
+    def add_moves(moves, count):
+        """How far each vertex goes; only the ones that go somewhere are written."""
+        acc = {"componentType": 5126, "count": count, "type": "VEC3", "min": [0.0] * 3, "max": [0.0] * 3}
+        far = [i for i, v in enumerate(moves) if np.abs(v).max() > 1e-6]
+        if far:
+            some = np.array([moves[i] for i in far]).round(6)
+            acc["min"], acc["max"] = np.minimum(some.min(0), 0).tolist(), np.maximum(some.max(0), 0).tolist()
+            add(far, "H", "SCALAR", len(far), 5123)
+            add(some.ravel().tolist(), "f", "VEC3", len(far), 5126)
+            del accessors[-2:]   # (their data stays, for the one that is made of both)
+            acc["sparse"] = {"count": len(far), "indices": {"bufferView": len(views) - 2, "componentType": 5123}, "values": {"bufferView": len(views) - 1}}
+        accessors.append(acc)
+        return len(accessors) - 1
     prims, mats, images, textures = [], [], [], []
     for mat, verts in mesh.tris.items():
         seen, pos, nor, uvs, jnt, wgt, idx = {}, [], [], [], [], [], []
-        for p, n, sk, uv in verts:
-            key = (tuple(np.round(p, 5)), tuple(np.round(n, 2)), sk[0], sk[1], round(sk[2], 2), round(uv[0], 4), round(uv[1], 4))
+        turned = [[] for _ in mesh.morphs]
+        for at, (p, n, sk, uv) in enumerate(verts):
+            with_ = [at in moved.get(mat, ()) for _, _, moved in mesh.morphs.values()]
+            key = (tuple(np.round(p, 5)), tuple(np.round(n, 2)), sk[0], sk[1], round(sk[2], 2), round(uv[0], 4), round(uv[1], 4), *with_)
             if key not in seen:
+                for out, moves, (turn, around, _) in zip(turned, with_, mesh.morphs.values()):
+                    out.append((around + turn @ (p - around) - p, turn @ n - n) if moves else (np.zeros(3), np.zeros(3)))
                 seen[key] = len(seen)
                 pos += list(p)
                 nor += list(n / (np.linalg.norm(n) or 1))
@@ -253,10 +278,14 @@ def write_gltf(name, mesh, materials, joints, clips, external=False):
             "NORMAL": add(nor, "f", "VEC3", count, 5126), "TEXCOORD_0": add(uvs, "f", "VEC2", count, 5126),
             "JOINTS_0": add(jnt, "H", "VEC4", count, 5123), "WEIGHTS_0": add(wgt, "f", "VEC4", count, 5126)},
             "indices": add(idx, "I", "SCALAR", len(idx), 5125), "material": len(mats)})
+        if mesh.morphs:
+            prims[-1]["targets"] = [{"POSITION": add_moves([v[0] for v in t], count), "NORMAL": add_moves([v[1] for v in t], count)} for t in turned]
         rgb, tex, *extra = materials[mat]
         rough, metal = PBR.get(mat, (0.7, 0.0))
         opacity = extra[1] if len(extra) > 1 else 1.0
-        pbr = {"baseColorFactor": list(rgb) + [opacity], "roughnessFactor": rough, "metallicFactor": metal}
+        # the format keeps amounts of light, not colours as seen on screen
+        light = [round(c ** 2.2, 5) for c in rgb]
+        pbr = {"baseColorFactor": light + [opacity], "roughnessFactor": rough, "metallicFactor": metal}
         def image(uri):
             if {"uri": uri} not in images:
                 images.append({"uri": uri})
@@ -321,7 +350,7 @@ def write_gltf(name, mesh, materials, joints, clips, external=False):
                 channels.append({"sampler": len(samplers) - 1, "target": {"node": j + 1, "path": "translation"}})
         animations.append({"name": clip, "samplers": samplers, "channels": channels})
     doc = {"asset": {"version": "2.0", "generator": "Cryo Engine (make_ashen_assets.py)"}, "scene": 0,
-           "scenes": [{"nodes": [0, 1]}], "nodes": nodes, "meshes": [{"primitives": prims}], "materials": mats,
+           "scenes": [{"nodes": [0, 1]}], "nodes": nodes, "meshes": [{"primitives": prims, **({"extras": {"targetNames": list(mesh.morphs)}} if mesh.morphs else {})}], "materials": mats,
            "skins": [{"joints": list(range(1, len(joints) + 1)), "inverseBindMatrices": ibm_acc}],
            "animations": animations, "accessors": accessors, "bufferViews": views,
            "buffers": [{"byteLength": len(bin_), "uri": "data:application/octet-stream;base64," + base64.b64encode(bytes(bin_)).decode()}]}
@@ -446,12 +475,18 @@ def skeleton(m, style):
     # skull
     m.lathe(b, spline([(1.555, 0.045), (1.585, 0.086), (1.64, 0.104), (1.7, 0.1), (1.75, 0.07), (1.778, 0.0)]), center=(0, 0.012), sides=16, sz=1.18, joint=HEAD)
     m.box(b, (0, 1.572, -0.072), (0.105, 0.045, 0.075), HEAD)                              # upper jaw
-    m.tube(b, [(-0.078, 1.6, 0.03), (-0.072, 1.535, -0.01), (-0.045, 1.512, -0.1), (0.045, 1.512, -0.1), (0.072, 1.535, -0.01), (0.078, 1.6, 0.03)], 0.015, sides=6, joint=HEAD)  # jaw
     for i in range(7):
         x = -0.042 + i * 0.014
         m.box(b, (x, 1.542, -0.108 + abs(x) * 0.25), (0.011, 0.022, 0.012), HEAD)          # teeth
+    def jaw():
+        m.tube(b, [(-0.078, 1.6, 0.03), (-0.072, 1.535, -0.01), (-0.045, 1.512, -0.1), (0.045, 1.512, -0.1), (0.072, 1.535, -0.01), (0.078, 1.6, 0.03)], 0.015, sides=6, joint=HEAD)
+        for i in range(6):
+            x = -0.035 + i * 0.014
+            m.box(b, (x, 1.53, -0.1 + abs(x) * 0.25), (0.0105, 0.018, 0.01), HEAD)         # the teeth of below, behind the others
+    m.turning("Jaw", (-32, 0, 0), (0, 1.6, 0.03), jaw)
     for side in (-1, 1):
-        m.lathe("black", ball(1.635, 0.03), center=(0.042 * side, -0.094), sides=8, joint=HEAD)  # eye sockets
+        m.lathe("black", ball(1.635, 0.028), center=(0.042 * side, -0.093), sides=10, sz=0.5, joint=HEAD)   # eye sockets
+        m.lathe("ember", ball(1.633, 0.0065, 5), center=(0.04 * side, -0.106), sides=7, joint=HEAD)         # what is left of the eyes
         m.tube(b, [(0.03 * side, 1.672, -0.105), (0.075 * side, 1.668, -0.085), (0.097 * side, 1.635, -0.04)], 0.011, sides=5, joint=HEAD)  # brow
         m.tube(b, [(0.03 * side, 1.6, -0.1), (0.085 * side, 1.6, -0.07), (0.1 * side, 1.61, 0.0)], 0.012, sides=5, joint=HEAD)             # cheekbone
     m.box("black", (0, 1.6, -0.108), (0.022, 0.035, 0.02), HEAD)                           # nose
@@ -613,7 +648,7 @@ PALETTES = {
              "bone": ((0.78, 0.72, 0.6), BONE), "dark": ((0.06, 0.06, 0.08), None), "black": ((1.0, 0.42, 0.1), None, (3.0, 1.1, 0.25))},
     "bone": {"bone": ((0.72, 0.68, 0.57), BONE), "rusty": ((0.4, 0.28, 0.21), METAL), "rag": ((0.2, 0.17, 0.16), CLOTH),
              "wood": ((0.75, 0.6, 0.45), WOODT), "leather": ((0.4, 0.27, 0.17), LEATHER), "dark": ((0.2, 0.18, 0.17), None),
-             "black": ((0.02, 0.015, 0.015), None)},
+             "black": ((0.02, 0.015, 0.015), None), "ember": ((1.0, 0.45, 0.12), None, (2.4, 0.9, 0.2))},
 }
 
 # ------------------------------------------------------------------ textures
@@ -642,11 +677,11 @@ def relief(height, strength):
     return 1 + strength * ((height - np.roll(height, 2, 1)) + (height - np.roll(height, 2, 0)))
 
 def normal_map(height, strength):
-    """Tangent-space normal map (OpenGL convention: green points along +v) from a height map."""
+    """Tangent-space normal map from a height map: green says how much a place looks up in the picture (like in glTF)."""
     k = strength * height.shape[0] / 256.0
     du = (np.roll(height, -2, 1) - np.roll(height, 2, 1)) * k
     dv = (np.roll(height, -2, 0) - np.roll(height, 2, 0)) * k
-    n = np.stack([-du, -dv, np.ones_like(height)], -1)
+    n = np.stack([-du, dv, np.ones_like(height)], -1)
     n /= np.linalg.norm(n, axis=-1, keepdims=True)
     return n * 0.5 + 0.5
 
@@ -901,6 +936,43 @@ def slab(mat, w, d):
     m.box(mat, (0, -0.5, 0), (w, 1.0, d))
     return m
 
+def stairs(steps=9, rise=0.28, run=0.42, wide=3.4, top=3.6):
+    """The guards' walk along a wall: up one side and down the other, with a parapet on the outside.
+    Only what is seen is there: it is also what the characters walk on."""
+    m = Mesh()
+    half = top / 2 + (steps - 1) * run
+    walk = [(-half + i * run, -half + (i + 1) * run, (i + 1) * rise) for i in range(steps - 1)]
+    walk = walk + [(-top / 2, top / 2, steps * rise)] + [(-b, -a, h) for a, b, h in reversed(walk)]
+    def face(mat, n, *corners):
+        m.quad(mat, *[(np.array(c, float), np.array(n, float), None, (0, 0)) for c in corners])
+    def strip(x0, x1, parts, mat, left, right):
+        """Blocks side by side along Z, each from, to and how high; `left` and `right`: from which
+        height their sides are seen (None: not at all)."""
+        before = 0.0
+        for z, _, h in parts + [(half, half, 0.0)]:
+            low, high, up = min(h, before), max(h, before), h > before
+            near, far = (x0, x1) if up else (x1, x0)
+            if high > low:
+                face("stone", (0, 0, -1 if up else 1), (near, low, z), (near, high, z), (far, high, z), (far, low, z))
+            before = h
+        for (z0, z1, h), l, r in zip(parts, left, right):
+            face(mat, (0, 1, 0), (x0, h, z0), (x0, h, z1), (x1, h, z1), (x1, h, z0))
+            if l is not None:
+                face("stone", (-1, 0, 0), (x0, l, z1), (x0, h, z1), (x0, h, z0), (x0, l, z0))
+            if r is not None:
+                face("stone", (1, 0, 0), (x1, r, z0), (x1, h, z0), (x1, h, z1), (x1, r, z1))
+    ground, hidden = [0.0] * len(walk), [None] * len(walk)
+    strip(-wide / 2, wide / 2, walk, "flag", ground, hidden)
+    # the parapet goes up with the steps, two at a time, and has merlons over the landing
+    parapet = [(a, b, h + (0.55 if i % 2 == 0 else 0.55 - rise)) for i, (a, b, h) in enumerate(walk[:steps - 1])]
+    level = steps * rise + 0.6
+    third = top / 5
+    landing = [(-top / 2 + k * third, -top / 2 + (k + 1) * third, level + (0.55 if k % 2 == 0 else 0.0)) for k in range(5)]
+    parapet = parapet + landing + [(-b, -a, h) for a, b, h in reversed(parapet)]
+    floor = [h for _, _, h in walk[:steps - 1]] + [steps * rise] * 5 + [h for _, _, h in walk[steps:]]
+    strip(wide / 2, wide / 2 + 0.4, parapet, "stone", floor, [0.0] * len(parapet))
+    return m
+
 def throne():
     m = Mesh()
     m.box("stone", (0, 0.2, 0), (3.6, 0.4, 3.0))
@@ -924,7 +996,7 @@ if __name__ == "__main__":
                        ("pier", wall(3.5, 8.0, 3.2)), ("lintel", wall(6.0, 2.6, 3.2)), ("tower", tower()), ("pillar", pillar()),
                        ("portcullis", portcullis()), ("torch", torch()), ("barrel", barrel()), ("crate", crate()),
                        ("pine", pine()), ("rock", rock()), ("ruin", ruin()), ("banner", banner()), ("shrine", shrine()), ("potion", potion()),
-                       ("throne", throne()), ("ground_grass", slab("grass", 80, 56)), ("ground_cobble", slab("cobble", 36, 36)),
+                       ("throne", throne()), ("stairs", stairs()), ("ground_grass", slab("grass", 80, 56)), ("ground_cobble", slab("cobble", 36, 36)),
                        ("ground_hall", slab("flag", 26, 34))):
         write_obj(name, mesh, MAT, tile=4.0 if name.startswith("ground") else 3.0)
     for style, palette in (("knight", "knight"), ("boss", "boss"), ("skeleton", "bone"), ("archer", "bone"), ("brute", "bone")):

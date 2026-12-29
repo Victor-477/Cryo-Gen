@@ -236,6 +236,20 @@ impl Animator {
         self.params.iter().find(|p| p.name == name)
     }
 
+    /// Gives a parameter another name, everywhere it is used.
+    pub fn rename_param(&mut self, i: usize, name: &str) {
+        let Some(p) = self.params.get_mut(i) else { return };
+        let old = std::mem::replace(&mut p.name, name.to_string());
+        if self.params.iter().any(|p| p.name == old) {
+            return; // two had the same name: the other one keeps its uses
+        }
+        let uses = self.transitions.iter_mut().flat_map(|t| t.conditions.iter_mut().map(|c| &mut c.param));
+        let mixes = self.states.iter_mut().flat_map(|s| [&mut s.blend_param, &mut s.param_y]);
+        for used in uses.chain(mixes).filter(|u| **u == old) {
+            *used = name.to_string();
+        }
+    }
+
     /// Fixes indices after states were removed.
     pub fn remove_state(&mut self, i: usize) {
         if self.states.len() <= 1 || i >= self.states.len() {
@@ -340,8 +354,9 @@ pub fn step(m: &mut MeshRenderer, dt: f32) {
         m.mix.clear();
         m.blend_clip.clone_from(&s.blend_clip);
         let v = m.anim.machine.value(&a, &s.blend_param);
-        let span = (s.blend_max - s.blend_min).abs().max(1e-4);
-        m.blend = ((v - s.blend_min.min(s.blend_max)) / span).clamp(0.0, 1.0);
+        // `blend_min` may be the larger one: the blend then runs the other way
+        let span = s.blend_max - s.blend_min;
+        m.blend = if span.abs() < 1e-4 { (v > s.blend_min) as i32 as f32 } else { ((v - s.blend_min) / span).clamp(0.0, 1.0) };
     }
     m.anim.machine.time += dt;
     m.animator = Some(a);
@@ -349,10 +364,10 @@ pub fn step(m: &mut MeshRenderer, dt: f32) {
 
 /// Sets a parameter of the entity's state machine (`trigger` = set until a transition uses it).
 pub fn set_param(m: &mut MeshRenderer, name: &str, value: f32) -> Result<(), String> {
-    let Some(a) = &m.animator else { return Err("this model has no Animator".into()) };
+    let Some(a) = &m.animator else { return Err(tr!("this model has no Animator", "este modelo não tem Animator")) };
     if a.param(name).is_none() {
         let names: Vec<&str> = a.params.iter().map(|p| p.name.as_str()).collect();
-        return Err(format!("the Animator has no parameter `{name}` (it has: {})", names.join(", ")));
+        return Err(tr!("the Animator has no parameter `{name}` (it has: {})", "o Animator não tem o parâmetro `{name}` (ele tem: {})", names.join(", ")));
     }
     m.anim.machine.params.insert(name.to_string(), value);
     Ok(())
@@ -373,6 +388,19 @@ mod tests {
 
     fn knight_clips() -> Vec<String> {
         ["Idle", "Run", "Walk", "Attack1", "Hit", "Die"].iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_renamed_parameter_keeps_its_uses() {
+        let mut a = Animator::from_clips(&knight_clips());
+        let i = a.params.iter().position(|p| p.name == "speed").unwrap();
+        a.rename_param(i, "pace");
+        assert!(!serde_json::to_string(&a).unwrap().contains("\"speed\":\"") && a.states.iter().any(|s| s.blend_param == "pace"));
+        let mut m = MeshRenderer::primitive(Shape::Cube);
+        m.animator = Some(a);
+        set_param(&mut m, "pace", 4.0).unwrap();
+        m.advance_animation(0.016);
+        assert_eq!(state_name(&m), "Move");
     }
 
     #[test]
@@ -464,5 +492,36 @@ mod tests {
         a.remove_state(1); // Move
         assert!(a.transitions.len() < n);
         assert!(a.transitions.iter().all(|t| t.to < a.states.len() && t.from.map(|f| f < a.states.len()).unwrap_or(true)));
+    }
+
+    #[test]
+    fn a_blend_can_run_backwards_and_a_fading_clip_keeps_its_speed() {
+        let mut a = Animator::from_clips(&["Idle".to_string(), "Walk".to_string(), "Run".to_string()]);
+        let i = a.states.iter().position(|s| !s.blend_clip.is_empty()).expect("a blended state");
+        a.entry = i;
+        a.states[i].blend_min = 6.0;
+        a.states[i].blend_max = 2.0;
+        a.states[i].speed = 1.0;
+        let param = a.states[i].blend_param.clone();
+        a.transitions.clear();
+        let mut m = MeshRenderer::primitive(crate::scene::Shape::Cube);
+        m.animator = Some(a);
+        m.anim.machine.state = i;
+        for (v, blend) in [(6.0, 0.0), (5.0, 0.25), (2.0, 1.0), (0.0, 1.0)] {
+            set_param(&mut m, &param, v).unwrap();
+            step(&mut m, 0.01);
+            step(&mut m, 0.01);
+            assert!((m.blend - blend).abs() < 1e-4, "{v} gives {}", m.blend);
+        }
+        // slow clip fading out while a fast one starts
+        let mut m = MeshRenderer::primitive(crate::scene::Shape::Cube);
+        m.play_animation("Slow", false);
+        m.anim_speed = 0.5;
+        m.advance_animation(1.0);
+        m.play_animation("Fast", true);
+        m.anim_speed = 4.0;
+        m.advance_animation(0.1);
+        assert!((m.anim.prev_time - 0.55).abs() < 1e-4, "{}", m.anim.prev_time);
+        assert!((m.anim.time - 0.4).abs() < 1e-4, "{}", m.anim.time);
     }
 }

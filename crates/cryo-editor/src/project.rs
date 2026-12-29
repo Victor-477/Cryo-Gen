@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 pub const SCENE_EXT: &str = "cryoscene";
 pub const SCRIPT_EXT: &str = "cryo";
 pub const FIRST_PERSON: &str = include_str!("../template/scripts/FirstPerson.cryo");
+/// What the example says, in Portuguese (File > Texts and languages).
+const TEXTS: &str = include_str!("../template/frostpeak_texts.csv");
+pub const TALKING_FACE: &str = include_str!("../template/scripts/TalkingFace.cryo");
 pub const NEW_SCRIPT: &str = include_str!("../template/NewScript.cryo");
 
 const TEMPLATE_SCRIPTS: &[(&str, &str)] = &[
@@ -32,15 +35,25 @@ const CRYSTAL_OBJ: &str = "# Cryo Engine example crystal\n\
 v 0 1 0\nv 0 -1 0\nv 0.5 0 0\nv 0 0 0.5\nv -0.5 0 0\nv 0 0 -0.5\n\
 f 1 4 3\nf 1 5 4\nf 1 6 5\nf 1 3 6\nf 2 3 4\nf 2 4 5\nf 2 5 6\nf 2 6 3\n";
 
-/// Makes sure the project folder exists. If it is empty, creates the example game.
+/// Makes sure the project folder exists. If it is empty, creates the example game; if it has
+/// files but no scene (a folder chosen by mistake, a repository just begun), only a blank scene.
 /// Returns the (relative) path of the scene to open.
 pub fn ensure_project(dir: &Path) -> Result<String, String> {
-    let err = |e: std::io::Error| format!("could not prepare the project at {}: {e}", dir.display());
+    let err = |e: std::io::Error| tr!("could not prepare the project at {}: {e}", "não foi possível preparar o projeto em {}: {e}", dir.display());
+    let used = std::fs::read_dir(dir)
+        .map(|d| d.flatten().any(|e| !e.file_name().to_string_lossy().starts_with('.') && (e.path().is_file() || !list_all_empty(&e.path()))))
+        .unwrap_or(false);
     std::fs::create_dir_all(dir.join("scripts")).map_err(err)?;
     std::fs::create_dir_all(dir.join("scenes")).map_err(err)?;
 
-    if let Some(first) = list_files(dir, SCENE_EXT).into_iter().next() {
+    if let Some(first) = ProjectFile::load(dir).first_scene(dir) {
         return Ok(first);
+    }
+    if used {
+        let rel = format!("scenes/Main.{SCENE_EXT}");
+        std::fs::write(dir.join(&rel), crate::scene::Scene::default_scene().to_json()).map_err(err)?;
+        invalidate_file_cache();
+        return Ok(rel);
     }
     for (name, src) in TEMPLATE_SCRIPTS {
         let p = dir.join("scripts").join(name);
@@ -83,13 +96,19 @@ pub fn ensure_project(dir: &Path) -> Result<String, String> {
         let v = if on { 240 } else { 205 };
         image::Rgba([v, v, v, 255])
     });
-    checker.save(dir.join("textures/checker.png")).map_err(|e| format!("example texture: {e}"))?;
+    checker.save(dir.join("textures/checker.png")).map_err(|e| tr!("example texture: {e}", "textura do exemplo: {e}"))?;
     std::fs::write(dir.join("models/crystal.obj"), CRYSTAL_OBJ).map_err(err)?;
+    std::fs::write(dir.join(crate::texts::FILE), TEXTS).map_err(err)?;
 
     let rel = "scenes/Platformer.cryoscene".to_string();
     std::fs::write(dir.join(&rel), template_scene().to_json()).map_err(err)?;
     invalidate_file_cache();
     Ok(rel)
+}
+
+/// A folder with nothing in it, or only empty folders.
+fn list_all_empty(dir: &Path) -> bool {
+    std::fs::read_dir(dir).map(|d| d.flatten().all(|e| e.path().is_dir() && list_all_empty(&e.path()))).unwrap_or(false)
 }
 
 struct FileCacheEntry {
@@ -158,7 +177,7 @@ pub fn list_files(dir: &Path, ext: &str) -> Vec<String> {
             files
         }
     };
-    let mut out: Vec<String> = snapshot.into_iter().filter_map(|(e, rel)| (e == ext).then_some(rel)).collect();
+    let mut out: Vec<String> = snapshot.into_iter().filter_map(|(e, rel)| e.eq_ignore_ascii_case(ext).then_some(rel)).collect();
     out.sort();
     out
 }
@@ -231,6 +250,7 @@ pub fn create_script(project: &Path, base: &str) -> Result<String, String> {
 /// and bounce pads. All gameplay lives in the `.cryo` scripts; this function only places things.
 pub fn template_scene() -> Scene {
     let mut s = Scene::empty();
+    s.physics_engine = crate::scene::PhysicsEngine::Rapier;
     s.gravity = -24.0;
     s.ambient = [0.42, 0.46, 0.55];
     s.sky_top = [0.20, 0.42, 0.78];
@@ -306,6 +326,7 @@ pub fn template_scene() -> Scene {
         e.scale = v(0.8, 1.6, 0.8);
         let mut p = Physics::new(BodyKind::Dynamic, ColliderShape::Box);
         p.friction = 0.0;
+        p.character = true;
         e.physics = Some(p);
         e.script = script("Player");
     }
@@ -464,6 +485,7 @@ pub fn template_scene() -> Scene {
         let e = s.get_mut(id).unwrap();
         let mut p = Physics::new(BodyKind::Dynamic, ColliderShape::Box);
         p.friction = 0.0;
+        p.character = true;
         e.physics = Some(p);
         e.script = script("Spiker");
         let spike = mesh(&mut s, "Spike", Shape::Cone, v(0.0, 0.55, 0.0), v(0.5, 0.5, 0.5), [0.95, 0.9, 0.95]);
@@ -481,6 +503,7 @@ pub fn template_scene() -> Scene {
         let e = s.get_mut(hopper).unwrap();
         let mut p = Physics::new(BodyKind::Dynamic, ColliderShape::Box);
         p.friction = 1.0;
+        p.character = true;
         e.physics = Some(p);
         e.script = script("Hopper");
     }
@@ -593,8 +616,8 @@ pub fn template_scene() -> Scene {
     let colour = victory.track_mut(beacon, Property::Color);
     colour.set_key(0.0, [1.0, 1.0, 1.0]);
     colour.set_key(3.0, [0.4, 0.9, 1.0]);
-    victory.markers.push(Marker { t: 0.0, action: Action::Sound { file: "sounds/shard.wav".into(), volume: 1.0 } });
-    victory.markers.push(Marker { t: 0.9, action: Action::Sound { file: "sounds/checkpoint.wav".into(), volume: 0.8 } });
+    victory.markers.push(Marker { t: 0.0, action: Action::Sound { file: "sounds/shard.wav".into(), volume: 1.0, channel: Default::default(), on: None } });
+    victory.markers.push(Marker { t: 0.9, action: Action::Sound { file: "sounds/checkpoint.wav".into(), volume: 0.8, channel: Default::default(), on: None } });
     s.animations.push(victory);
 
     s
@@ -616,6 +639,27 @@ pub fn import_folder(ext: &str) -> Option<&'static str> {
     }
 }
 
+/// Turns the `%XX` of a web address back into the characters they stand for.
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+        match (b[i], b.get(i + 1).copied().and_then(hex), b.get(i + 2).copied().and_then(hex)) {
+            (b'%', Some(h), Some(l)) => {
+                out.push(h * 16 + l);
+                i += 3;
+            }
+            (c, ..) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
+}
+
 /// Files a model references (materials, buffers, textures), relative to its folder.
 fn model_dependencies(src: &Path) -> Vec<String> {
     let ext = crate::assets::ext_of(&src.to_string_lossy());
@@ -623,17 +667,20 @@ fn model_dependencies(src: &Path) -> Vec<String> {
     let mut out = vec![];
     match ext.as_str() {
         "obj" => {
-            let Ok(text) = std::fs::read_to_string(src) else { return out };
+            let Ok(text) = crate::assets::read_text(src) else { return out };
             for line in text.lines() {
                 if let Some(name) = line.trim().strip_prefix("mtllib ") {
                     let name = name.trim().replace('\\', "/");
-                    if let Ok(mtl) = std::fs::read_to_string(dir.join(&name)) {
+                    if let Ok(mtl) = crate::assets::read_text(&dir.join(&name)) {
                         let base = Path::new(&name).parent().map(|p| p.to_path_buf()).unwrap_or_default();
                         for l in mtl.lines() {
-                            let l = l.trim();
-                            if l.starts_with("map_") {
-                                if let Some(file) = l.split_whitespace().last() {
-                                    out.push(base.join(file.replace('\\', "/")).to_string_lossy().to_string());
+                            let Some((key, rest)) = l.trim().split_once(char::is_whitespace) else { continue };
+                            if key.starts_with("map_") || ["norm", "bump", "disp", "decal"].contains(&key) {
+                                if let Some(file) = crate::assets::mtl_file(rest) {
+                                    let file = base.join(file).to_string_lossy().to_string();
+                                    if !out.contains(&file) {
+                                        out.push(file);
+                                    }
                                 }
                             }
                         }
@@ -649,7 +696,7 @@ fn model_dependencies(src: &Path) -> Vec<String> {
                 for item in json[key].as_array().into_iter().flatten() {
                     if let Some(uri) = item["uri"].as_str() {
                         if !uri.starts_with("data:") {
-                            out.push(uri.replace("%20", " "));
+                            out.push(percent_decode(uri));
                         }
                     }
                 }
@@ -664,18 +711,24 @@ fn model_dependencies(src: &Path) -> Vec<String> {
 /// Copies an external file (and its dependencies) into the project.
 /// Returns the relative path of the imported file.
 pub fn import_file(project: &Path, src: &Path) -> Result<String, String> {
-    let name = src.file_name().and_then(|n| n.to_str()).ok_or("invalid file name")?.to_string();
+    let name = src.file_name().and_then(|n| n.to_str()).ok_or_else(|| tr!("invalid file name", "nome de arquivo inválido"))?.to_string();
     let ext = crate::assets::ext_of(&name);
     let folder = import_folder(&ext).ok_or_else(|| {
-        format!("`{name}`: unsupported type (models .obj/.gltf/.glb/.fbx, images .png/.jpg/.dds/.ktx2, sounds .wav/.ogg/.mp3)")
+        tr!("`{name}`: unsupported type (models .obj/.gltf/.glb/.fbx, images .png/.jpg/.dds/.ktx2, sounds .wav/.ogg/.mp3)", "`{name}`: tipo não aceito (modelos .obj/.gltf/.glb/.fbx, imagens .png/.jpg/.dds/.ktx2, sons .wav/.ogg/.mp3)")
     })?;
+    import_to(project, src, if crate::clips::only_clips(src) { crate::clips::FOLDER } else { folder })
+}
+
+/// The same, to a folder of the project.
+pub fn import_to(project: &Path, src: &Path, folder: &str) -> Result<String, String> {
+    let name = src.file_name().and_then(|n| n.to_str()).ok_or_else(|| tr!("invalid file name", "nome de arquivo inválido"))?.to_string();
     let dest_dir = project.join(folder);
     std::fs::create_dir_all(&dest_dir).map_err(|e| e.to_string())?;
     let dest = dest_dir.join(&name);
     // already inside the project? then there is nothing to copy
     let same = std::fs::canonicalize(src).ok() == std::fs::canonicalize(&dest).ok() && dest.exists();
     if !same {
-        std::fs::copy(src, &dest).map_err(|e| format!("could not copy `{name}`: {e}"))?;
+        std::fs::copy(src, &dest).map_err(|e| tr!("could not copy `{name}`: {e}", "não foi possível copiar `{name}`: {e}"))?;
         let src_dir = src.parent().unwrap_or(Path::new("."));
         for dep in model_dependencies(src) {
             let rel = Path::new(&dep);
@@ -689,6 +742,7 @@ pub fn import_file(project: &Path, src: &Path) -> Result<String, String> {
             }
             std::fs::copy(src_dir.join(rel), to).ok();
         }
+        crate::clips::bring(project, src, &format!("{folder}/{name}"))?;
     }
     Ok(format!("{folder}/{name}"))
 }
@@ -711,6 +765,174 @@ fn copy_dir(from: &Path, to: &Path, depth: usize) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// The absolute path with links and `..` resolved, also when the last parts do not exist yet.
+fn real_path(path: &Path) -> PathBuf {
+    if let Ok(p) = path.canonicalize() {
+        return p;
+    }
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) if !parent.as_os_str().is_empty() => real_path(parent).join(name),
+        _ => std::env::current_dir().map(|d| d.join(path)).unwrap_or_else(|_| path.to_path_buf()),
+    }
+}
+
+/// Writes a file so that it is never left half-written: into a new file beside it, which then
+/// takes its name. A crash or a full disk half-way leaves the old version as it was.
+pub fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
+    // through a link, the file it points to is the one that changes
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    let old = std::fs::metadata(&path).ok();
+    let created = old.is_none();
+    if old.as_ref().map(|m| m.permissions().readonly()).unwrap_or(false) {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, tr!("the file is read-only", "o arquivo é somente leitura")));
+    }
+    let done = std::fs::write(&tmp, bytes.as_ref()).and_then(|_| {
+        if let Some(m) = old {
+            std::fs::set_permissions(&tmp, m.permissions()).ok();
+        }
+        std::fs::rename(&tmp, &path)
+    });
+    if done.is_err() {
+        std::fs::remove_file(&tmp).ok();
+    } else if created {
+        invalidate_file_cache();
+    }
+    done
+}
+
+/// Things that went wrong while reading files, for the console (see `take_problems`).
+static PROBLEMS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
+
+fn note_problem(text: String) {
+    if let Ok(mut p) = PROBLEMS.lock() {
+        p.push(text);
+    }
+}
+
+/// What reading and exporting had to say since the last call.
+pub fn take_problems() -> Vec<String> {
+    PROBLEMS.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default()
+}
+
+/// Reads a JSON file of the project or the user (settings, saves, HUD, menus...), or the
+/// defaults when there is none. A file that cannot be understood is not lost when the defaults
+/// are saved over it: a copy stays beside it, called `.broken`.
+pub fn read_config<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
+    read_config_with(path, |text| serde_json::from_str(text).map_err(|e| e.to_string()))
+}
+
+/// The same for a file that says the version of its format (see `format.rs`).
+pub fn read_versioned<T: serde::de::DeserializeOwned + Default>(path: &Path, key: &str, steps: &[crate::format::Step]) -> T {
+    read_config_with(path, |text| crate::format::read(text, key, steps))
+}
+
+fn read_config_with<T: Default>(path: &Path, parse: impl Fn(&str) -> Result<T, String>) -> T {
+    let Ok(bytes) = std::fs::read(path) else { return T::default() };
+    let error = match std::str::from_utf8(&bytes).map_err(|e| e.to_string()).and_then(|t| parse(t)) {
+        Ok(v) => return v,
+        Err(e) => e,
+    };
+    if bytes.iter().any(|b| !b.is_ascii_whitespace()) {
+        let mut copy = path.as_os_str().to_owned();
+        copy.push(".broken");
+        std::fs::write(&copy, &bytes).ok();
+        let (file, copy) = (path.display(), Path::new(&copy).display());
+        note_problem(tr!(
+            "{file} could not be understood ({error}); starting from the defaults, a copy is in {copy}",
+            "não foi possível entender {file} ({error}); começando com os valores padrão, há uma cópia em {copy}"
+        ));
+    }
+    T::default()
+}
+
+/// The name a game keeps its saves, controls and options under: the project's folder in the
+/// editor, and the title of the game when exported (every exported game sits in a folder
+/// called `game`, so the folder's name would mix them all up).
+pub fn project_key(dir: &Path) -> String {
+    if let Some(g) = read_game_config(dir) {
+        return format!("{} (game)", g.title);
+    }
+    let named = dir.file_name().and_then(|n| n.to_str()).map(str::to_string);
+    named.or_else(|| real_path(dir).file_name().and_then(|n| n.to_str()).map(str::to_string)).unwrap_or_else(|| "game".into())
+}
+
+pub const PROJECT_FILE: &str = "project.json";
+
+/// What the project is, in its `project.json` (File > Project settings…).
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct ProjectFile {
+    /// The format of the file (see `format.rs`).
+    format: u32,
+    /// The game's title; empty: the name of the folder.
+    pub title: String,
+    /// The version of the game, as players see it.
+    pub version: String,
+    pub author: String,
+    /// A picture of the project, for the window and the exported program; empty: Cryo's.
+    pub icon: String,
+    /// The scene the game starts on; empty: the first one.
+    pub start_scene: String,
+}
+
+impl Default for ProjectFile {
+    fn default() -> Self {
+        ProjectFile {
+            format: crate::format::current(crate::format::PROJECT),
+            title: String::new(),
+            version: "1.0".into(),
+            author: String::new(),
+            icon: String::new(),
+            start_scene: String::new(),
+        }
+    }
+}
+
+impl ProjectFile {
+    pub fn load(dir: &Path) -> ProjectFile {
+        read_versioned(&dir.join(PROJECT_FILE), "format", crate::format::PROJECT)
+    }
+
+    pub fn save(&self, dir: &Path) -> std::io::Result<()> {
+        write_atomic(&dir.join(PROJECT_FILE), serde_json::to_string_pretty(self).unwrap_or_default())
+    }
+
+    pub fn title_in(&self, dir: &Path) -> String {
+        let named = self.title.trim();
+        if named.is_empty() {
+            real_path(dir).file_name().and_then(|n| n.to_str()).unwrap_or("Game").to_string()
+        } else {
+            named.to_string()
+        }
+    }
+
+    /// The scene the game starts on: the chosen one if it still exists, else the first.
+    pub fn first_scene(&self, dir: &Path) -> Option<String> {
+        let chosen = Some(self.start_scene.clone()).filter(|s| !s.is_empty() && dir.join(s).is_file());
+        chosen.or_else(|| list_files(dir, SCENE_EXT).into_iter().next())
+    }
+
+    /// The icon, and what went wrong with the picture chosen for it.
+    pub fn icon_in(&self, dir: &Path) -> (image::RgbaImage, Option<String>) {
+        if self.icon.is_empty() {
+            return (crate::icon::cryo(), None);
+        }
+        match crate::icon::load(&dir.join(&self.icon)) {
+            Ok(i) => (i, None),
+            Err(e) => (crate::icon::cryo(), Some(e)),
+        }
+    }
+}
+
+/// Exports the game as its `project.json` says: title, version, icon and first scene.
+pub fn export_project(project: &Path, dest: &Path, runtime: Option<&Path>) -> Result<PathBuf, String> {
+    let info = ProjectFile::load(project);
+    let scene = info.first_scene(project).ok_or_else(|| tr!("`{}` is not a project: it has no scenes", "`{}` não é um projeto: não tem cenas", project.display()))?;
+    export_game_with(project, &scene, &info.title_in(project), dest, runtime)
 }
 
 /// Configuration written alongside the exported game.
@@ -749,17 +971,19 @@ impl TargetOs {
     }
 
     pub fn of_file(path: &Path) -> Result<TargetOs, String> {
-        use std::io::Read;
-        let mut head = [0u8; 4];
-        std::fs::File::open(path)
-            .and_then(|mut f| f.read_exact(&mut head))
-            .map_err(|e| format!("could not read `{}`: {e}", path.display()))?;
-        match head {
-            [b'M', b'Z', _, _] => Ok(TargetOs::Windows),
-            [0x7F, b'E', b'L', b'F'] => Ok(TargetOs::Linux),
-            [0xCF, 0xFA, 0xED, 0xFE] | [0xFE, 0xED, 0xFA, 0xCF] | [0xCA, 0xFE, 0xBA, 0xBE] => Ok(TargetOs::MacOs),
-            _ => Err(format!(
-                "`{}` is not a Cryo Engine executable (choose the `cryo` program from the download for that system)",
+        let program = std::fs::read(path).map_err(|e| tr!("could not read `{}`: {e}", "não foi possível ler `{}`: {e}", path.display()))?;
+        let os = match program.get(..4) {
+            Some([b'M', b'Z', _, _]) => Some(TargetOs::Windows),
+            Some([0x7F, b'E', b'L', b'F']) => Some(TargetOs::Linux),
+            Some([0xCF, 0xFA, 0xED, 0xFE] | [0xFE, 0xED, 0xFA, 0xCF] | [0xCA, 0xFE, 0xBA, 0xBE]) => Some(TargetOs::MacOs),
+            _ => None,
+        };
+        // (every engine has the names of its files inside; compressed ones do not show them)
+        let name = SCENE_EXT.as_bytes();
+        match os {
+            Some(os) if (0..program.len()).any(|i| program[i] == name[0] && program[i..].starts_with(name)) => Ok(os),
+            Some(_) => Err(tr!("`{}` is not the program of the engine: take `cryo` out of the zip for that system (not the installer, and not the AppImage)", "`{}` não é o programa da engine: tire o `cryo` do zip daquele sistema (não o instalador, nem o AppImage)", path.display())),
+            None => Err(tr!("`{}` is not a Cryo Engine executable (choose the `cryo` program from the download for that system)", "`{}` não é um executável da Cryo Engine (escolha o programa `cryo` do download daquele sistema)",
                 path.display()
             )),
         }
@@ -775,7 +999,7 @@ pub fn export_game_with(
     dest: &Path,
     runtime: Option<&Path>,
 ) -> Result<PathBuf, String> {
-    let io = |e: std::io::Error| format!("export failed: {e}");
+    let io = |e: std::io::Error| tr!("export failed: {e}", "a exportação falhou: {e}");
     let (exe, os) = match runtime {
         Some(path) => (path.to_path_buf(), TargetOs::of_file(path)?),
         None => (std::env::current_exe().map_err(io)?, TargetOs::current()),
@@ -783,8 +1007,12 @@ pub fn export_game_with(
     let safe: String =
         title.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
     let safe = if safe.is_empty() { "Game".to_string() } else { safe };
-    if dest.starts_with(project) {
-        return Err("choose a folder outside the project to export to".into());
+    // the real places, whatever way they are written (`..`, links): the export replaces a folder,
+    // and that folder must never be the project, hold it, or be inside it
+    let real_project = project.canonicalize().map_err(io)?;
+    let real_dest = real_path(dest);
+    if real_dest.starts_with(&real_project) {
+        return Err(tr!("choose a folder outside the project to export to", "escolha uma pasta fora do projeto para exportar"));
     }
 
     let (root, exe_dir, game_dir) = if os == TargetOs::MacOs {
@@ -796,12 +1024,42 @@ pub fn export_game_with(
         let root = dest.join(&safe);
         (root.clone(), root.clone(), root.join("game"))
     };
+    let real_root = real_path(&root);
+    if real_project.starts_with(&real_root) || real_root.starts_with(&real_project) {
+        return Err(tr!("the game would be written over the project itself (`{}`): choose another folder", "o jogo seria gravado por cima do próprio projeto (`{}`): escolha outra pasta",
+            root.display()
+        ));
+    }
     if root.exists() {
+        // only an earlier export of a game is replaced
+        let empty = std::fs::read_dir(&root).map(|mut d| d.next().is_none()).unwrap_or(false);
+        if !empty && !game_dir.join(GAME_CONFIG).is_file() {
+            return Err(tr!("`{}` already exists and is not an exported game: choose another folder, or move it away first", "`{}` já existe e não é um jogo exportado: escolha outra pasta ou tire-a dali antes",
+                root.display()
+            ));
+        }
         std::fs::remove_dir_all(&root).map_err(io)?;
     }
     std::fs::create_dir_all(&exe_dir).map_err(io)?;
-    let exe_name = if os == TargetOs::Windows { format!("{safe}.exe") } else { safe.clone() };
+    let exe_name = match os {
+        TargetOs::Windows => format!("{safe}.exe"),
+        // the program sits next to the `game` folder: they cannot share a name
+        _ if exe_dir.join(&safe) == game_dir => format!("{safe}.run"),
+        _ => safe.clone(),
+    };
+    let info = ProjectFile::load(project);
+    let (icon, problem) = info.icon_in(project);
+    if let Some(e) = problem {
+        note_problem(tr!("The icon of the game could not be read ({e}); it has Cryo's.", "Não foi possível ler o ícone do jogo ({e}); ele ficou com o da Cryo."));
+    }
     std::fs::copy(&exe, exe_dir.join(&exe_name)).map_err(io)?;
+    if os == TargetOs::Windows {
+        // (a program that cannot be changed still runs: only its icon is not the game's)
+        match std::fs::read(&exe).map_err(|e| e.to_string()).and_then(|b| crate::icon::brand_exe(b, &icon, title, &info.version, &info.author)) {
+            Ok(program) => std::fs::write(exe_dir.join(&exe_name), program).map_err(io)?,
+            Err(e) => note_problem(tr!("The program kept its own icon: {e}", "O programa ficou com o ícone original: {e}")),
+        }
+    }
     #[cfg(unix)]
     if os != TargetOs::Windows {
         // a runtime downloaded as a plain file may have lost its "executable" mark
@@ -813,14 +1071,12 @@ pub fn export_game_with(
     std::fs::write(game_dir.join(GAME_CONFIG), serde_json::to_string_pretty(&config).unwrap_or_default())
         .map_err(io)?;
     if os == TargetOs::MacOs {
-        let xml_title = title
-            .replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-            .replace('"', "&quot;")
-            .replace('\'', "&apos;");
+        let xml = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;");
+        let xml_title = xml(title);
+        let version = xml(if info.version.trim().is_empty() { "1.0" } else { info.version.trim() });
+        std::fs::write(root.join("Contents/Resources/icon.icns"), crate::icon::icns(&icon)).map_err(io)?;
         let plist = format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>CFBundleName</key><string>{xml_title}</string>\n<key>CFBundleExecutable</key><string>{safe}</string>\n<key>CFBundleIdentifier</key><string>com.cryoengine.{safe}</string>\n<key>CFBundlePackageType</key><string>APPL</string>\n<key>CFBundleVersion</key><string>1.0</string>\n<key>NSHighResolutionCapable</key><true/>\n</dict></plist>\n"
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>CFBundleName</key><string>{xml_title}</string>\n<key>CFBundleExecutable</key><string>{safe}</string>\n<key>CFBundleIdentifier</key><string>com.cryoengine.{safe}</string>\n<key>CFBundlePackageType</key><string>APPL</string>\n<key>CFBundleShortVersionString</key><string>{version}</string>\n<key>CFBundleVersion</key><string>{version}</string>\n<key>CFBundleIconFile</key><string>icon</string>\n<key>NSHighResolutionCapable</key><true/>\n</dict></plist>\n"
         );
         std::fs::write(root.join("Contents").join("Info.plist"), plist).map_err(io)?;
     }
@@ -877,17 +1133,125 @@ mod tests {
 
         // with the engine program of another system, the game is laid out for that system
         let win = base.join("cryo.exe");
-        std::fs::write(&win, b"MZ\x90\x00 not really a program").unwrap();
+        std::fs::write(&win, b"MZ\x90\x00 not really a program, but it knows .cryoscene").unwrap();
         let out = export_game_with(&proj, &scene, "My Game", &base.join("win"), Some(&win)).unwrap();
         assert!(out.join("My_Game.exe").is_file() && out.join("game/scripts/Player.cryo").is_file());
         let mac = base.join("cryo-mac");
-        std::fs::write(&mac, [0xCF, 0xFA, 0xED, 0xFE, 1, 2, 3]).unwrap();
+        std::fs::write(&mac, b"\xCF\xFA\xED\xFE\x01 .cryoscene").unwrap();
         let out = export_game_with(&proj, &scene, "My Game", &base.join("mac"), Some(&mac)).unwrap();
         assert!(out.ends_with("My_Game.app") && out.join("Contents/MacOS/My_Game").is_file());
         assert!(out.join("Contents/Info.plist").is_file() && out.join("Contents/Resources/game/sounds/coin.wav").is_file());
         let junk = base.join("notes.txt");
         std::fs::write(&junk, "hello").unwrap();
         assert!(export_game_with(&proj, &scene, "x", &base.join("junk"), Some(&junk)).is_err());
+        // an installer is a program of Windows, but it would not play the game
+        let setup = base.join("setup.exe");
+        std::fs::write(&setup, b"MZ\x90\x00 with everything compressed").unwrap();
+        assert!(export_game_with(&proj, &scene, "x", &base.join("setup"), Some(&setup)).unwrap_err().contains("zip"));
+        // the program that runs this is an engine
+        assert_eq!(TargetOs::of_file(&std::env::current_exe().unwrap()), Ok(TargetOs::current()));
+        std::fs::remove_dir_all(base).ok();
+    }
+
+    #[test]
+    fn exporting_never_deletes_the_project_or_other_folders() {
+        let base = std::env::temp_dir().join(format!("cryo_export_safe_{}", std::process::id()));
+        std::fs::remove_dir_all(&base).ok();
+        let proj = base.join("MyGame");
+        let scene = ensure_project(&proj).unwrap();
+        let lin = base.join("cryo-linux");
+        std::fs::write(&lin, b"\x7FELF\x01 .cryoscene").unwrap();
+        // the folder that holds the project: the game would be written over the project itself
+        assert!(export_game_with(&proj, &scene, "MyGame", &base, Some(&lin)).is_err());
+        assert!(proj.join("scripts/Player.cryo").is_file(), "the project is still there");
+        // the same place written another way
+        assert!(export_game_with(&proj, &scene, "MyGame", &proj.join(".."), Some(&lin)).is_err());
+        assert!(export_game_with(&proj, &scene, "x", &base.join("MyGame/../MyGame"), Some(&lin)).is_err());
+        assert!(proj.join("scripts/Player.cryo").is_file());
+        // somebody else's folder with the name of the game is left alone
+        let out = base.join("out");
+        std::fs::create_dir_all(out.join("MyGame")).unwrap();
+        std::fs::write(out.join("MyGame/thesis.txt"), "years of work").unwrap();
+        assert!(export_game_with(&proj, &scene, "MyGame", &out, Some(&lin)).is_err());
+        assert!(out.join("MyGame/thesis.txt").is_file());
+        // an earlier export is replaced
+        let out = base.join("builds");
+        let first = export_game_with(&proj, &scene, "MyGame", &out, Some(&lin)).unwrap();
+        std::fs::write(first.join("game/old.txt"), "from the earlier version").unwrap();
+        let again = export_game_with(&proj, &scene, "MyGame", &out, Some(&lin)).unwrap();
+        assert_eq!(first, again);
+        assert!(!again.join("game/old.txt").exists() && again.join("game/scripts/Player.cryo").is_file());
+        // a game called "game": the program and its data folder cannot share a name
+        let g = export_game_with(&proj, &scene, "game", &out, Some(&lin)).unwrap();
+        assert!(g.join("game/scripts/Player.cryo").is_file());
+        std::fs::remove_dir_all(base).ok();
+    }
+
+    #[test]
+    fn exported_games_keep_their_own_saves() {
+        let base = std::env::temp_dir().join(format!("cryo_key_{}", std::process::id()));
+        std::fs::remove_dir_all(&base).ok();
+        let mut files = vec![];
+        for title in ["Space Race", "Dungeon"] {
+            let game = base.join(title).join("game");
+            std::fs::create_dir_all(&game).unwrap();
+            std::fs::write(game.join(GAME_CONFIG), format!("{{\"title\":\"{title}\",\"scene\":\"\"}}")).unwrap();
+            files.push(crate::settings::save_file(&game).unwrap());
+        }
+        assert_ne!(files[0], files[1], "two exported games never share a save");
+        // projects in the editor go by their folder, as before
+        assert_eq!(project_key(&base.join("Frostpeak")), "Frostpeak");
+        assert!(crate::settings::save_file(&base.join("Frostpeak")).unwrap().ends_with("saves/Frostpeak.json"));
+        std::fs::remove_dir_all(base).ok();
+    }
+
+    #[test]
+    fn atomic_writes_replace_the_whole_file_and_leave_nothing_behind() {
+        let base = std::env::temp_dir().join(format!("cryo_atomic_{}", std::process::id()));
+        std::fs::remove_dir_all(&base).ok();
+        std::fs::create_dir_all(&base).unwrap();
+        let f = base.join("a.json");
+        write_atomic(&f, "one, a longer text").unwrap();
+        write_atomic(&f, "two").unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "two");
+        assert_eq!(std::fs::read_dir(&base).unwrap().count(), 1, "no temporary file is left");
+        assert!(write_atomic(&base.join("missing/dir/a.json"), "x").is_err());
+        std::fs::remove_dir_all(base).ok();
+    }
+
+    #[test]
+    fn files_are_listed_whatever_the_case_of_their_extension() {
+        let base = std::env::temp_dir().join(format!("cryo_case_{}", std::process::id()));
+        std::fs::remove_dir_all(&base).ok();
+        std::fs::create_dir_all(base.join("models")).unwrap();
+        for f in ["models/Tree.FBX", "models/rock.fbx", "models/Photo.PNG"] {
+            std::fs::write(base.join(f), "x").unwrap();
+        }
+        assert_eq!(list_files(&base, "fbx"), vec!["models/Tree.FBX", "models/rock.fbx"]);
+        assert_eq!(list_files(&base, "png"), vec!["models/Photo.PNG"]);
+        std::fs::remove_dir_all(base).ok();
+    }
+
+    #[test]
+    fn importing_a_model_brings_every_texture_it_uses() {
+        let base = std::env::temp_dir().join(format!("cryo_deps_{}", std::process::id()));
+        std::fs::remove_dir_all(&base).ok();
+        let out = base.join("outside");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("h.obj"), "mtllib h.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
+        std::fs::write(out.join("h.mtl"), "newmtl a\nmap_Kd old wall.png\nbump -bm 0.4 wall bumps.png\nnorm n.png\n").unwrap();
+        for f in ["old wall.png", "wall bumps.png", "n.png"] {
+            std::fs::write(out.join(f), "x").unwrap();
+        }
+        std::fs::write(out.join("t.gltf"), r#"{"images":[{"uri":"ma%C3%A7%C3%A3%20%231.png"}]}"#).unwrap();
+        std::fs::write(out.join("maçã #1.png"), "x").unwrap();
+        let proj = base.join("proj");
+        import_file(&proj, &out.join("h.obj")).unwrap();
+        import_file(&proj, &out.join("t.gltf")).unwrap();
+        for f in ["old wall.png", "wall bumps.png", "n.png", "maçã #1.png"] {
+            assert!(proj.join("models").join(f).is_file(), "{f}");
+        }
+        assert_eq!(percent_decode("100%.png"), "100%.png");
         std::fs::remove_dir_all(base).ok();
     }
 }

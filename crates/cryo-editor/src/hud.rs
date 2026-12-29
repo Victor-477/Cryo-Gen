@@ -3,6 +3,7 @@
 //! minimap), saved in `hud.json`. Scripts feed it with `bar(...)`, `hud(...)` and
 //! `hud.set("key", value)`; texts show values with `{key}`.
 
+use crate::i18n::shown;
 use eframe::egui::{self, Align2, Color32, FontFamily, FontId, Pos2, Rect, Stroke, Vec2};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -57,7 +58,11 @@ pub struct Element {
     pub rounding: f32,
     /// Minimap: how many metres from the centre to the edge.
     pub range: f32,
+    /// In whose part of the screen it is, when the screen is divided. 0: over all of it.
+    #[serde(skip_serializing_if = "crate::scene::is_zero_u8")]
+    pub player: u8,
 }
+
 
 impl Default for Element {
     fn default() -> Self {
@@ -80,6 +85,7 @@ impl Default for Element {
             shadow: true,
             rounding: 3.0,
             range: 40.0,
+            player: 0,
         }
     }
 }
@@ -111,11 +117,11 @@ impl Default for Hud {
 impl Hud {
     /// The project's HUD, or the classic one when it has none.
     pub fn load(project_dir: &Path) -> Hud {
-        std::fs::read_to_string(project_dir.join(FILE)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+        crate::project::read_versioned(&project_dir.join(FILE), "format", crate::format::HUD)
     }
 
     pub fn save(&self, project_dir: &Path) -> Result<(), String> {
-        std::fs::write(project_dir.join(FILE), serde_json::to_string_pretty(self).map_err(|e| e.to_string())?).map_err(|e| format!("{FILE}: {e}"))
+        crate::project::write_atomic(&project_dir.join(FILE), crate::format::write(self, crate::format::HUD)?).map_err(|e| format!("{FILE}: {e}"))
     }
 
     pub fn images(&self) -> Vec<String> {
@@ -145,6 +151,8 @@ pub struct Data<'a> {
     pub skin: Option<&'a crate::rpg::Skin>,
     /// In the editor's preview: show every element, with stand-in values.
     pub preview: bool,
+    /// The part of the screen of each player, when it is divided.
+    pub parts: &'a [(u8, Rect)],
 }
 
 fn col(c: [u8; 4]) -> Color32 {
@@ -201,7 +209,8 @@ fn fmt(v: f64) -> String {
 /// `{level}`, `{xp}`, `{xp_next}`, `{points}`.
 pub fn fill(template: &str, d: &Data) -> String {
     let mut out = String::new();
-    let mut rest = template;
+    let template = shown(template);
+    let mut rest = template.as_str();
     while let Some(i) = rest.find('{') {
         out.push_str(&rest[..i]);
         let after = &rest[i + 1..];
@@ -223,7 +232,7 @@ pub fn fill(template: &str, d: &Data) -> String {
 
 fn value_text(key: &str, d: &Data) -> String {
     if key == "hud" {
-        return if d.preview && d.text.is_empty() { tr!("(text from hud(...))", "(texto de hud(...))") } else { d.text.to_string() };
+        return if d.preview && d.text.is_empty() { tr!("(text from hud(...))", "(texto de hud(...))") } else { shown(d.text) };
     }
     if let Some((rpg, st)) = d.rpg {
         match key {
@@ -260,16 +269,18 @@ fn bar_rect(p: &egui::Painter, r: Rect, frac: f32, fill: Color32, back: Color32,
 
 /// Draws the HUD; returns each drawn element's rectangle (the editor uses them to pick).
 pub fn draw(p: &egui::Painter, rect: Rect, hud: &Hud, d: &Data) -> Vec<Rect> {
-    let k = scale(rect);
+    let screen = rect;
     // bars a "bar" element shows by name are not stacked again
     let bound: Vec<&str> = hud.elements.iter().filter(|e| e.kind == "bar").map(|e| e.source.as_str()).collect();
     let mut rects = vec![];
     for e in &hud.elements {
-        let shown = d.preview || (e.visible && !d.hidden.iter().any(|h| *h == e.id));
-        if !shown {
+        let on = d.preview || (e.visible && !d.hidden.iter().any(|h| *h == e.id));
+        let part = if e.player == 0 || d.preview { Some(screen) } else { d.parts.iter().find(|(player, _)| *player == e.player).map(|p| p.1) };
+        let Some(rect) = part.filter(|_| on) else {
             rects.push(Rect::NOTHING);
             continue;
-        }
+        };
+        let k = scale(rect);
         let ts = e.text_size * k;
         let r = match e.kind.as_str() {
             "text" => {
@@ -336,7 +347,7 @@ pub fn draw(p: &egui::Painter, rect: Rect, hud: &Hud, d: &Data) -> Vec<Rect> {
                 for (i, (name, v, c)) in list.iter().enumerate() {
                     let r = Rect::from_min_size(all.min + Vec2::new(0.0, (i as f32 * step + 16.0) * k), Vec2::new(e.w, e.h) * k);
                     let f = font(d, &e.font, (13.0 * k).max(9.0));
-                    shadow_text(p, r.left_top() + Vec2::new(0.0, -2.0), Align2::LEFT_BOTTOM, name, f, col(e.text_color), e.shadow);
+                    shadow_text(p, r.left_top() + Vec2::new(0.0, -2.0), Align2::LEFT_BOTTOM, &shown(name), f, col(e.text_color), e.shadow);
                     bar_rect(p, r, *v, Color32::from_rgb((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8), col(e.back), e.rounding);
                 }
                 all
@@ -353,7 +364,7 @@ pub fn draw(p: &egui::Painter, rect: Rect, hud: &Hud, d: &Data) -> Vec<Rect> {
                 for (i, (name, v, c)) in list.iter().enumerate() {
                     let r = first.translate(Vec2::new(0.0, -(i as f32) * 40.0 * k));
                     let f = font(d, &e.font, (15.0 * k).max(9.0));
-                    shadow_text(p, r.center_top() + Vec2::new(0.0, -3.0), Align2::CENTER_BOTTOM, name.trim_start_matches('!'), f, col(e.text_color), e.shadow);
+                    shadow_text(p, r.center_top() + Vec2::new(0.0, -3.0), Align2::CENTER_BOTTOM, &shown(name.trim_start_matches('!')), f, col(e.text_color), e.shadow);
                     bar_rect(p, r, *v, Color32::from_rgb((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8), col(e.back), e.rounding);
                     all = all.union(r);
                 }
@@ -533,10 +544,20 @@ pub fn element_form(ui: &mut egui::Ui, e: &mut Element, images: &[String], entit
             }
         });
         ui.end_row();
+        ui.label(tr!("Screen", "Tela"));
+        let of = |n: u8| if n == 0 { tr!("All of it", "Toda") } else { tr!("Player {n}", "Jogador {n}") };
+        egui::ComboBox::from_id_salt("hud_player").selected_text(of(e.player)).show_ui(ui, |ui| {
+            for n in 0..=crate::input::PLAYERS as u8 {
+                ui.selectable_value(&mut e.player, n, of(n));
+            }
+        })
+        .response
+        .on_hover_text(tr!("With a divided screen, it hangs from the part of one player, and is only there while they have one", "Com a tela dividida, fica na parte de um jogador, e só existe enquanto ele tem uma"));
+        ui.end_row();
         ui.label(tr!("Position", "Posição"));
         ui.horizontal(|ui| {
-            ui.add(egui::DragValue::new(&mut e.x).prefix("x ").speed(1.0));
-            ui.add(egui::DragValue::new(&mut e.y).prefix("y ").speed(1.0));
+            ui.add(crate::panels::num(&mut e.x).prefix("x ").speed(1.0));
+            ui.add(crate::panels::num(&mut e.y).prefix("y ").speed(1.0));
         });
         ui.end_row();
         match e.kind.as_str() {
@@ -587,9 +608,9 @@ pub fn element_form(ui: &mut egui::Ui, e: &mut Element, images: &[String], entit
         if !matches!(e.kind.as_str(), "text") {
             ui.label(tr!("Size", "Tamanho"));
             ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut e.w).prefix(if e.kind == "skills" { tr!("slot ", "espaço ") } else { "w ".into() }).speed(1.0).range(2.0..=1600.0));
+                ui.add(crate::panels::num(&mut e.w).prefix(if e.kind == "skills" { tr!("slot ", "espaço ") } else { "w ".into() }).speed(1.0).range(2.0..=1600.0));
                 if !matches!(e.kind.as_str(), "skills" | "minimap") {
-                    ui.add(egui::DragValue::new(&mut e.h).prefix("h ").speed(0.5).range(1.0..=900.0));
+                    ui.add(crate::panels::num(&mut e.h).prefix("h ").speed(0.5).range(1.0..=900.0));
                 }
             });
             ui.end_row();
@@ -692,6 +713,7 @@ mod tests {
             text_font: FontFamily::Proportional,
             skin: None,
             preview: false,
+            parts: &[],
         };
         assert_eq!(fill("{hud} / Potions: {potions} {nothing}{", &d), "Goal / Potions: 3 {");
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0));
@@ -701,6 +723,18 @@ mod tests {
         // twice the screen, twice the offsets
         let big = Rect::from_min_size(Pos2::ZERO, Vec2::new(3200.0, 1800.0));
         assert_eq!(place(big, &e, Vec2::new(100.0, 20.0)).max, Pos2::new(3160.0, 1780.0));
+        // what belongs to a player hangs from their part of the screen, and only while they have one
+        let ctx = egui::Context::default();
+        let mut hud = Hud { elements: vec![Element { kind: "text".into(), source: "Goal".into(), x: 0.0, y: 0.0, ..Default::default() }; 3], ..Default::default() };
+        for (e, player) in hud.elements.iter_mut().zip([0, 2, 3]) {
+            e.player = player;
+        }
+        let right = Rect::from_min_max(Pos2::new(800.0, 0.0), screen.max);
+        let parts = [(1, Rect::from_min_max(screen.min, Pos2::new(800.0, 900.0))), (2, right)];
+        let mut places = vec![];
+        let d = Data { parts: &parts, ..d };
+        ctx.run_ui(Default::default(), |ui| places = draw(&ui.painter_at(screen), screen, &hud, &d)).textures_delta.clear();
+        assert_eq!((places[0].min, places[1].min, places[2]), (screen.min, right.min, Rect::NOTHING));
         // the classic HUD survives a round trip through the file format
         let h = Hud::default();
         let back: Hud = serde_json::from_str(&serde_json::to_string(&h).unwrap()).unwrap();

@@ -1,0 +1,12 @@
+newmtl stone
+Kd 1 1 1
+map_Kd tex_stone.jpg
+norm tex_stone_n.jpg
+Pr 0.88
+Pm 0.0
+newmtl flag
+Kd 1 1 1
+map_Kd tex_flag.jpg
+norm tex_flag_n.jpg
+Pr 0.55
+Pm 0.0

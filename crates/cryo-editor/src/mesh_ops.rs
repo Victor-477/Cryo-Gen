@@ -1,8 +1,8 @@
 //! More modelling tools for [`EditMesh`]: edge loops and rings, loop cut, bevel, texture
 //! projection (UV), materials per face, and booleans (union, subtract, intersect).
 
-use crate::mesh_edit::{box_uv, EditMesh};
-use glam::{Mat4, Vec2, Vec3};
+use crate::mesh_edit::{EditMesh, Uv};
+use glam::{Vec2, Vec3};
 use std::collections::{BTreeSet, HashMap};
 
 fn key(a: u32, b: u32) -> (u32, u32) {
@@ -142,7 +142,7 @@ impl EditMesh {
         };
         let mut new_edges = vec![];
         let count = self.faces.len();
-        let mut add: Vec<(Vec<u32>, usize)> = vec![];
+        let mut add: Vec<(Vec<u32>, usize, Option<Uv>)> = vec![];
         for f in 0..count {
             let face = self.faces[f].clone();
             if face.len() == 4 {
@@ -166,13 +166,21 @@ impl EditMesh {
                     let mut right = vec![d];
                     right.extend(&q);
                     right.push(c);
+                    let uv = self.face_uv[f].take();
+                    let along = |v: u32, from: usize, to: usize| {
+                        let (a, b) = (self.positions[face[from] as usize], self.positions[face[to] as usize]);
+                        EditMesh::uv_between(&uv, from, to, self.positions[v as usize].distance(a) / a.distance(b).max(1e-9))
+                    };
+                    let on_left: Uv = left.iter().map(|v| along(*v, i, i + 1)).collect();
+                    let on_right: Uv = right.iter().map(|v| along(*v, (i + 3) % 4, (i + 2) % 4)).collect();
+                    let own = |k: usize| uv.is_some().then(|| vec![on_left[k], on_left[k + 1], on_right[k + 1], on_right[k]]);
                     for k in 0..left.len() - 1 {
                         let quad = vec![left[k], left[k + 1], right[k + 1], right[k]];
                         if k == 0 {
                             self.faces[f] = quad;
-                            self.face_uv[f] = None;
+                            self.face_uv[f] = own(k);
                         } else {
-                            add.push((quad, f));
+                            add.push((quad, f, own(k)));
                         }
                         if k + 1 < left.len() - 1 {
                             new_edges.push(key(left[k + 1], right[k + 1]));
@@ -183,21 +191,24 @@ impl EditMesh {
             }
             // other faces next to the ring receive the new points on their edges
             let mut patched = vec![];
+            let mut own = vec![];
             for i in 0..face.len() {
-                let (a, b) = (face[i], face[(i + 1) % face.len()]);
-                patched.push(a);
-                if let Some(p) = get(&points, a, b) {
+                let j = (i + 1) % face.len();
+                patched.push(face[i]);
+                own.push(EditMesh::uv_between(&self.face_uv[f], i, i, 0.0));
+                if let Some(p) = get(&points, face[i], face[j]) {
+                    let (a, b) = (self.positions[face[i] as usize], self.positions[face[j] as usize]);
+                    own.extend(p.iter().map(|v| EditMesh::uv_between(&self.face_uv[f], i, j, self.positions[*v as usize].distance(a) / a.distance(b).max(1e-9))));
                     patched.extend(p);
                 }
             }
-            if patched.len() != face.len() {
-                self.faces[f] = patched;
-                self.face_uv[f] = None;
-            }
+            self.faces[f] = patched;
+            self.face_uv[f] = self.face_uv[f].is_some().then_some(own);
         }
-        for (q, like) in add {
-            self.push_face(q, Some(like));
+        for (q, like, uv) in add {
+            self.push_face_with(q, Some(like), uv);
         }
+        self.split_seams(points.iter().map(|(e, p)| (*e, p.as_slice())));
         new_edges
     }
 
@@ -259,6 +270,8 @@ impl EditMesh {
         // the corner of each face at each beveled vertex: (face, vertex) -> new vertices
         let mut corner: HashMap<(usize, u32), Vec<u32>> = HashMap::new();
         let count = self.faces.len();
+        // how the faces that change were: their corners and texture coordinates
+        let mut before: HashMap<usize, (Vec<u32>, Option<Uv>)> = HashMap::new();
         for f in 0..count {
             let face = self.faces[f].clone();
             let n = face.len();
@@ -290,10 +303,15 @@ impl EditMesh {
                 rebuilt.extend(pts);
             }
             if rebuilt != face {
-                self.face_uv[f] = None;
+                // the picture stays where it is: what is cut off takes its own with it
+                let own = rebuilt.iter().map(|v| self.uv_beyond(f, self.positions[*v as usize])).collect();
+                before.insert(f, (face, std::mem::replace(&mut self.face_uv[f], own)));
             }
             self.faces[f] = rebuilt;
         }
+        let kept = |v: u32, other: u32| -> u32 { *on_edge.get(&(v, other)).unwrap_or(&v) };
+        let more: Vec<(u32, u32)> = self.seams.iter().filter(|e| !sel.contains(e)).map(|(a, b)| key(kept(*a, *b), kept(*b, *a))).collect();
+        self.seams.extend(more);
         // a strip along every beveled edge
         for &(a, b) in &sel {
             let (f1, f2) = (forward[&(a, b)], forward[&(b, a)]);
@@ -301,7 +319,25 @@ impl EditMesh {
             let b1 = *corner[&(f1, b)].first().unwrap();
             let b2 = *corner[&(f2, b)].last().unwrap();
             let a2 = *corner[&(f2, a)].first().unwrap();
-            out.insert(self.push_face(vec![b1, a1, a2, b2], Some(f1)));
+            // the strip shows what is between its faces where the picture goes on from one to the
+            // other, or goes on from the first
+            let had = |f: usize, v: u32| {
+                let (face, uv) = before.get(&f)?;
+                Some(Vec2::from(uv.as_ref()?[face.iter().position(|w| *w == v)?]))
+            };
+            let on = |f: usize, v: u32| Some(self.face_uv[f].as_ref()?[self.faces[f].iter().position(|w| *w == v)?]);
+            let goes_on = [a, b].iter().all(|v| matches!((had(f1, *v), had(f2, *v)), (Some(p), Some(q)) if p.distance(q) < 1e-4));
+            let uv = if goes_on {
+                [on(f1, b1), on(f1, a1), on(f2, a2), on(f2, b2)].into_iter().collect()
+            } else {
+                let wide = self.positions[a1 as usize].distance(self.positions[a2 as usize]);
+                let side = (0..self.faces[f1].len()).find(|i| self.faces[f1][*i] == a1 && self.faces[f1][(i + 1) % self.faces[f1].len()] == b1);
+                side.and_then(|i| self.uv_strip(f1, i, wide)).map(|[a, b, far_b, far_a]| vec![b, a, far_a, far_b])
+            };
+            if self.seams.contains(&(a, b)) {
+                self.seams.insert(key(a1, b1));
+            }
+            out.insert(self.push_face_with(vec![b1, a1, a2, b2], Some(f1), uv));
         }
         // a cap at vertices where the bevel leaves a hole (three or more new points around it)
         for &v in &beveled {
@@ -321,6 +357,9 @@ impl EditMesh {
                     if self.face_normal(f).dot(outward) < 0.0 {
                         self.flip(&[f].into_iter().collect());
                     }
+                    self.face_mat[f] = self.face_mat[around[0]];
+                    let next_to = around.iter().find(|g| self.face_uv[**g].is_some());
+                    self.face_uv[f] = next_to.and_then(|g| self.faces[f].iter().map(|v| self.uv_beyond(*g, self.positions[*v as usize])).collect());
                     out.insert(f);
                 }
             }
@@ -351,6 +390,9 @@ impl EditMesh {
                 *v = remap[*v as usize];
             }
         }
+        // (their order stays, so a seam still begins at its smaller vertex)
+        self.seams = self.seams.iter().filter(|(a, b)| used[*a as usize] && used[*b as usize]).map(|(a, b)| (remap[*a as usize], remap[*b as usize])).collect();
+        self.tidy_seams();
     }
 
     // ------------------------------------------------------------------ materials and UVs
@@ -466,7 +508,7 @@ impl EditMesh {
     // ------------------------------------------------------------------ booleans
 
     /// A mesh made from triangles (an imported model's surface), with shared corners welded.
-    pub fn from_triangles(points: &[Vec3], tris: &[[u32; 3]]) -> EditMesh {
+    pub fn from_triangles(points: &[Vec3], uvs: &[[f32; 2]], tris: &[[u32; 3]]) -> EditMesh {
         let mut m = EditMesh::default();
         let mut weld: HashMap<[i64; 3], u32> = HashMap::new();
         let mut map = vec![0u32; points.len()];
@@ -481,47 +523,13 @@ impl EditMesh {
             let f = vec![map[t[0] as usize], map[t[1] as usize], map[t[2] as usize]];
             if f[0] != f[1] && f[1] != f[2] && f[0] != f[2] {
                 m.faces.push(f);
+                let uv: Uv = t.iter().filter_map(|i| uvs.get(*i as usize).copied()).collect();
+                // (models without coordinates have zeros)
+                m.face_uv.push((uv.len() == 3 && uv.iter().any(|p| *p != uv[0])).then_some(uv));
             }
         }
         m.sync();
         m
-    }
-
-    /// Union, subtraction or intersection with another closed mesh (`other_to_self` brings its
-    /// points into this mesh's space). The other mesh's faces take material `other_mat`.
-    pub fn boolean(&mut self, other: &EditMesh, other_to_self: Mat4, op: BoolOp, other_mat: u32) {
-        let base = self.baked();
-        let mut a = csg::from_mesh(&base, Mat4::IDENTITY, None);
-        let mut b = csg::from_mesh(&other.baked(), other_to_self, Some(other_mat));
-        let polys = match op {
-            BoolOp::Union => csg::union(&mut a, &mut b),
-            BoolOp::Subtract => csg::subtract(&mut a, &mut b),
-            BoolOp::Intersect => csg::intersect(&mut a, &mut b),
-        };
-        let mut m = EditMesh { smooth: self.smooth, materials: self.materials.clone(), ..Default::default() };
-        let mut weld: HashMap<[i64; 3], u32> = HashMap::new();
-        for p in polys {
-            let mut face = vec![];
-            for v in &p.verts {
-                let k = [(v.x * 1e4).round() as i64, (v.y * 1e4).round() as i64, (v.z * 1e4).round() as i64];
-                let i = *weld.entry(k).or_insert_with(|| {
-                    m.positions.push(*v);
-                    (m.positions.len() - 1) as u32
-                });
-                if face.last() != Some(&i) && face.first() != Some(&i) {
-                    face.push(i);
-                }
-            }
-            if face.len() >= 3 {
-                m.faces.push(face);
-                m.face_mat.push(p.mat);
-                m.face_uv.push(None);
-            }
-        }
-        if !m.faces.is_empty() && other_mat as usize >= m.materials.len() && !m.materials.is_empty() {
-            m.set_material(&BTreeSet::new(), other_mat);
-        }
-        *self = m;
     }
 }
 
@@ -542,274 +550,11 @@ fn seam(uv: &mut [[f32; 2]]) {
     }
 }
 
-#[allow(dead_code)]
-fn _uses(p: Vec3, n: Vec3) -> Vec2 {
-    box_uv(p, n)
-}
-
-/// Constructive solid geometry with BSP trees (after Evan Wallace's csg.js): convex polygons
-/// are split by each other's planes and the parts inside or outside are kept.
-mod csg {
-    use super::EditMesh;
-    use glam::{Mat4, Vec3};
-
-    const EPS: f32 = 1e-5;
-
-    #[derive(Clone, Debug)]
-    pub struct Poly {
-        pub verts: Vec<Vec3>,
-        pub normal: Vec3,
-        pub w: f32,
-        pub mat: u32,
-    }
-
-    impl Poly {
-        fn new(verts: Vec<Vec3>, mat: u32) -> Option<Poly> {
-            if verts.len() < 3 {
-                return None;
-            }
-            let mut n = Vec3::ZERO;
-            for i in 0..verts.len() {
-                let (a, b) = (verts[i], verts[(i + 1) % verts.len()]);
-                n += Vec3::new((a.y - b.y) * (a.z + b.z), (a.z - b.z) * (a.x + b.x), (a.x - b.x) * (a.y + b.y));
-            }
-            let normal = n.normalize_or_zero();
-            if normal == Vec3::ZERO {
-                return None;
-            }
-            Some(Poly { w: normal.dot(verts[0]), verts, normal, mat })
-        }
-        fn flip(&mut self) {
-            self.verts.reverse();
-            self.normal = -self.normal;
-            self.w = -self.w;
-        }
-    }
-
-    #[derive(Clone, Copy)]
-    struct Plane {
-        n: Vec3,
-        w: f32,
-    }
-
-    impl Plane {
-        fn flip(&mut self) {
-            self.n = -self.n;
-            self.w = -self.w;
-        }
-        /// Splits a polygon: (coplanar front, coplanar back, front, back).
-        fn split(&self, p: &Poly, cf: &mut Vec<Poly>, cb: &mut Vec<Poly>, front: &mut Vec<Poly>, back: &mut Vec<Poly>) {
-            const COPLANAR: u8 = 0;
-            const FRONT: u8 = 1;
-            const BACK: u8 = 2;
-            let mut kind = 0u8;
-            let types: Vec<u8> = p
-                .verts
-                .iter()
-                .map(|v| {
-                    let t = self.n.dot(*v) - self.w;
-                    let k = if t < -EPS { BACK } else if t > EPS { FRONT } else { COPLANAR };
-                    kind |= k;
-                    k
-                })
-                .collect();
-            match kind {
-                COPLANAR => {
-                    if self.n.dot(p.normal) > 0.0 {
-                        cf.push(p.clone())
-                    } else {
-                        cb.push(p.clone())
-                    }
-                }
-                FRONT => front.push(p.clone()),
-                BACK => back.push(p.clone()),
-                _ => {
-                    let (mut f, mut b) = (vec![], vec![]);
-                    let n = p.verts.len();
-                    for i in 0..n {
-                        let j = (i + 1) % n;
-                        let (ti, tj) = (types[i], types[j]);
-                        let (vi, vj) = (p.verts[i], p.verts[j]);
-                        if ti != BACK {
-                            f.push(vi);
-                        }
-                        if ti != FRONT {
-                            b.push(vi);
-                        }
-                        if (ti | tj) == 3 {
-                            let t = (self.w - self.n.dot(vi)) / self.n.dot(vj - vi);
-                            let v = vi.lerp(vj, t);
-                            f.push(v);
-                            b.push(v);
-                        }
-                    }
-                    if let Some(x) = Poly::new(f, p.mat) {
-                        front.push(Poly { normal: p.normal, w: p.w, ..x });
-                    }
-                    if let Some(x) = Poly::new(b, p.mat) {
-                        back.push(Poly { normal: p.normal, w: p.w, ..x });
-                    }
-                }
-            }
-        }
-    }
-
-    #[derive(Default)]
-    pub struct Node {
-        plane: Option<Plane>,
-        front: Option<Box<Node>>,
-        back: Option<Box<Node>>,
-        polys: Vec<Poly>,
-    }
-
-    impl Node {
-        pub fn new(polys: Vec<Poly>) -> Node {
-            let mut n = Node::default();
-            n.build(polys);
-            n
-        }
-        fn invert(&mut self) {
-            for p in &mut self.polys {
-                p.flip();
-            }
-            if let Some(pl) = &mut self.plane {
-                pl.flip();
-            }
-            if let Some(f) = &mut self.front {
-                f.invert();
-            }
-            if let Some(b) = &mut self.back {
-                b.invert();
-            }
-            std::mem::swap(&mut self.front, &mut self.back);
-        }
-        fn clip_polys(&self, polys: Vec<Poly>) -> Vec<Poly> {
-            let Some(plane) = self.plane else { return polys };
-            let (mut front, mut back) = (vec![], vec![]);
-            for p in &polys {
-                let (mut cf, mut cb) = (vec![], vec![]);
-                plane.split(p, &mut cf, &mut cb, &mut front, &mut back);
-                front.extend(cf);
-                back.extend(cb);
-            }
-            let front = match &self.front {
-                Some(f) => f.clip_polys(front),
-                None => front,
-            };
-            let back = match &self.back {
-                Some(b) => b.clip_polys(back),
-                None => vec![],
-            };
-            let mut out = front;
-            out.extend(back);
-            out
-        }
-        fn clip_to(&mut self, other: &Node) {
-            self.polys = other.clip_polys(std::mem::take(&mut self.polys));
-            if let Some(f) = &mut self.front {
-                f.clip_to(other);
-            }
-            if let Some(b) = &mut self.back {
-                b.clip_to(other);
-            }
-        }
-        fn all(&self) -> Vec<Poly> {
-            let mut out = self.polys.clone();
-            if let Some(f) = &self.front {
-                out.extend(f.all());
-            }
-            if let Some(b) = &self.back {
-                out.extend(b.all());
-            }
-            out
-        }
-        fn build(&mut self, polys: Vec<Poly>) {
-            if polys.is_empty() {
-                return;
-            }
-            // genuinely iterative over a heap work stack to avoid call-stack overflow on deep BSP trees
-            let mut work: Vec<(&mut Node, Vec<Poly>)> = vec![(self, polys)];
-            while let Some((node, polys)) = work.pop() {
-                if polys.is_empty() {
-                    continue;
-                }
-                let plane = *node.plane.get_or_insert(Plane { n: polys[0].normal, w: polys[0].w });
-                let (mut front, mut back) = (vec![], vec![]);
-                for p in &polys {
-                    let (mut cf, mut cb) = (vec![], vec![]);
-                    plane.split(p, &mut cf, &mut cb, &mut front, &mut back);
-                    node.polys.extend(cf);
-                    node.polys.extend(cb);
-                }
-                if !back.is_empty() {
-                    work.push((node.back.get_or_insert_with(Default::default), back));
-                }
-                if !front.is_empty() {
-                    work.push((node.front.get_or_insert_with(Default::default), front));
-                }
-            }
-        }
-    }
-
-    pub fn from_mesh(m: &EditMesh, xf: Mat4, mat: Option<u32>) -> Node {
-        let polys = m
-            .faces
-            .iter()
-            .enumerate()
-            .filter_map(|(f, face)| {
-                let verts: Vec<Vec3> = face.iter().map(|v| xf.transform_point3(m.positions[*v as usize])).collect();
-                // keep polygons convex: split anything bigger than a quad into a fan
-                let mat = mat.unwrap_or_else(|| m.face_mat.get(f).copied().unwrap_or(0));
-                if verts.len() <= 4 {
-                    Poly::new(verts, mat).map(|p| vec![p])
-                } else {
-                    Some((1..verts.len() - 1).filter_map(|i| Poly::new(vec![verts[0], verts[i], verts[i + 1]], mat)).collect())
-                }
-            })
-            .flatten()
-            .collect();
-        Node::new(polys)
-    }
-
-    pub fn union(a: &mut Node, b: &mut Node) -> Vec<Poly> {
-        a.clip_to(b);
-        b.clip_to(a);
-        b.invert();
-        b.clip_to(a);
-        b.invert();
-        let mut out = a.all();
-        out.extend(b.all());
-        out
-    }
-
-    pub fn subtract(a: &mut Node, b: &mut Node) -> Vec<Poly> {
-        a.invert();
-        a.clip_to(b);
-        b.clip_to(a);
-        b.invert();
-        b.clip_to(a);
-        b.invert();
-        a.build(b.all());
-        a.invert();
-        a.all()
-    }
-
-    pub fn intersect(a: &mut Node, b: &mut Node) -> Vec<Poly> {
-        a.invert();
-        b.clip_to(a);
-        b.invert();
-        a.clip_to(b);
-        b.clip_to(a);
-        a.build(b.all());
-        a.invert();
-        a.all()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::scene::Shape;
+    use glam::Mat4;
 
     fn closed(m: &EditMesh) -> bool {
         let mut directed: HashMap<(u32, u32), i32> = HashMap::new();

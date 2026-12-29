@@ -16,6 +16,8 @@ use std::path::Path;
 mod files;
 
 const SCRIPTS: &[(&str, &str)] = &[
+    ("Fighter.cryo", include_str!("../template/ashen_scripts/Fighter.cryo")),
+    ("Foe.cryo", include_str!("../template/ashen_scripts/Foe.cryo")),
     ("Hero.cryo", include_str!("../template/ashen_scripts/Hero.cryo")),
     ("Enemy.cryo", include_str!("../template/ashen_scripts/Enemy.cryo")),
     ("Boss.cryo", include_str!("../template/ashen_scripts/Boss.cryo")),
@@ -56,9 +58,9 @@ pub const SCENE: &str = "scenes/AshenKeep.cryoscene";
 
 /// Writes the whole game into `dir` (which must not already hold a project) and returns the scene path.
 pub fn create(dir: &Path) -> Result<String, String> {
-    let err = |e: std::io::Error| format!("could not create the example at {}: {e}", dir.display());
+    let err = |e: std::io::Error| tr!("could not create the example at {}: {e}", "não consegui criar o exemplo em {}: {e}", dir.display());
     if !crate::project::list_files(dir, crate::project::SCENE_EXT).is_empty() {
-        return Err(format!("{} already holds a project; choose an empty folder for Ashen Keep", dir.display()));
+        return Err(tr!("{} already holds a project; choose an empty folder for Ashen Keep", "{} já tem um projeto; escolha uma pasta vazia para o Ashen Keep", dir.display()));
     }
     for sub in ["scripts", "scenes", "models", "sounds", "textures"] {
         std::fs::create_dir_all(dir.join(sub)).map_err(err)?;
@@ -83,6 +85,7 @@ pub fn create(dir: &Path) -> Result<String, String> {
     let scene = build_scene(dir);
     std::fs::write(dir.join(SCENE), scene.to_json()).map_err(err)?;
     menus().save(dir)?;
+    std::fs::write(dir.join(crate::texts::FILE), include_str!("../template/ashen_texts.csv")).map_err(|e| e.to_string())?;
     Ok(SCENE.to_string())
 }
 
@@ -253,6 +256,12 @@ fn menus() -> crate::menus::Menus {
     }
 }
 
+/// What one of the dead says when the knight comes in.
+fn herald() -> crate::voice::Speech {
+    let lines = [("amoma mae  oma moe aom", "Another knight, come for the crown..."), ("mea mamo  oe maeo ma o eam", "Turn back. Or stay with us, for ever.")];
+    crate::voice::Speech { lines: lines.map(|(sounds, text)| (sounds, text.to_string())).to_vec(), each: 0.13, pitch: 92.0 }
+}
+
 fn sounds() -> Vec<(&'static str, Vec<u8>)> {
     use crate::audio::synth_wav;
     use std::f32::consts::TAU;
@@ -260,7 +269,29 @@ fn sounds() -> Vec<(&'static str, Vec<u8>)> {
     // cheap noise: good enough for whooshes and impacts
     let hiss = |t: f32| ((t * 91_733.0).sin() * 43_758.547).fract() * 2.0 - 1.0;
     let fade = |t: f32, d: f32| (1.0 - t / d).max(0.0);
+    // the same without its high notes: `hz` random values a second, and what is between them
+    let dull = move |hz: f32, t: f32| {
+        let (i, k) = ((t * hz).floor(), (t * hz).fract());
+        hiss(i / hz) * (1.0 - k) + hiss((i + 1.0) / hz) * k
+    };
     vec![
+        (
+            // a fire that starts again when it ends: a soft roar, and wood that cracks
+            "fire",
+            synth_wav(6.0, move |t| {
+                let (cell, since) = ((t * 14.0).floor(), (t * 14.0).fract() / 14.0);
+                let crack = if hiss(cell + 0.5) > 0.55 { hiss(t) * (-since * 260.0).exp() * (0.4 + hiss(cell + 0.25).abs() * 0.6) } else { 0.0 };
+                dull(320.0, t) * (0.16 + dull(3.0, t).abs() * 0.1) + crack
+            }),
+        ),
+        (
+            // the dead have no throat: their breath rattles
+            "growl",
+            synth_wav(1.4, move |t| {
+                let rattle = (t * (24.0 - t * 6.0) * TAU).sin().max(0.0).powi(2);
+                (tone(82.0 - t * 14.0, t) * 0.4 + dull(900.0, t) * 0.7) * (0.25 + rattle) * (t * 9.0).min(1.0) * fade(t, 1.4) * 0.8
+            }),
+        ),
         ("swing", synth_wav(0.22, move |t| hiss(t) * (t / 0.22 * 3.14).sin().powi(2) * tone(900.0 - t * 2500.0, t).abs() * 0.5)),
         ("hit", synth_wav(0.2, move |t| (hiss(t) * 0.6 + tone(150.0, t) * 0.7) * (-t * 22.0).exp())),
         ("block", synth_wav(0.3, move |t| (tone(1900.0, t) + tone(2630.0, t) + hiss(t) * 0.4) * (-t * 14.0).exp() * 0.35)),
@@ -272,6 +303,7 @@ fn sounds() -> Vec<(&'static str, Vec<u8>)> {
         ("heal", synth_wav(0.7, move |t| (tone(660.0, t) + tone(990.0, t) * (t * 6.0).min(1.0)) * fade(t, 0.7) * 0.3)),
         ("gate", synth_wav(2.6, move |t| (hiss(t) * 0.25 + tone(55.0, t) * 0.5) * ((t * 9.0).sin() * 0.3 + 0.7) * fade(t, 2.6))),
         ("roar", synth_wav(1.5, move |t| (tone(70.0 + (t * 30.0).sin() * 12.0, t) + hiss(t) * 0.35) * (t * 6.0).min(1.0) * fade(t, 1.5) * 0.7)),
+        ("herald", herald().wav()),
         ("slam", synth_wav(0.6, move |t| (tone(48.0, t) + hiss(t) * 0.5 * (-t * 20.0).exp()) * (-t * 6.0).exp())),
         (
             "victory",
@@ -308,6 +340,7 @@ pub fn build_scene(dir: &Path) -> Scene {
     s.ssao = 1.0;
     s.reflections = 0.5;
     s.indirect = 0.6;
+    s.physics_engine = crate::scene::PhysicsEngine::Rapier;
     s.gravity = -24.0;
 
     let mut bounds: HashMap<String, ([f32; 3], [f32; 3])> = HashMap::new();
@@ -358,7 +391,6 @@ pub fn build_scene(dir: &Path) -> Scene {
         let l = e.light.as_mut().unwrap();
         l.color = [0.78, 0.83, 0.92];
         l.intensity = 0.95;
-        l.shadow_distance = 46.0;
     }
     let sky = s.add_light(LightKind::Directional);
     {
@@ -438,6 +470,11 @@ pub fn build_scene(dir: &Path) -> Scene {
         adopt(&mut s, walls, id);
     }
 
+    // the guards' walk along the west wall of the courtyard: up by one side, down by the other
+    let walk = model(&mut s, "Guards' Walk", "stairs.obj", v(-15.8, 0.0, -17.0), 0.0);
+    s.get_mut(walk).unwrap().physics = Some(Physics::new(BodyKind::Static, ColliderShape::Mesh));
+    adopt(&mut s, walls, walk);
+
     // ------------------------------------------------------------ gates
     for (name, z, area) in [("Bailey Gate", 2.0, "bailey"), ("Hall Gate", -34.0, "courtyard")] {
         let id = model(&mut s, name, "portcullis.obj", v(0.0, 0.0, z), 0.0);
@@ -463,6 +500,9 @@ pub fn build_scene(dir: &Path) -> Scene {
             m.cast_shadow = false;
             e.script = Some(ScriptRef { path: "scripts/Flame.cryo".into(), props: BTreeMap::new() });
             e.emitter = Some(crate::fx::Emitter { light: 3.4, light_range: 13.0, flicker: 0.3, ..crate::fx::effect("torch").unwrap() });
+            // (each fire at a pitch of its own, or they would all crack at once)
+            let pitch = 0.85 + (x * 0.37 + z * 0.61).rem_euclid(0.3);
+            e.sound = Some(crate::sound::SoundSource { file: "sounds/fire.wav".into(), volume: 0.35, pitch, reach: 2.5, ..Default::default() });
         }
         adopt(s, props, flame);
     };
@@ -495,7 +535,7 @@ pub fn build_scene(dir: &Path) -> Scene {
     for (x, z) in [(-12.0, -6.0), (-13.1, -6.4), (-12.4, -7.3), (13.0, -20.0), (14.0, -20.6), (-14.0, -30.0), (8.0, -2.0)] {
         prop(&mut s, "Barrel", "barrel.obj", x, z, x * 50.0, 1.0, true);
     }
-    for (x, z, yaw) in [(11.0, -6.0, 12.0), (12.3, -5.6, 40.0), (-14.5, -18.0, 5.0), (-9.0, -31.0, 30.0)] {
+    for (x, z, yaw) in [(11.0, -6.0, 12.0), (12.3, -5.6, 40.0), (-12.8, -13.0, 5.0), (-9.0, -31.0, 30.0)] {
         prop(&mut s, "Crate", "crate.obj", x, z, yaw, 1.0, true);
     }
     for (x, z, yaw) in [(-7.0, -1.0, 0.0), (7.0, -1.0, 0.0), (-7.0, -31.0, 0.0), (7.0, -31.0, 0.0), (-11.5, -48.0, 90.0), (11.5, -48.0, -90.0), (-11.5, -60.0, 90.0), (11.5, -60.0, -90.0)] {
@@ -514,10 +554,11 @@ pub fn build_scene(dir: &Path) -> Scene {
         let root = s.add_empty(name);
         {
             let e = s.get_mut(root).unwrap();
-            e.position = v(pos.x, 0.92 * size, pos.z);
+            e.position = pos + v(0.0, 0.92 * size, 0.0);
             e.scale = v(0.8, 1.8, 0.8) * size;
             let mut p = Physics::new(BodyKind::Dynamic, ColliderShape::Box);
             p.friction = 0.0;
+            p.character = true;
             e.physics = Some(p);
         }
         let body = model(s, child, file, v(0.0, -0.5, 0.0), yaw);
@@ -543,7 +584,7 @@ pub fn build_scene(dir: &Path) -> Scene {
     }
     let foes = group(&mut s, "Enemies");
     let num = PropValue::Num;
-    let mut enemy = |s: &mut Scene, kind: &str, x: f32, z: f32, area: &str| {
+    let mut enemy = |s: &mut Scene, kind: &str, at: Vec3, area: &str| -> u64 {
         let (file, size, props): (&str, f32, Vec<(&str, PropValue)>) = match kind {
             "archer" => ("archer.gltf", 1.0, vec![("max_health", num(40.0)), ("damage", num(14.0)), ("speed", num(2.6)), ("sight", num(19.0)), ("ranged", PropValue::Bool(true)), ("rest", num(1.4)), ("xp", num(35.0))]),
             "brute" => ("brute.gltf", 1.4, vec![("max_health", num(190.0)), ("damage", num(24.0)), ("speed", num(2.7)), ("reach", num(2.9)), ("windup", num(0.7)), ("rest", num(1.5)), ("xp", num(90.0)), ("loot", PropValue::Text("knight_blade".into()))]),
@@ -555,22 +596,25 @@ pub fn build_scene(dir: &Path) -> Scene {
             _ => "Skeleton",
         };
         // no two of the dead are quite the same height
-        let size = size * (1.0 + (x * 7.3 + z * 3.1).sin() * 0.06);
-        let id = character(s, name, file, "Model", v(x, 0.0, z), size, 180.0);
+        let size = size * (1.0 + (at.x * 7.3 + at.z * 3.1).sin() * 0.06);
+        let id = character(s, name, file, "Model", at, size, 180.0);
         let mut props = props;
         props.push(("area", PropValue::Text(area.into())));
         let e = s.get_mut(id).unwrap();
         e.tag = "enemy".into();
         e.parent = Some(foes);
         e.script = script("Enemy", &props);
+        id
     };
     // outer bailey: two patrols and an archer by the gate
-    for (kind, x, z) in [("skeleton", -3.0, 32.0), ("skeleton", 3.5, 30.0), ("skeleton", 0.0, 27.0), ("skeleton", -6.0, 14.0), ("skeleton", 5.0, 12.0), ("archer", 0.0, 8.0)] {
-        enemy(&mut s, kind, x, z, "bailey");
+    let herald_root = enemy(&mut s, "skeleton", v(0.0, 0.0, 27.0), "bailey");
+    s.get_mut(herald_root).unwrap().name = "Skeleton Herald".into();
+    for (kind, x, z) in [("skeleton", -3.0, 32.0), ("skeleton", 3.5, 30.0), ("skeleton", -6.0, 14.0), ("skeleton", 5.0, 12.0), ("archer", 0.0, 8.0)] {
+        enemy(&mut s, kind, v(x, 0.0, z), "bailey");
     }
-    // courtyard: soldiers, two archers at the back and the brute guarding the hall
-    for (kind, x, z) in [("skeleton", -6.0, -10.0), ("skeleton", 6.0, -11.0), ("skeleton", -9.0, -20.0), ("skeleton", 9.0, -21.0), ("archer", -12.0, -27.0), ("archer", 12.0, -27.0), ("brute", 0.0, -27.0)] {
-        enemy(&mut s, kind, x, z, "courtyard");
+    // courtyard: soldiers, an archer up on the walk, another at the back and the brute guarding the hall
+    for (kind, x, y, z) in [("skeleton", -6.0, 0.0, -10.0), ("skeleton", 6.0, 0.0, -11.0), ("skeleton", -9.0, 0.0, -20.0), ("skeleton", 9.0, 0.0, -21.0), ("archer", -15.6, 2.52, -17.0), ("archer", 12.0, 0.0, -27.0), ("brute", 0.0, 0.0, -27.0)] {
+        enemy(&mut s, kind, v(x, y, z), "courtyard");
     }
     let boss = character(&mut s, "Ashen Warden", "boss.gltf", "Model", v(0.0, 0.0, -61.0), 1.55, 180.0);
     {
@@ -621,6 +665,13 @@ pub fn build_scene(dir: &Path) -> Scene {
         e.position = v(0.0, 3.0, -50.0);
         e.emitter = Some(crate::fx::Emitter { box_size: [20.0, 5.0, 28.0], ..crate::fx::effect("dust").unwrap() });
     }
+    // stone all around: the hall echoes
+    let echo = s.add_empty("Hall Echo");
+    {
+        let e = s.get_mut(echo).unwrap();
+        (e.position, e.scale) = (v(0.0, 6.0, -51.5), v(27.0, 13.0, 36.0));
+        e.echo = Some(crate::sound::EchoZone { echoes: crate::sound::echoes_of("hall"), edge: 3.0 });
+    }
     for (x, z) in [(-8.0, 20.0), (10.0, -15.0), (-10.0, -15.0), (9.0, -38.0)] {
         let id = model(&mut s, "Potion", "potion.obj", v(x, 0.5, z), 0.0);
         let mut p = Physics::new(BodyKind::Static, ColliderShape::Sphere);
@@ -648,7 +699,7 @@ pub fn build_scene(dir: &Path) -> Scene {
     {
         let e = s.get_mut(cam).unwrap();
         e.name = "Camera".into();
-        e.position = v(0.0, 3.4, 57.0);
+        e.position = v(0.0, 3.4, 55.2);
         e.rotation = v(-14.0, 0.0, 0.0);
         let c = e.camera.as_mut().unwrap();
         c.fov = 62.0;
@@ -673,7 +724,7 @@ pub fn build_scene(dir: &Path) -> Scene {
         let t = intro.track_mut(intro_cam, Property::Position);
         t.set_key(0.0, [10.0, 24.0, -44.0]);
         t.set_key(3.5, [-6.0, 15.0, 6.0]);
-        t.set_key(7.0, [0.0, 3.6, 57.5]);
+        t.set_key(7.0, [0.0, 3.4, 55.2]);
         for k in &mut t.keys {
             k.ease = Ease::Smooth;
         }
@@ -684,16 +735,47 @@ pub fn build_scene(dir: &Path) -> Scene {
     }
     intro.markers.push(Marker { t: 0.0, action: Action::Camera { entity: intro_cam } });
     intro.markers.push(Marker { t: 0.6, action: Action::Broadcast { event: "title".into(), arg: String::new() } });
-    intro.markers.push(Marker { t: 6.95, action: Action::Camera { entity: cam } });
-    s.animations.push(intro);
     settle_on_land(&mut s, dir, land, &[walls, world], props);
+
+    // one of the dead saw the knight, and speaks: its jaw follows the voice
+    let speech = herald();
+    let (cut, said) = (7.0, 7.7);
+    let end = said + speech.seconds() + 0.6;
+    let skull = s.children(Some(herald_root))[0];
+    let face = s.world_matrix(skull).transform_point3(v(0.0, 1.61, -0.15));
+    let close = s.add_camera();
+    {
+        let e = s.get_mut(close).unwrap();
+        e.name = "Herald Camera".into();
+        let c = e.camera.as_mut().unwrap();
+        c.fov = 30.0;
+        c.far = 400.0;
+    }
+    for (t, from) in [(cut, v(0.75, -0.12, 2.1)), (end, v(0.4, -0.16, 1.5))] {
+        s.get_mut(close).unwrap().position = face + from;
+        s.look_at(close, face);
+        let e = s.get(close).unwrap();
+        intro.track_mut(close, Property::Position).set_key(t, e.position.to_array());
+        intro.track_mut(close, Property::Rotation).set_key(t, e.rotation.to_array());
+    }
+    let voice = std::fs::read(dir.join("sounds/herald.wav")).unwrap_or_default();
+    let jaw = intro.track_mut(skull, Property::morph("Jaw"));
+    for (t, open) in crate::voice::mouth(&voice).unwrap_or_default() {
+        jaw.set_key(said + t, [open * 0.85, 0.0, 0.0]);
+    }
+    intro.markers.push(Marker { t: cut, action: Action::Camera { entity: close } });
+    intro.markers.push(Marker { t: cut + 0.1, action: Action::Sound { file: "sounds/bones.wav".into(), volume: 0.5, channel: Default::default(), on: None } });
+    intro.markers.extend(speech.markers(said, "sounds/herald.wav"));
+    intro.markers.push(Marker { t: end - 0.05, action: Action::Camera { entity: cam } });
+    intro.duration = end;
+    s.animations.push(intro);
     s
 }
 
 /// Stands everything in the bailey on the mounds of the terrain, and plants pines on the
 /// hills outside the walls.
 fn settle_on_land(s: &mut Scene, dir: &Path, land: u64, skip: &[u64], props: u64) {
-    let Ok((field, _)) = crate::terrain::load(&dir.join("models/keep.terrain")) else { return };
+    let Ok((field, ..)) = crate::terrain::load(&dir.join("models/keep.terrain")) else { return };
     let origin = s.get(land).map(|e| e.position).unwrap_or_default();
     let height = |x: f32, z: f32| field.height(x - origin.x, z - origin.z) + origin.y;
     let groups: Vec<u64> = s.entities.iter().filter(|e| e.mesh.is_none() && e.physics.is_none() && e.script.is_none() && e.light.is_none() && e.camera.is_none()).map(|e| e.id).collect();
@@ -745,6 +827,7 @@ fn settle_on_land(s: &mut Scene, dir: &Path, land: u64, skip: &[u64], props: u64
 mod tests {
     use super::*;
     use crate::runtime::{InputState, LogLevel, LogLine, Runtime};
+    use crate::scene::PhysicsEngine;
 
     struct Game {
         scene: Scene,
@@ -755,10 +838,15 @@ mod tests {
 
     impl Game {
         fn start(tag: &str) -> Game {
+            Game::start_in(tag, PhysicsEngine::Rapier)
+        }
+        fn start_in(tag: &str, engine: PhysicsEngine) -> Game {
             let dir = std::env::temp_dir().join(format!("cryo_ashen_{tag}_{}", std::process::id()));
             std::fs::remove_dir_all(&dir).ok();
             let rel = create(&dir).unwrap();
             let mut scene = Scene::from_json(&std::fs::read_to_string(dir.join(rel)).unwrap()).unwrap();
+            assert_eq!(scene.physics_engine, PhysicsEngine::Rapier, "what new projects get");
+            scene.physics_engine = engine;
             let mut logs = vec![];
             let mut rt = Runtime::start(&mut scene, &dir, &mut logs);
             rt.skip_cutscenes(&mut scene, &mut logs);
@@ -807,6 +895,48 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_skull_speaks_in_the_opening() {
+        let dir = std::env::temp_dir().join(format!("cryo_ashen_herald_{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let rel = create(&dir).unwrap();
+        let mut scene = Scene::from_json(&std::fs::read_to_string(dir.join(rel)).unwrap()).unwrap();
+        let mut logs = vec![];
+        let mut rt = Runtime::start(&mut scene, &dir, &mut logs);
+        let id = |scene: &Scene, name: &str| scene.find_by_name(name).unwrap();
+        let (close, skull) = (id(&scene, "Herald Camera"), scene.children(Some(id(&scene, "Skeleton Herald")))[0]);
+        let sk = crate::skel::of_file(&dir.join("models/skeleton.gltf")).unwrap();
+        let walls: Vec<u64> = scene.entities.iter().filter(|e| e.name == "Wall").map(|e| e.id).collect();
+        let (mut open, mut read, mut frames) = (vec![], std::collections::BTreeSet::new(), 0);
+        while rt.in_cutscene(&scene) {
+            rt.update(&mut scene, &InputState::default(), 0.05, &mut logs);
+            frames += 1;
+            assert!(frames < 400, "it ends");
+            let lens = scene.world_matrix(rt.active_camera.unwrap()).w_axis.truncate();
+            for wall in &walls {
+                let (middle, half) = scene.get(*wall).unwrap().mesh.as_ref().unwrap().local_bounds();
+                let inside = (scene.world_matrix(*wall).inverse().transform_point3(lens) - middle).abs();
+                assert!((inside - half).max_element() > 0.2, "the camera goes through a wall at {lens}");
+            }
+            if rt.active_camera == Some(close) {
+                // (the head that speaks is in front of its camera)
+                let m = scene.get(skull).unwrap().mesh.as_ref().unwrap();
+                let head = scene.world_matrix(skull) * crate::pose::globals(&sk, m, None)[sk.node("Head").unwrap()];
+                let seen = scene.world_matrix(close).inverse().transform_point3(head.transform_point3(Vec3::Y * 0.12));
+                assert!(seen.z < -1.2 && seen.x.abs() < 0.1 && seen.y.abs() < 0.12, "{seen}");
+                open.push(crate::pose::morphs(&sk, m)[0]);
+                read.extend(rt.subtitle().map(String::from));
+            }
+        }
+        // the jaw goes up and down with the voice, and ends shut
+        let turns = open.windows(2).filter(|w| (w[0] < 0.3) != (w[1] < 0.3)).count();
+        assert!(turns > 12 && open.iter().any(|x| *x > 0.7) && *open.last().unwrap() < 0.05, "{turns} {open:.1?}");
+        assert_eq!(read.len(), 2);
+        assert_eq!(rt.active_camera, Some(id(&scene, "Camera")));
+        assert!(logs.iter().all(|l| l.level != LogLevel::Error), "{:?}", logs.iter().map(|l| &l.text).collect::<Vec<_>>());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
     impl Drop for Game {
         fn drop(&mut self) {
             std::fs::remove_dir_all(&self.dir).ok();
@@ -832,7 +962,7 @@ mod tests {
                     assert!((m.center.y - m.half.y).abs() < 0.08, "{name} feet at {}", m.center.y - m.half.y);
                 }
                 if name.starts_with("wall") || name.starts_with("ground") {
-                    assert!(m.subs.iter().any(|s| s.texture.is_some()), "{name} should be textured");
+                    assert!(m.subs.iter().any(|s| s.material.texture.is_some()), "{name} should be textured");
                 }
                 loaded += 1;
             }
@@ -848,12 +978,22 @@ mod tests {
         let t = std::time::Instant::now();
         let nav = crate::navmesh::NavMesh::bake(&g.scene, &g.scene.navigation);
         let ms = t.elapsed().as_secs_f32() * 1000.0;
-        eprintln!("Ashen Keep navigation: {} spots, {}x{} columns, {ms:.0} ms", nav.count(), nav.w, nav.h);
+        eprintln!("Ashen Keep navigation: {} spots, {ms:.0} ms", nav.count());
         assert!(nav.count() > 20_000, "{}", nav.count());
         // from the knight's start to the bailey: a path exists over the ground
         let hero = g.pos("Hero");
         let path = nav.find_path(hero, Vec3::new(0.0, 0.0, 30.0)).expect("the bailey is reachable");
         assert!(path.len() >= 2);
+        // the courtyard is behind a gate: there is a way when it opens
+        let mut scene = g.scene.clone();
+        let foe = scene.get(g.foes("courtyard")[0]).unwrap().position;
+        let mut keeper = crate::navbake::Keeper::new(&scene);
+        assert!(keeper.mesh().find_path(hero, foe).is_none());
+        let gate = scene.find_by_name("Bailey Gate").unwrap();
+        scene.get_mut(gate).unwrap().position.y += 6.0;
+        keeper.follow(&scene, 1.0);
+        keeper.settle();
+        assert!(keeper.mesh().find_path(hero, foe).is_some());
     }
 
     #[test]
@@ -942,7 +1082,7 @@ mod tests {
         assert!(st2.learn_talent(&def, "t_whirlwind").contains(&RpgEvent::SkillLearned("whirlwind".into())));
         g.rt = {
             let mut scene = std::mem::replace(&mut g.scene, Scene::empty());
-            let rt = Runtime::start_carrying(&mut scene, &g.dir, Default::default(), Some(st2), &mut g.logs);
+            let rt = Runtime::start_carrying(&mut scene, &g.dir, Default::default(), Some(st2), Default::default(), Default::default(), &mut g.logs);
             g.scene = scene;
             rt
         };
@@ -957,6 +1097,63 @@ mod tests {
         assert!(st.cooldowns.get("whirlwind").copied().unwrap_or(0.0) > 5.0, "the skill fired and is cooling down");
         let after = g.scene.get(foe).unwrap().position;
         assert!(after.distance(near) > 0.3 || g.scene.get(foe).unwrap().tag != "enemy", "the spin knocked the soldier back");
+    }
+
+    /// The archer that watches the courtyard from the top of the stairs is hit from the side of
+    /// the wall, once or more, and falls: where the bones of it lie at the end.
+    fn the_archer_of_the_walk_falls(engine: PhysicsEngine) -> (Game, u64, Vec<Vec3>) {
+        let mut g = Game::start_in(&format!("stairs_{engine:?}"), engine);
+        let who = g.id("Skeleton Archer 2");
+        let at = g.pos("Skeleton Archer 2");
+        assert!((at.y - 3.44).abs() < 0.1 && at.with_y(0.0).distance(Vec3::new(-15.6, 0.0, -17.0)) < 0.2, "it stands on the walk: {at}");
+        let from = (at + Vec3::new(0.3, 0.0, 1.6)).to_array().map(|c| c as f64);
+        g.rt.send_for_test(who, "hit", vec![cryo_lang::Value::Num(999.0), cryo_lang::Value::Vec3(from)]);
+        g.run(4.0, &[], &[]);
+        let model = g.scene.entities.iter().find(|e| e.parent == Some(who) && e.mesh.as_ref().is_some_and(|m| m.model.is_some())).unwrap().id;
+        let (e, world) = (g.scene.get(model).unwrap(), g.scene.world_matrix(model));
+        let m = e.mesh.as_ref().unwrap();
+        let file = crate::assets::load_model(&g.dir.join(m.model.as_ref().unwrap())).unwrap();
+        let sk = file.skeleton.as_ref().unwrap();
+        assert_eq!(crate::pose::morphs(sk, m), [0.8], "with its mouth open");
+        // (its first node is the mesh, and not a bone)
+        let bones = crate::pose::globals(sk, m, None).iter().skip(sk.node("Hips").unwrap()).map(|b| (world * *b).w_axis.truncate()).collect();
+        (g, model, bones)
+    }
+
+    #[test]
+    fn a_skeleton_falls_down_the_stairs() {
+        let (mut g, model, bones) = the_archer_of_the_walk_falls(PhysicsEngine::Rapier);
+        assert!(g.scene.get(model).unwrap().mesh.as_ref().unwrap().anim.limp.is_some());
+        // most falls end at the foot of the stairs, and some on the last steps (the walk is 2.5 m high)
+        for b in &bones {
+            assert!(b.y > -0.05 && b.y < 2.1 && (b.z + 17.0).abs() > 2.4 && (b.x + 15.8).abs() < 3.5, "{b}");
+        }
+        assert!(g.scene.find_by_name("Skeleton Archer 2").is_some(), "it lies there for a while");
+        g.run(3.0, &[], &[]);
+        assert!(g.scene.find_by_name("Skeleton Archer 2").is_none());
+    }
+
+    #[test]
+    fn without_rag_dolls_it_falls_where_it_stands() {
+        let (g, model, bones) = the_archer_of_the_walk_falls(PhysicsEngine::Classic);
+        let m = g.scene.get(model).unwrap().mesh.as_ref().unwrap();
+        assert!(m.anim.limp.is_none() && m.animation == "Die");
+        assert!(bones.iter().all(|b| b.y > 2.3 && b.y < 3.6), "{bones:?}");
+    }
+
+    #[test]
+    fn the_knight_climbs_the_stairs_of_the_walk() {
+        let mut g = Game::start("climb");
+        g.foes("courtyard").into_iter().for_each(|id| g.scene.remove(id));
+        g.place_hero(-15.8, -10.0);
+        let mut high = 0f32;
+        for _ in 0..16 {
+            g.run(0.25, &[], &["w"]);
+            high = high.max(g.pos("Hero").y);
+        }
+        let at = g.pos("Hero");
+        assert!((high - 3.44).abs() < 0.12, "up to {high}");
+        assert!(at.y < 1.1 && at.z < -21.0 && (at.x + 15.8).abs() < 1.7, "and down on the other side: {at}");
     }
 
     #[test]
@@ -988,8 +1185,16 @@ mod tests {
     /// and the boss's finisher, from the gate to the victory, with no script errors.
     #[test]
     fn a_whole_game_from_the_gate_to_victory() {
+        from_the_gate_to_victory(Game::start("whole"));
+    }
+
+    #[test]
+    fn a_whole_game_in_the_classic_physics_of_older_projects() {
+        from_the_gate_to_victory(Game::start_in("whole_classic", PhysicsEngine::Classic));
+    }
+
+    fn from_the_gate_to_victory(mut g: Game) {
         use crate::rpg::Act;
-        let mut g = Game::start("whole");
         let mut deaths = 0;
         let mut skills_used = 0;
         let mut potions_drunk = 0;

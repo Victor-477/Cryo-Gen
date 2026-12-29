@@ -76,7 +76,8 @@ script Trooper {
                 hit.entity.send("hit", damage, hit.point)
                 fx.burst(hit.point, "sparks", 18, nil, hit.normal)
             } else {
-                // a bullet on a wall or the floor: sparks and a puff of dust off the surface
+                // a bullet on a wall or the floor: a hole, sparks and a puff of dust off the surface
+                fx.mark("hole", hit)
                 fx.burst(hit.point, "sparks", 8, nil, hit.normal)
                 fx.burst(hit.point + hit.normal * 0.05, "dust", 5, nil, hit.normal)
             }
@@ -117,6 +118,8 @@ script Trooper {
         ammo = magazine
         reserve = max(reserve, 90)
         reloading = 0
+        gun.rotation = gun_tilt      // (killed while reloading: the rifle was tilted)
+        hands.animate("Idle", 1, true)
         dead = false
         safe = 2.5
         global.hero_alive = true
@@ -163,7 +166,7 @@ script Trooper {
         if not dead and input.mouse_locked {
             // Options > Mouse sensitivity and Invert look (File > Game menus > Options)
             let sens = sensitivity * option("sensitivity", 1)
-            let flip = 1
+            var flip = 1
             if option("invert_y", false) {
                 flip = -1
             }

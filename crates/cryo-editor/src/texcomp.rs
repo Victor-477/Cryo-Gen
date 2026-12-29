@@ -89,11 +89,55 @@ impl GpuTexture {
     }
 }
 
-/// What a texture is used for, which decides its format.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+/// What a texture is used for, which decides its format and how its smaller versions are made.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Kind {
     Color,
     Normal,
+    /// The colour of something solid, with holes where it is clear. The smaller versions say how
+    /// much of each pixel is not a hole.
+    Holes,
+    /// The colour of something see-through, with parts clearer than others.
+    Clear,
+}
+
+impl Kind {
+    /// The same use, without what a picture does not need: one that is not clear anywhere is only
+    /// a colour.
+    pub fn of(self, rgba: &[u8]) -> Kind {
+        let under = match self {
+            Kind::Holes => HOLE,
+            Kind::Clear => 255.0,
+            _ => return self,
+        };
+        if rgba.chunks_exact(4).any(|p| (p[3] as f32) < under) { self } else { Kind::Color }
+    }
+}
+
+/// A picture compressed ahead of time.
+pub struct Ready {
+    /// What it was asked for, and what it turned out to be (see `Kind::of`).
+    pub asked: Kind,
+    pub kind: Kind,
+    pub packed: std::sync::Arc<GpuTexture>,
+}
+
+/// Compresses a picture before the card asks for it: that takes time, and other threads have it.
+pub fn make_ready(t: &crate::assets::TextureData, asked: Kind) {
+    let whole = t.width > 0 && t.rgba.len() == t.width as usize * t.height as usize * 4;
+    if t.gpu.is_some() || !enabled() || !whole || !is_worth(t.width, t.height) {
+        return;
+    }
+    let kind = asked.of(&t.rgba);
+    let packed = std::sync::Arc::new(compressed_for(&t.rgba, t.width, t.height, kind));
+    if let Ok(mut ready) = t.ready.lock() {
+        *ready = Some(Ready { asked, kind, packed });
+    }
+}
+
+/// Whether a picture is large enough for compressing it to matter.
+pub fn is_worth(w: u32, h: u32) -> bool {
+    w.min(h) >= 64
 }
 
 /// Formats the graphics card can draw directly.
@@ -134,36 +178,94 @@ pub fn enabled() -> bool {
     *ON.get_or_init(|| std::env::var("CRYO_TEX_COMPRESS").map(|v| v != "0").unwrap_or(true))
 }
 
-/// Mip levels by averaging 2x2 pixels, full size first.
-pub fn mip_chain(rgba: &[u8], w: u32, h: u32) -> Vec<(u32, u32, Vec<u8>)> {
-    let mut out = vec![(w, h, rgba.to_vec())];
+/// Alpha (0 to 255) under which a picture opens holes in something solid: 0.3 in the shaders.
+pub const HOLE: f32 = 0.3 * 255.0;
+
+/// A picture and its smaller versions, each made of the averages of 2x2 pixels of the one before.
+pub fn mip_chain(rgba: &[u8], w: u32, h: u32, kind: Kind) -> Vec<(u32, u32, Vec<u8>)> {
+    let airy = matches!(kind, Kind::Holes | Kind::Clear);
+    let mut picture = rgba.to_vec();
+    // how much there is of each pixel
+    let first: Vec<u8> = match kind {
+        Kind::Holes => covered(&mut picture, w as usize, h as usize),
+        _ => rgba.chunks_exact(4).map(|p| p[3]).collect(),
+    };
+    let mut out = vec![(w, h, picture)];
     let (mut cw, mut ch) = (w, h);
     while cw > 1 || ch > 1 {
         let (nw, nh) = ((cw / 2).max(1), (ch / 2).max(1));
         let src = &out.last().unwrap().2;
-        let mut dst = vec![0u8; (nw * nh * 4) as usize];
-        for y in 0..nh {
-            for x in 0..nw {
-                let mut acc = [0u32; 4];
-                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                    let sx = (x * 2 + dx).min(cw - 1);
-                    let sy = (y * 2 + dy).min(ch - 1);
-                    let i = ((sy * cw + sx) * 4) as usize;
-                    for c in 0..4 {
-                        acc[c] += src[i + c] as u32;
-                    }
-                }
-                let o = ((y * nw + x) * 4) as usize;
-                for c in 0..4 {
-                    dst[o + c] = ((acc[c] + 2) / 4) as u8;
-                }
+        let mut dst = Vec::with_capacity((nw * nh * 4) as usize);
+        for i in 0..nw * nh {
+            let (x, y) = (i % nw * 2, i / nw * 2);
+            let (mut rgb, mut shares, mut alpha) = ([0; 3], 0, 0);
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let i = ((y + dy).min(ch - 1) * cw + (x + dx).min(cw - 1)) as usize;
+                let a = if out.len() == 1 { first[i] } else { src[i * 4 + 3] } as u32;
+                // what is not seen does not mix with the rest: many programs save it black
+                let share = if airy { a * 64 + 1 } else { 1 };
+                (0..3).for_each(|c| rgb[c] += src[i * 4 + c] as u32 * share);
+                (shares, alpha) = (shares + share, alpha + a);
             }
+            dst.extend(rgb.map(|c| ((c + shares / 2) / shares) as u8));
+            dst.push(((alpha + 2) / 4) as u8);
         }
         out.push((nw, nh, dst));
-        cw = nw;
-        ch = nh;
+        (cw, ch) = (nw, nh);
+    }
+    if airy {
+        spread(&mut out, kind);
     }
     out
+}
+
+/// How much of each pixel is not a hole (0 to 255), with the picture as the graphics card smooths
+/// it when it is seen from near. The holes beside something get its colour.
+fn covered(rgba: &mut [u8], w: usize, h: usize) -> Vec<u8> {
+    let mut out = vec![0; w * h];
+    for (i, part) in out.iter_mut().enumerate() {
+        let (x, y) = (i % w, i / w);
+        let places = [y + h - 1, y, y + 1].map(|y| [x + w - 1, x, x + 1].map(|x| (y % h * w + x % w) * 4));
+        let around = places.map(|row| row.map(|p| rgba[p + 3] as f32));
+        let solid: Vec<usize> = places.into_iter().flatten().filter(|p| rgba[p + 3] as f32 >= HOLE).collect();
+        if solid.len() == 9 {
+            *part = 255;
+        }
+        if solid.is_empty() || solid.len() == 9 {
+            continue;
+        }
+        // 16 places in the pixel, each between four of the pixels around
+        let over = |k: usize| {
+            let (dx, dy) = ((k % 4) as f32 * 0.25 - 0.375, (k / 4) as f32 * 0.25 - 0.375);
+            let row = |r: [f32; 3]| r[1] + (if dx < 0.0 { r[0] } else { r[2] } - r[1]) * dx.abs();
+            let (here, next) = (row(around[1]), row(around[if dy < 0.0 { 0 } else { 2 }]));
+            here + (next - here) * dy.abs() >= HOLE
+        };
+        *part = ((0..16).filter(|k| over(*k)).count() * 255 / 16) as u8;
+        if around[1][1] < HOLE {
+            for c in 0..3 {
+                rgba[i * 4 + c] = (solid.iter().map(|p| rgba[p + c] as usize).sum::<usize>() / solid.len()) as u8;
+            }
+        }
+    }
+    out
+}
+
+/// Gives what is clear the colour of what is around it, taken from the smaller versions: it is not
+/// seen, but the card mixes it into the edges.
+fn spread(levels: &mut [(u32, u32, Vec<u8>)], kind: Kind) {
+    for i in (0..levels.len() - 1).rev() {
+        let (big, small) = levels.split_at_mut(i + 1);
+        let ((w, _, px), (sw, sh, less)) = (&mut big[i], &small[0]);
+        let unseen = if i == 0 && kind == Kind::Holes { HOLE } else { 8.0 };
+        for (j, p) in px.chunks_exact_mut(4).enumerate() {
+            if (p[3] as f32) < unseen {
+                let (x, y) = ((j as u32 % *w / 2).min(*sw - 1), (j as u32 / *w / 2).min(*sh - 1));
+                let k = (y * *sw + x) as usize * 4;
+                p[..3].copy_from_slice(&less[k..k + 3]);
+            }
+        }
+    }
 }
 
 /// Picks the format for a picture: BC5 for normal maps, BC3 when any pixel is see-through,
@@ -180,7 +282,7 @@ pub fn format_for(rgba: &[u8], kind: Kind) -> Bc {
 }
 
 /// Compresses every mip level (fast fit: good enough for textures, quick enough to do on load).
-pub fn compress(rgba: &[u8], w: u32, h: u32, format: Bc) -> GpuTexture {
+pub fn compress(rgba: &[u8], w: u32, h: u32, kind: Kind, format: Bc) -> GpuTexture {
     let tf = match format {
         Bc::Bc1 => texpresso::Format::Bc1,
         Bc::Bc3 => texpresso::Format::Bc3,
@@ -191,7 +293,7 @@ pub fn compress(rgba: &[u8], w: u32, h: u32, format: Bc) -> GpuTexture {
     };
     let format = if format == Bc::Bc7 { Bc::Bc3 } else { format };
     let params = texpresso::Params { algorithm: texpresso::Algorithm::RangeFit, ..Default::default() };
-    let levels = mip_chain(rgba, w, h)
+    let levels = mip_chain(rgba, w, h, kind)
         .into_iter()
         .map(|(lw, lh, px)| {
             let mut out = vec![0u8; tf.compressed_size(lw as usize, lh as usize)];
@@ -204,8 +306,16 @@ pub fn compress(rgba: &[u8], w: u32, h: u32, format: Bc) -> GpuTexture {
 
 /// The compressed form of a plain picture, from the cache when it was done before.
 pub fn compressed_for(rgba: &[u8], w: u32, h: u32, kind: Kind) -> GpuTexture {
+    compressed_as(rgba, w, h, kind, format_for(rgba, kind))
+}
+
+/// The same, in a format that is not the usual one for what it is.
+pub fn compressed_as(rgba: &[u8], w: u32, h: u32, kind: Kind, format: Bc) -> GpuTexture {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     (w, h, kind, 2u8).hash(&mut hasher);
+    if format != format_for(rgba, kind) {
+        format.code().hash(&mut hasher);
+    }
     rgba.hash(&mut hasher);
     let key = format!("{:016x}.bct", hasher.finish());
     let file = cache_dir().map(|d| d.join(&key));
@@ -214,7 +324,7 @@ pub fn compressed_for(rgba: &[u8], w: u32, h: u32, kind: Kind) -> GpuTexture {
             return t;
         }
     }
-    let t = compress(rgba, w, h, format_for(rgba, kind));
+    let t = compress(rgba, w, h, kind, format);
     if let Some(f) = &file {
         if let Some(dir) = f.parent() {
             std::fs::create_dir_all(dir).ok();
@@ -311,7 +421,7 @@ fn split_levels(format: Bc, data: &[u8], w: u32, h: u32, count: u32) -> Vec<(u32
 
 /// A `.dds` file: BC1/DXT1, BC3/DXT5, BC4, BC5 or BC7, with its mip levels.
 pub fn load_dds(bytes: &[u8]) -> Result<GpuTexture, String> {
-    let dds = ddsfile::Dds::read(std::io::Cursor::new(bytes)).map_err(|e| format!("invalid DDS ({e})"))?;
+    let dds = ddsfile::Dds::read(std::io::Cursor::new(bytes)).map_err(|e| tr!("invalid DDS ({e})", "DDS inválido ({e})"))?;
     use ddsfile::{D3DFormat, DxgiFormat};
     let format = if let Some(f) = dds.get_dxgi_format() {
         match f {
@@ -320,7 +430,7 @@ pub fn load_dds(bytes: &[u8]) -> Result<GpuTexture, String> {
             DxgiFormat::BC4_Typeless | DxgiFormat::BC4_UNorm => Bc::Bc4,
             DxgiFormat::BC5_Typeless | DxgiFormat::BC5_UNorm => Bc::Bc5,
             DxgiFormat::BC7_Typeless | DxgiFormat::BC7_UNorm | DxgiFormat::BC7_UNorm_sRGB => Bc::Bc7,
-            other => return Err(format!("DDS format {other:?} is not supported (use BC1, BC3, BC4, BC5 or BC7)")),
+            other => return Err(tr!("DDS format {other:?} is not supported (use BC1, BC3, BC4, BC5 or BC7)", "o formato DDS {other:?} não é aceito (use BC1, BC3, BC4, BC5 ou BC7)")),
         }
     } else {
         match dds.get_d3d_format() {
@@ -331,15 +441,15 @@ pub fn load_dds(bytes: &[u8]) -> Result<GpuTexture, String> {
                 match &cc.to_le_bytes() {
                     b"ATI1" | b"BC4U" => Bc::Bc4,
                     b"ATI2" | b"BC5U" => Bc::Bc5,
-                    _ => return Err("this DDS is not block-compressed (use BC1, BC3, BC4, BC5 or BC7)".into()),
+                    _ => return Err(tr!("this DDS is not block-compressed (use BC1, BC3, BC4, BC5 or BC7)", "este DDS não é comprimido em blocos (use BC1, BC3, BC4, BC5 ou BC7)")),
                 }
             }
         }
     };
-    let data = dds.get_data(0).map_err(|e| format!("invalid DDS ({e})"))?;
+    let data = dds.get_data(0).map_err(|e| tr!("invalid DDS ({e})", "DDS inválido ({e})"))?;
     let levels = split_levels(format, data, dds.get_width(), dds.get_height(), dds.get_num_mipmap_levels());
     if levels.is_empty() {
-        return Err("the DDS file is cut short".into());
+        return Err(tr!("the DDS file is cut short", "o arquivo DDS está incompleto"));
     }
     Ok(GpuTexture { format, levels })
 }
@@ -347,10 +457,10 @@ pub fn load_dds(bytes: &[u8]) -> Result<GpuTexture, String> {
 /// A `.ktx2` file in a BC format, plain or Zstandard-compressed. (Basis Universal files need
 /// transcoding, which is not supported: save them as BC7 or BC3 in the texture tool.)
 pub fn load_ktx2(bytes: &[u8]) -> Result<GpuTexture, String> {
-    let r = ktx2::Reader::new(bytes).map_err(|e| format!("invalid KTX2 ({e:?})"))?;
+    let r = ktx2::Reader::new(bytes).map_err(|e| tr!("invalid KTX2 ({e:?})", "KTX2 inválido ({e:?})"))?;
     let h = r.header();
     let Some(vk) = h.format else {
-        return Err("Basis Universal KTX2 files are not supported yet: export the texture as BC7, BC3 or BC1".into());
+        return Err(tr!("Basis Universal KTX2 files are not supported yet: export the texture as BC7, BC3 or BC1", "arquivos KTX2 com Basis Universal ainda não são aceitos: exporte a textura como BC7, BC3 ou BC1"));
     };
     use ktx2::Format as F;
     let format = match vk {
@@ -359,35 +469,35 @@ pub fn load_ktx2(bytes: &[u8]) -> Result<GpuTexture, String> {
         F::BC4_UNORM_BLOCK => Bc::Bc4,
         F::BC5_UNORM_BLOCK => Bc::Bc5,
         F::BC7_UNORM_BLOCK | F::BC7_SRGB_BLOCK => Bc::Bc7,
-        other => return Err(format!("KTX2 format {} is not supported (use BC1, BC3, BC4, BC5 or BC7)", other.value())),
+        other => return Err(tr!("KTX2 format {} is not supported (use BC1, BC3, BC4, BC5 or BC7)", "o formato KTX2 {} não é aceito (use BC1, BC3, BC4, BC5 ou BC7)", other.value())),
     };
     let zstd = match h.supercompression_scheme {
         None => false,
         Some(s) if s == ktx2::SupercompressionScheme::Zstandard => true,
-        Some(_) => return Err("only plain or Zstandard KTX2 files are supported".into()),
+        Some(_) => return Err(tr!("only plain or Zstandard KTX2 files are supported", "só são aceitos arquivos KTX2 sem compressão extra ou com Zstandard")),
     };
     let (mut w, mut hgt) = (h.pixel_width.max(1), h.pixel_height.max(1));
     let mut levels = vec![];
     for level in r.levels() {
         let data = if zstd {
             use std::io::Read;
-            let mut dec = ruzstd::decoding::StreamingDecoder::new(level.data).map_err(|e| format!("invalid KTX2 data ({e})"))?;
+            let mut dec = ruzstd::decoding::StreamingDecoder::new(level.data).map_err(|e| tr!("invalid KTX2 data ({e})", "dados inválidos no KTX2 ({e})"))?;
             let mut out = vec![];
-            dec.read_to_end(&mut out).map_err(|e| format!("invalid KTX2 data ({e})"))?;
+            dec.read_to_end(&mut out).map_err(|e| tr!("invalid KTX2 data ({e})", "dados inválidos no KTX2 ({e})"))?;
             out
         } else {
             level.data.to_vec()
         };
         let size = format.level_size(w, hgt);
         if data.len() < size {
-            return Err("the KTX2 file is cut short".into());
+            return Err(tr!("the KTX2 file is cut short", "o arquivo KTX2 está incompleto"));
         }
         levels.push((w, hgt, data[..size].to_vec()));
         w = (w / 2).max(1);
         hgt = (hgt / 2).max(1);
     }
     if levels.is_empty() {
-        return Err("the KTX2 file has no pictures".into());
+        return Err(tr!("the KTX2 file has no pictures", "o arquivo KTX2 não tem imagens"));
     }
     Ok(GpuTexture { format, levels })
 }
@@ -419,7 +529,7 @@ pub fn write_dds(t: &GpuTexture) -> Result<Vec<u8>, String> {
     let all: Vec<u8> = t.levels.iter().flat_map(|l| l.2.iter().copied()).collect();
     let data = dds.get_mut_data(0).map_err(|e| e.to_string())?;
     if data.len() != all.len() {
-        return Err(format!("DDS size mismatch ({} vs {})", data.len(), all.len()));
+        return Err(tr!("the DDS has another size ({} instead of {})", "o DDS ficou com outro tamanho ({} em vez de {})", data.len(), all.len()));
     }
     data.copy_from_slice(&all);
     let mut out = vec![];
@@ -449,7 +559,7 @@ mod tests {
         assert_eq!(format_for(&px, Kind::Color), Bc::Bc1);
         assert_eq!(format_for(&picture(w, h, true), Kind::Color), Bc::Bc3);
         assert_eq!(format_for(&px, Kind::Normal), Bc::Bc5);
-        let t = compress(&px, w, h, Bc::Bc1);
+        let t = compress(&px, w, h, Kind::Color, Bc::Bc1);
         assert_eq!(t.levels.len(), 7, "64x32 down to 1x1");
         assert_eq!(t.levels[0].2.len(), 16 * 8 * 8, "8 bytes per 4x4 block");
         assert_eq!(t.levels[0].2.len() * 8, px.len(), "BC1 is 8x smaller than plain pixels");
@@ -479,6 +589,29 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    #[test]
+    fn smaller_versions_of_a_net_are_as_dense_and_as_bright_as_it() {
+        // wires two pixels wide at every sixteen, and black where there are none
+        let (side, wire) = (64, [200, 180, 160]);
+        let there = |i: u32| i % side % 16 < 2 || i / side % 16 < 2;
+        let px: Vec<u8> = (0..side * side).flat_map(|i| if there(i) { [wire[0], wire[1], wire[2], 255] } else { [0; 4] }).collect();
+        // (cut where the card's smoothing falls under 0.3, holes are a little smaller)
+        for (kind, dense) in [(Kind::Clear, 0.234), (Kind::Holes, 0.278)] {
+            let levels = mip_chain(&px, side, side, kind);
+            assert_eq!(levels.len(), 7);
+            for (w, h, level) in &levels[1..] {
+                let seen = level.chunks_exact(4).map(|p| p[3] as f32 / 255.0).sum::<f32>() / (w * h) as f32;
+                assert!((seen - dense).abs() < 0.02, "{kind:?} {w}: {seen}");
+            }
+            for (w, _, level) in &levels {
+                let dark = level.chunks_exact(4).find(|p| (0..3).any(|c| p[c].abs_diff(wire[c]) > 2));
+                assert_eq!(dark, None, "{kind:?} {w}: the black of the holes is mixed in");
+            }
+            let same = levels[0].2.chunks_exact(4).zip(px.chunks_exact(4)).all(|(a, b)| a[3] == b[3]);
+            assert!(same, "what is a hole from near stays one");
+        }
+    }
+
     /// A minimal `.ktx2` holding one BC1 level, plain or Zstandard-compressed.
     fn ktx2_file(level: &[u8], w: u32, h: u32, zstd: bool) -> Vec<u8> {
         let data = if zstd { ruzstd::encoding::compress_to_vec(level, ruzstd::encoding::CompressionLevel::Fastest) } else { level.to_vec() };
@@ -505,7 +638,7 @@ mod tests {
     #[test]
     fn ktx2_files_load_plain_and_zstd() {
         let (w, h) = (16, 16);
-        let t = compress(&picture(w, h, false), w, h, Bc::Bc1);
+        let t = compress(&picture(w, h, false), w, h, Kind::Color, Bc::Bc1);
         for zstd in [false, true] {
             let k = load_ktx2(&ktx2_file(&t.levels[0].2, w, h, zstd)).unwrap_or_else(|e| panic!("zstd {zstd}: {e}"));
             assert_eq!(k.format, Bc::Bc1);

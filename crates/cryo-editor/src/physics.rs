@@ -4,7 +4,7 @@
 //! Bodies marked "can rotate" also spin, roll and tip over; static bodies may use the
 //! triangles of their model as the collider.
 
-use crate::scene::{BodyKind, ColliderShape, Scene};
+use crate::scene::{BodyKind, ColliderShape, Entity, Scene};
 use crate::terrain::Heightfield;
 use glam::{Mat3, Mat4, Quat, Vec3};
 use std::sync::Arc;
@@ -13,10 +13,48 @@ use std::sync::Arc;
 enum Col {
     Box { half: Vec3 },
     Sphere { r: f32 },
-    /// Triangles in world space.
-    Mesh { tris: Vec<[Vec3; 3]> },
+    Mesh(Arc<WorldMesh>),
     /// A terrain's height field, with the terrain's world matrix and its inverse.
     Height { field: Arc<Heightfield>, world: Mat4, inv: Mat4 },
+    /// The trunks of what grows on that terrain.
+    Trunks { field: Arc<Heightfield>, world: Mat4, inv: Mat4 },
+}
+
+/// The triangles of a collider in world space, and the box they fit in.
+struct WorldMesh {
+    tris: Vec<[Vec3; 3]>,
+    lo: Vec3,
+    hi: Vec3,
+}
+
+pub type Tris = Vec<[Vec3; 3]>;
+
+thread_local! {
+    /// The last world-space triangles of each entity: what does not move is not worked out again
+    /// for every ray and every step.
+    static MESHES: std::cell::RefCell<std::collections::HashMap<u64, (std::sync::Weak<Tris>, Mat4, Arc<WorldMesh>)>> = Default::default();
+}
+
+fn world_mesh(id: u64, tris: &Arc<Tris>, world: Mat4) -> Arc<WorldMesh> {
+    MESHES.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some((of, at, mesh)) = cache.get(&id) {
+            if *at == world && std::ptr::eq(of.as_ptr(), Arc::as_ptr(tris)) {
+                return mesh.clone();
+            }
+        }
+        let moved: Tris = tris.iter().map(|t| t.map(|v| world.transform_point3(v))).collect();
+        let points = || moved.iter().flatten().copied();
+        let mesh = Arc::new(WorldMesh {
+            lo: points().fold(Vec3::INFINITY, Vec3::min),
+            hi: points().fold(Vec3::NEG_INFINITY, Vec3::max),
+            tris: moved,
+        });
+        // (models that are gone are forgotten)
+        cache.retain(|_, (of, _, _)| of.strong_count() > 0);
+        cache.insert(id, (Arc::downgrade(tris), world, mesh.clone()));
+        mesh
+    })
 }
 
 struct Body {
@@ -35,51 +73,64 @@ struct Body {
     parent_inv: Mat4,
 }
 
+/// The middle and half the size of what an entity collides with, in its own space.
+pub fn collider_box(e: &Entity) -> (Vec3, Vec3) {
+    e.mesh.as_ref().map_or((Vec3::ZERO, Vec3::splat(0.5)), |m| m.local_bounds())
+}
+
 fn gather(scene: &Scene) -> Vec<Body> {
     scene
         .entities
         .iter()
         .enumerate()
-        .filter_map(|(idx, e)| {
-            let p = e.physics.as_ref()?;
-            if !scene.is_visible(e.id) {
-                return None;
-            }
-            let world = scene.world_matrix(e.id);
-            if world.determinant().abs() < 1e-9 {
-                return None;
-            }
-            let (scale, rot, _) = world.to_scale_rotation_translation();
-            let (center, base) = match &e.mesh {
-                Some(m) => m.local_bounds(),
-                None => (Vec3::ZERO, Vec3::splat(0.5)),
-            };
-            let half = base * scale.abs();
-            let col = match (p.collider, &p.mesh) {
-                (ColliderShape::Sphere, _) => Col::Sphere { r: half.max_element() },
-                (ColliderShape::Mesh, _) if p.kind == BodyKind::Static && p.terrain.is_some() => {
-                    Col::Height { field: p.terrain.clone().unwrap(), world, inv: world.inverse() }
-                }
-                (ColliderShape::Mesh, Some(tris)) if p.kind == BodyKind::Static => Col::Mesh {
-                    tris: tris.iter().map(|t| t.map(|v| world.transform_point3(v))).collect(),
-                },
-                _ => Col::Box { half },
-            };
-            let parent = scene.parent_matrix(e.id);
-            Some(Body {
-                idx,
-                id: e.id,
-                pos: world.transform_point3(center),
-                rot,
-                aligned: rot.abs_diff_eq(Quat::IDENTITY, 1e-4) || rot.abs_diff_eq(-Quat::IDENTITY, 1e-4),
-                col,
-                dynamic: p.kind == BodyKind::Dynamic,
-                trigger: p.is_trigger,
-                spin: p.can_rotate && p.kind == BodyKind::Dynamic && !p.is_trigger,
-                parent_inv: if e.parent.is_some() { parent.inverse() } else { Mat4::IDENTITY },
-            })
+        .flat_map(|(idx, e)| {
+            let body = body_of(scene, idx, e);
+            let trunks = body.as_ref().and_then(Body::trunks);
+            [body, trunks].into_iter().flatten()
         })
         .collect()
+}
+
+fn body_of(scene: &Scene, idx: usize, e: &Entity) -> Option<Body> {
+    let p = e.physics.as_ref().filter(|p| !p.fallen)?;
+    if !scene.is_visible(e.id) {
+        return None;
+    }
+    let world = scene.world_matrix(e.id);
+    let world_inv = crate::scene::inverse_of(world)?;
+    let (scale, rot, _) = world.to_scale_rotation_translation();
+    let (center, base) = collider_box(e);
+    let half = base * scale.abs();
+    let col = match (p.collider, &p.mesh) {
+        (ColliderShape::Sphere, _) => Col::Sphere { r: half.max_element() },
+        (ColliderShape::Mesh, _) if p.kind == BodyKind::Static && p.terrain.is_some() => {
+            Col::Height { field: p.terrain.clone().unwrap(), world, inv: world_inv }
+        }
+        (ColliderShape::Mesh, Some(tris)) if p.kind == BodyKind::Static => Col::Mesh(world_mesh(e.id, tris, world)),
+        _ => Col::Box { half },
+    };
+    Some(Body {
+        idx,
+        id: e.id,
+        pos: world.transform_point3(center),
+        rot,
+        aligned: rot.abs_diff_eq(Quat::IDENTITY, 1e-4) || rot.abs_diff_eq(-Quat::IDENTITY, 1e-4),
+        col,
+        dynamic: p.kind == BodyKind::Dynamic,
+        trigger: p.is_trigger,
+        spin: p.can_rotate && p.kind == BodyKind::Dynamic && !p.is_trigger,
+        parent_inv: scene.parent_inverse(e.id)?,
+    })
+}
+
+impl Body {
+    /// The trunks on a terrain, which touch things by themselves: what stands on the ground may
+    /// have one beside it.
+    fn trunks(&self) -> Option<Body> {
+        let Col::Height { field, world, inv } = &self.col else { return None };
+        let (field, world, inv) = (field.clone(), *world, *inv);
+        (!field.trunks.all.is_empty()).then_some(Body { col: Col::Trunks { field, world, inv }, ..*self })
+    }
 }
 
 fn sign(v: f32) -> f32 {
@@ -151,11 +202,13 @@ fn obb(a: &Body, ha: Vec3, b: &Body, hb: Vec3) -> Option<(Vec3, f32)> {
 /// Returns (normal pointing from B to A, depth) if they overlap.
 fn overlap(a: &Body, b: &Body) -> Option<(Vec3, f32)> {
     match (&a.col, &b.col) {
-        (Col::Mesh { .. } | Col::Height { .. }, Col::Mesh { .. } | Col::Height { .. }) => None,
+        (Col::Mesh(_) | Col::Height { .. } | Col::Trunks { .. }, Col::Mesh(_) | Col::Height { .. } | Col::Trunks { .. }) => None,
         (Col::Height { field, world, inv }, _) => height_overlap(field, world, inv, b).map(|(n, d)| (-n, d)),
         (_, Col::Height { field, world, inv }) => height_overlap(field, world, inv, a),
-        (Col::Mesh { tris }, _) => mesh_overlap(tris, b).map(|(n, d)| (-n, d)),
-        (_, Col::Mesh { tris }) => mesh_overlap(tris, a),
+        (Col::Trunks { field, world, inv }, _) => trunk_overlap(field, world, inv, b).map(|(n, d)| (-n, d)),
+        (_, Col::Trunks { field, world, inv }) => trunk_overlap(field, world, inv, a),
+        (Col::Mesh(mesh), _) => mesh_overlap(mesh, b).map(|(n, d)| (-n, d)),
+        (_, Col::Mesh(mesh)) => mesh_overlap(mesh, a),
         (Col::Box { half: ha }, Col::Box { half: hb }) => {
             let (ha, hb) = (*ha, *hb);
             if a.aligned && b.aligned {
@@ -231,18 +284,73 @@ fn height_overlap(field: &Heightfield, world: &Mat4, inv: &Mat4, body: &Body) ->
     (pen > 0.0).then_some((n, pen))
 }
 
+/// Deepest contact between the trunks on a terrain and a box or sphere. The normal points from the
+/// trunk towards the body.
+fn trunk_overlap(field: &Heightfield, world: &Mat4, inv: &Mat4, body: &Body) -> Option<(Vec3, f32)> {
+    let inverse = body.rot.inverse();
+    let (reach, half) = match &body.col {
+        Col::Sphere { r } => (*r, Vec3::splat(*r)),
+        Col::Box { half } => (half.length(), *half),
+        _ => return None,
+    };
+    let round = matches!(body.col, Col::Sphere { .. });
+    let (q, scale) = (inv.transform_point3(body.pos), inv.x_axis.truncate().length());
+    let mut best: Option<(Vec3, f32)> = None;
+    for t in field.trunks.around(q.x, q.z, reach * scale) {
+        let (foot, top) = (world.transform_point3(t.foot), world.transform_point3(t.foot + Vec3::Y * t.tall));
+        let radius = t.radius / scale.max(1e-6);
+        // the point of its middle that is nearest to the body, and the point of the body nearest to it
+        let up = (top - foot).normalize_or(Vec3::Y);
+        let along = (body.pos - foot).dot(up).clamp(0.0, foot.distance(top));
+        let middle = foot + up * along;
+        let local = inverse * (middle - body.pos);
+        let near = if round { Vec3::ZERO } else { body.rot * local.clamp(-half, half) };
+        let way = body.pos + near - middle;
+        let flat = way - up * way.dot(up);
+        let (away, room) = (flat.length(), if round { reach + radius } else { radius });
+        let mut hit = if away > 1e-4 {
+            (flat / away, room - away)
+        } else {
+            // the middle of the trunk is inside of the box: out through its nearest side
+            let sides = [Vec3::X, Vec3::Z].map(|a| (body.rot * a, a.dot(half) - a.dot(local).abs(), a.dot(local)));
+            let (axis, deep, side) = if sides[0].1 < sides[1].1 { sides[0] } else { sides[1] };
+            (axis * -sign(side), deep + radius)
+        };
+        // what lands on its top stands there
+        let low = match &body.col {
+            Col::Sphere { r } => *r,
+            _ => (0..3).map(|i| Mat3::from_quat(body.rot).col(i).dot(up).abs() * half[i]).sum(),
+        };
+        let above = (body.pos - foot).dot(up) - low;
+        let sunk = foot.distance(top) - above;
+        if sunk <= 0.0 || (body.pos - foot).dot(up) + low <= 0.0 {
+            continue;
+        }
+        if sunk < hit.1 {
+            hit = (up, sunk);
+        }
+        if hit.1 > 0.0 && best.is_none_or(|b| hit.1 > b.1) {
+            best = Some(hit);
+        }
+    }
+    best
+}
+
 /// Deepest contact between a triangle mesh and a box or sphere.
 /// The normal points from the mesh towards the body.
-fn mesh_overlap(tris: &[[Vec3; 3]], body: &Body) -> Option<(Vec3, f32)> {
+fn mesh_overlap(mesh: &WorldMesh, body: &Body) -> Option<(Vec3, f32)> {
     let reach = match &body.col {
         Col::Sphere { r } => *r,
         Col::Box { half } => half.length(),
-        Col::Mesh { .. } | Col::Height { .. } => return None,
+        Col::Mesh(_) | Col::Height { .. } | Col::Trunks { .. } => return None,
     };
     let (lo, hi) = (body.pos - Vec3::splat(reach), body.pos + Vec3::splat(reach));
+    if mesh.lo.cmpgt(hi).any() || mesh.hi.cmplt(lo).any() {
+        return None;
+    }
     let inv = body.rot.inverse();
     let mut best: Option<(Vec3, f32)> = None;
-    for t in tris {
+    for t in &mesh.tris {
         let (tmin, tmax) = (t[0].min(t[1]).min(t[2]), t[0].max(t[1]).max(t[2]));
         if tmin.cmpgt(hi).any() || tmax.cmplt(lo).any() {
             continue;
@@ -253,7 +361,7 @@ fn mesh_overlap(tris: &[[Vec3; 3]], body: &Body) -> Option<(Vec3, f32)> {
                 let local = t.map(|v| inv * (v - body.pos));
                 box_triangle(*half, &local).map(|(n, d)| (body.rot * n, d))
             }
-            Col::Mesh { .. } | Col::Height { .. } => None,
+            Col::Mesh(_) | Col::Height { .. } | Col::Trunks { .. } => None,
         };
         if let Some((n, d)) = hit {
             if best.map(|(_, bd)| d > bd).unwrap_or(true) {
@@ -379,7 +487,7 @@ fn support_point(b: &Body, normal: Vec3) -> Vec3 {
             }
             sum / n
         }
-        Col::Mesh { .. } | Col::Height { .. } => b.pos,
+        Col::Mesh(_) | Col::Height { .. } | Col::Trunks { .. } => b.pos,
     }
 }
 
@@ -391,7 +499,7 @@ fn inverse_inertia(b: &Body) -> Mat3 {
             let s = *half * 2.0;
             Vec3::new(s.y * s.y + s.z * s.z, s.x * s.x + s.z * s.z, s.x * s.x + s.y * s.y) / 12.0
         }
-        Col::Mesh { .. } | Col::Height { .. } => Vec3::ONE,
+        Col::Mesh(_) | Col::Height { .. } | Col::Trunks { .. } => Vec3::ONE,
     };
     let r = Mat3::from_quat(b.rot);
     r * Mat3::from_diagonal(Vec3::ONE / local.max(Vec3::splat(1e-5))) * r.transpose()
@@ -460,33 +568,171 @@ fn sphere_box(sp: Vec3, r: f32, bx: &Body, half: Vec3) -> Option<(Vec3, f32)> {
     }
 }
 
-/// The first solid collider a ray meets: (entity, distance, surface normal).
-/// Triggers and the `ignore` entity are skipped; so is a box the ray starts inside.
-/// A solid, unmoving collider in world space (what navigation is baked from).
+/// What a body stands on. When it moves between two steps (by a script, a cutscene, the object it is
+/// inside of or something under it), the body goes along.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ground {
+    pub id: u64,
+    /// Where it was in the last step.
+    place: Vec3,
+    turn: Quat,
+    /// Where the body was.
+    body: Vec3,
+    /// How fast it took the body along (not known in its first step on it).
+    pub speed: Option<Vec3>,
+}
+
+/// Farther than this in one step, things were put elsewhere and did not move there.
+const JUMP: f32 = 2.0;
+
+impl Ground {
+    fn new(scene: &Scene, id: u64, body: Vec3, speed: Option<Vec3>) -> Ground {
+        let (_, turn, place) = scene.world_matrix(id).to_scale_rotation_translation();
+        Ground { id, place, turn, body, speed }
+    }
+
+    /// How it takes along something with its feet at `feet`: how far, and how much it turns it
+    /// around the vertical.
+    fn way(&self, scene: &Scene, feet: Vec3) -> Option<(Vec3, f32)> {
+        scene.get(self.id)?.physics.as_ref().filter(|p| p.carries)?;
+        let (_, turn, place) = scene.world_matrix(self.id).to_scale_rotation_translation();
+        if (turn, place) == (self.turn, self.place) {
+            return Some((Vec3::ZERO, 0.0));
+        }
+        let turned = turn * self.turn.inverse();
+        let way = place + turned * (feet - self.place) - feet;
+        (way.length() < JUMP).then(|| (way, 2.0 * turned.y.atan2(turned.w)))
+    }
+}
+
+/// Along the ground only: what jumps from a lift does not go higher because it was rising.
+fn level(v: Vec3) -> Vec3 {
+    Vec3::new(v.x, 0.0, v.z)
+}
+
+/// Where the body of an entity starts at the bottom.
+fn feet(scene: &Scene, e: &Entity) -> Option<Vec3> {
+    let p = e.physics.as_ref()?;
+    let world = scene.world_matrix(e.id);
+    let (scale, rot, _) = world.to_scale_rotation_translation();
+    let (center, base) = collider_box(e);
+    let half = base * scale.abs();
+    let reach = match p.collider {
+        ColliderShape::Sphere => half.max_element(),
+        _ => (0..3).map(|i| (rot * Vec3::AXES[i]).y.abs() * half[i]).sum(),
+    };
+    Some(world.transform_point3(center) - Vec3::Y * reach)
+}
+
+/// How the ground takes a body along in this step. From then on the speed of the body is the one it
+/// has over that ground. Who lands does not slip: whoever came straight down stands still there, and
+/// so does who jumped from it and still has its speed.
+pub fn ride(scene: &mut Scene, id: u64, dt: f32) -> (Vec3, f32) {
+    let still = (Vec3::ZERO, 0.0);
+    let Some(e) = scene.get(id) else { return still };
+    let Some(ground) = e.physics.as_ref().and_then(|p| p.ground) else { return still };
+    let here = scene.world_matrix(id).w_axis.truncate();
+    let way = feet(scene, e).filter(|_| here.distance(ground.body) < JUMP).and_then(|feet| ground.way(scene, feet));
+    let Some(p) = scene.get_mut(id).and_then(|e| e.physics.as_mut()) else { return still };
+    let Some((way, yaw)) = way else {
+        p.ground = None;
+        return still;
+    };
+    let speed = way / dt;
+    let over = level(p.velocity - speed);
+    if ground.speed.is_none() && over.length() < level(p.velocity).length() {
+        p.velocity -= level(speed);
+    }
+    p.ground = Some(Ground { speed: Some(speed), ..ground });
+    (way, yaw)
+}
+
+/// Writes down what a body stands on at the end of a step. What it leaves goes on giving it the
+/// speed it had: who jumps from a platform lands on the same spot of it.
+pub fn stand(scene: &mut Scene, id: u64, on: Option<u64>) {
+    let Some(before) = scene.get(id).and_then(|e| e.physics.as_ref()).map(|p| p.ground) else { return };
+    if before.is_none() && on.is_none() {
+        return;
+    }
+    let here = scene.world_matrix(id).w_axis.truncate();
+    let same = before.filter(|g| Some(g.id) == on);
+    let ground = on.map(|on| Ground::new(scene, on, here, same.and_then(|g| g.speed)));
+    let Some(p) = scene.get_mut(id).and_then(|e| e.physics.as_mut()) else { return };
+    if let (Some(left), None) = (before.and_then(|g| g.speed), same) {
+        p.velocity += level(left);
+    }
+    p.ground = ground;
+}
+
+/// Takes along what stands on things that moved since the last step, from the bottom up: what
+/// stands on something that is taken along goes too.
+fn carry(scene: &mut Scene, dt: f32) {
+    let mut riders: Vec<(f32, u64)> = scene
+        .entities
+        .iter()
+        .filter(|e| e.physics.as_ref().is_some_and(|p| p.kind == BodyKind::Dynamic && p.ground.is_some()))
+        .map(|e| (scene.world_matrix(e.id).w_axis.y, e.id))
+        .collect();
+    riders.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (_, id) in riders {
+        let (way, yaw) = ride(scene, id, dt);
+        if way == Vec3::ZERO {
+            continue;
+        }
+        let (_, rot, pos) = scene.world_matrix(id).to_scale_rotation_translation();
+        // (what cannot turn keeps the rotation that scripts give it)
+        let turns = scene.get(id).and_then(|e| e.physics.as_ref()).is_some_and(|p| p.can_rotate);
+        let rot = if turns { Quat::from_rotation_y(yaw) * rot } else { rot };
+        scene.set_world_pose(id, pos + way, rot);
+    }
+}
+
+/// A solid, unmoving collider in the world (what navigation is baked from).
 pub enum StaticShape {
     Box { center: Vec3, rot: Quat, half: Vec3 },
     Sphere { center: Vec3, r: f32 },
-    Tris(Vec<[Vec3; 3]>),
+    /// Triangles, in the space of their entity.
+    Tris { mesh: Arc<Tris>, world: Mat4 },
+    /// A terrain, and the trunks that grow on it.
     Height { field: Arc<Heightfield>, world: Mat4, inv: Mat4 },
 }
 
-/// Every static, solid (not trigger) collider of the scene, with its entity.
-pub fn static_shapes(scene: &Scene) -> Vec<(u64, StaticShape)> {
-    gather(scene)
-        .into_iter()
-        .filter(|b| !b.dynamic && !b.trigger)
-        .map(|b| {
-            let shape = match b.col {
-                Col::Box { half } => StaticShape::Box { center: b.pos, rot: b.rot, half },
-                Col::Sphere { r } => StaticShape::Sphere { center: b.pos, r },
-                Col::Mesh { tris } => StaticShape::Tris(tris),
-                Col::Height { field, world, inv } => StaticShape::Height { field, world, inv },
-            };
-            (b.id, shape)
-        })
-        .collect()
+/// Where a static, solid (not trigger) collider is, or `None` for what is something else.
+fn still(scene: &Scene, e: &Entity) -> Option<Mat4> {
+    e.physics.as_ref().filter(|p| p.kind == BodyKind::Static && !p.is_trigger && !p.fallen)?;
+    scene.is_visible(e.id).then(|| scene.world_matrix(e.id))
 }
 
+/// The static, solid collider of an entity.
+pub fn static_shape(scene: &Scene, e: &Entity) -> Option<StaticShape> {
+    let world = still(scene, e)?;
+    let inv = crate::scene::inverse_of(world)?;
+    let p = e.physics.as_ref()?;
+    let (scale, rot, _) = world.to_scale_rotation_translation();
+    let (center, base) = collider_box(e);
+    let (center, half) = (world.transform_point3(center), base * scale.abs());
+    Some(match (p.collider, &p.mesh, &p.terrain) {
+        (ColliderShape::Sphere, _, _) => StaticShape::Sphere { center, r: half.max_element() },
+        (ColliderShape::Mesh, _, Some(field)) => StaticShape::Height { field: field.clone(), world, inv },
+        (ColliderShape::Mesh, Some(mesh), _) => StaticShape::Tris { mesh: mesh.clone(), world },
+        _ => StaticShape::Box { center, rot, half },
+    })
+}
+
+/// A number that changes when `static_shape` does (by more than a millimetre).
+pub fn static_mark(scene: &Scene, e: &Entity) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let world = still(scene, e)?;
+    let p = e.physics.as_ref()?;
+    let (center, base) = collider_box(e);
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    world.to_cols_array().into_iter().chain(center.to_array()).chain(base.to_array()).for_each(|v| ((v * 1000.0).round() as i64).hash(&mut h));
+    (p.collider as u8, p.mesh.as_ref().map(|m| Arc::as_ptr(m) as usize), p.terrain.as_ref().map(|t| Arc::as_ptr(t) as usize)).hash(&mut h);
+    Some(h.finish())
+}
+
+/// The first solid collider a ray meets: (entity, distance, surface normal).
+/// Triggers and the `ignore` entity are skipped; so is a box the ray starts inside.
 pub fn raycast(scene: &Scene, origin: Vec3, dir: Vec3, max: f32, ignore: Option<u64>) -> Option<(u64, f32, Vec3)> {
     RayWorld::new(scene).cast(origin, dir, max, ignore.as_slice())
 }
@@ -596,9 +842,25 @@ fn ray_body(b: &Body, origin: Vec3, d: Vec3, max: f32) -> Option<(f32, Vec3)> {
                 (t0, b.rot * n)
             })
         }
-        Col::Mesh { tris } => {
+        Col::Mesh(mesh) => {
+            // the box around it first
+            let (a, c) = ((mesh.lo - origin) / d, (mesh.hi - origin) / d);
+            let (mut t0, mut t1) = (0.0f32, max);
+            for i in 0..3 {
+                if d[i] == 0.0 {
+                    if origin[i] < mesh.lo[i] || origin[i] > mesh.hi[i] {
+                        return None;
+                    }
+                    continue;
+                }
+                t0 = t0.max(a[i].min(c[i]));
+                t1 = t1.min(a[i].max(c[i]));
+            }
+            if t0 > t1 + 1e-3 {
+                return None;
+            }
             let mut nearest: Option<(f32, Vec3)> = None;
-            for t in tris {
+            for t in &mesh.tris {
                 let (e1, e2) = (t[1] - t[0], t[2] - t[0]);
                 let p = d.cross(e2);
                 let det = e1.dot(p);
@@ -629,6 +891,15 @@ fn ray_body(b: &Body, origin: Vec3, d: Vec3, max: f32) -> Option<(f32, Vec3)> {
             let n = (inv.transpose().transform_vector3(field.normal(lp.x, lp.z))).normalize_or(Vec3::Y);
             Some((t, n))
         }
+        Col::Trunks { field, inv, .. } => {
+            let (lo, ld) = (inv.transform_point3(origin), inv.transform_vector3(d));
+            let scale = ld.length();
+            if scale < 1e-7 {
+                return None;
+            }
+            let (t, n) = field.trunks.raycast(lo, ld / scale, max * scale)?;
+            Some((t / scale, inv.transpose().transform_vector3(n).normalize_or(Vec3::Y)))
+        }
     }
 }
 
@@ -645,90 +916,25 @@ impl RayWorld {
 
     /// Like `raycast`, ignoring several entities.
     pub fn cast(&self, origin: Vec3, dir: Vec3, max: f32, ignore: &[u64]) -> Option<(u64, f32, Vec3)> {
-    let d = dir.normalize_or_zero();
-    if d == Vec3::ZERO {
-        return None;
-    }
-    let mut best: Option<(u64, f32, Vec3)> = None;
-    for b in &self.bodies {
-        if b.trigger || ignore.contains(&b.id) {
-            continue;
+        let d = dir.normalize_or_zero();
+        if d == Vec3::ZERO {
+            return None;
         }
-        let hit = match &b.col {
-            Col::Sphere { r } => {
-                let oc = origin - b.pos;
-                let half_b = oc.dot(d);
-                let disc = half_b * half_b - (oc.length_squared() - r * r);
-                let t = -half_b - disc.max(0.0).sqrt();
-                (disc >= 0.0 && t >= 0.0).then(|| (t, (origin + d * t - b.pos).normalize_or(Vec3::Y)))
+        let mut best: Option<(u64, f32, Vec3)> = None;
+        for b in &self.bodies {
+            if b.trigger || ignore.contains(&b.id) {
+                continue;
             }
-            Col::Box { half } => {
-                let inv = b.rot.inverse();
-                let (o, dl) = (inv * (origin - b.pos), inv * d);
-                let (mut t0, mut t1, mut axis) = (f32::NEG_INFINITY, f32::INFINITY, 0);
-                let mut miss = false;
-                for i in 0..3 {
-                    if dl[i].abs() < 1e-7 {
-                        miss |= o[i].abs() > half[i];
-                        continue;
-                    }
-                    let (a, c) = ((-half[i] - o[i]) / dl[i], (half[i] - o[i]) / dl[i]);
-                    let (near, far) = (a.min(c), a.max(c));
-                    if near > t0 {
-                        t0 = near;
-                        axis = i;
-                    }
-                    t1 = t1.min(far);
+            if let Some((t, n)) = ray_body(b, origin, d, max) {
+                if t <= max && best.map(|h| t < h.1).unwrap_or(true) {
+                    best = Some((b.id, t, n));
                 }
-                (!miss && t0 <= t1 && t0 >= 0.0).then(|| {
-                    let mut n = Vec3::ZERO;
-                    n[axis] = -sign(dl[axis]);
-                    (t0, b.rot * n)
-                })
-            }
-            Col::Mesh { tris } => {
-                let mut nearest: Option<(f32, Vec3)> = None;
-                for t in tris {
-                    // Moller-Trumbore
-                    let (e1, e2) = (t[1] - t[0], t[2] - t[0]);
-                    let p = d.cross(e2);
-                    let det = e1.dot(p);
-                    if det.abs() < 1e-8 {
-                        continue;
-                    }
-                    let s = origin - t[0];
-                    let u = s.dot(p) / det;
-                    let q = s.cross(e1);
-                    let v = d.dot(q) / det;
-                    let dist = e2.dot(q) / det;
-                    if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && dist >= 0.0 && nearest.map(|n| dist < n.0).unwrap_or(true) {
-                        let n = e1.cross(e2).normalize_or(Vec3::Y);
-                        nearest = Some((dist, if n.dot(d) > 0.0 { -n } else { n }));
-                    }
-                }
-                nearest
-            }
-            Col::Height { field, inv, .. } => {
-                let (o, dl) = (inv.transform_point3(origin), inv.transform_vector3(d));
-                let len = dl.length().max(1e-9);
-                field.raycast(o, dl / len, max * len).map(|t| {
-                    let p = o + dl / len * t;
-                    let n = (Mat3::from_mat4(*inv).transpose() * field.normal(p.x, p.z)).normalize_or(Vec3::Y);
-                    (t / len, n)
-                })
-            }
-        };
-        if let Some((t, n)) = hit {
-            if t <= max && best.map(|h| t < h.1).unwrap_or(true) {
-                best = Some((b.id, t, n));
             }
         }
-    }
-    best
+        best
     }
 }
 
-/// Advances the simulation and returns the contacts found.
 /// One touch between two entities. `normal` points from `b` towards `a`.
 #[derive(Clone, Copy, Debug)]
 pub struct Contact {
@@ -737,6 +943,7 @@ pub struct Contact {
     pub normal: Vec3,
 }
 
+/// Advances the simulation and returns the contacts found.
 pub fn step(scene: &mut Scene, dt: f32) -> Vec<Contact> {
     let mut contacts: Vec<Contact> = vec![];
     let dt = dt.min(1.0 / 20.0);
@@ -749,6 +956,8 @@ pub fn step(scene: &mut Scene, dt: f32) -> Vec<Contact> {
             p.grounded = false;
         }
     }
+    carry(scene, dt);
+    let mut stands: std::collections::HashMap<u64, u64> = Default::default();
 
     let mut seen_contacts: std::collections::HashSet<(u64, u64)> = std::collections::HashSet::new();
     for _ in 0..SUB {
@@ -774,8 +983,10 @@ pub fn step(scene: &mut Scene, dt: f32) -> Vec<Contact> {
             .filter(|(_, e)| e.parent.is_some())
             .filter_map(|(i, e)| {
                 let p = e.physics.as_ref()?;
-                (p.kind == BodyKind::Dynamic)
-                    .then(|| (i, scene.parent_matrix(e.id).inverse().transform_vector3(p.velocity * h)))
+                if p.kind != BodyKind::Dynamic {
+                    return None;
+                }
+                Some((i, scene.parent_inverse(e.id)?.transform_vector3(p.velocity * h)))
             })
             .collect();
         for (i, d) in moved {
@@ -810,7 +1021,7 @@ pub fn step(scene: &mut Scene, dt: f32) -> Vec<Contact> {
             .map(|b| match &b.col {
                 Col::Box { half } => half.length(),
                 Col::Sphere { r } => *r,
-                Col::Mesh { .. } | Col::Height { .. } => f32::INFINITY,
+                Col::Mesh(_) | Col::Height { .. } | Col::Trunks { .. } => f32::INFINITY,
             })
             .collect();
         let mut bounded: Vec<(f32, f32, usize)> = Vec::with_capacity(bodies.len());
@@ -877,6 +1088,16 @@ pub fn step(scene: &mut Scene, dt: f32) -> Vec<Contact> {
             }
             if bodies[i].trigger || bodies[j].trigger {
                 continue;
+            }
+            for (me, on, n) in [(i, j, n), (j, i, -n)] {
+                if bodies[me].dynamic && n.y > 0.6 {
+                    // (of all that it touches, what it stood on already goes first)
+                    let before = scene.entities[bodies[me].idx].physics.as_ref().and_then(|p| p.ground);
+                    let place = stands.entry(bodies[me].id).or_insert(bodies[on].id);
+                    if before.is_some_and(|g| g.id == bodies[on].id) {
+                        *place = bodies[on].id;
+                    }
+                }
             }
             let (wi, wj) = match (bodies[i].dynamic, bodies[j].dynamic) {
                 (true, true) => (0.5, 0.5),
@@ -945,6 +1166,10 @@ pub fn step(scene: &mut Scene, dt: f32) -> Vec<Contact> {
             }
         }
     }
+    let movers: Vec<u64> = scene.entities.iter().filter(|e| e.physics.as_ref().is_some_and(|p| p.kind == BodyKind::Dynamic)).map(|e| e.id).collect();
+    for id in movers {
+        stand(scene, id, stands.get(&id).copied());
+    }
     contacts
 }
 
@@ -952,6 +1177,133 @@ pub fn step(scene: &mut Scene, dt: f32) -> Vec<Contact> {
 mod tests {
     use super::*;
     use crate::scene::{Physics, Shape};
+
+    /// A platform 6 m wide, with its top at the height 0, and someone one metre away from its middle.
+    struct Ride {
+        s: Scene,
+        rapier: Option<crate::physics_rapier::RapierWorld>,
+        platform: u64,
+        rider: u64,
+    }
+
+    impl Ride {
+        /// One with each physics.
+        fn both() -> [Ride; 2] {
+            [false, true].map(|rapier| {
+                let mut s = Scene::empty();
+                let mut body = |shape, at, scale, kind| {
+                    let id = s.add_mesh(shape);
+                    let e = s.get_mut(id).unwrap();
+                    (e.position, e.scale, e.physics) = (at, scale, Some(Physics::new(kind, ColliderShape::Box)));
+                    id
+                };
+                let platform = body(Shape::Cube, Vec3::new(0.0, -0.25, 0.0), Vec3::new(6.0, 0.5, 6.0), BodyKind::Static);
+                let rider = body(Shape::Capsule, Vec3::new(1.0, 1.0, 0.0), Vec3::ONE, BodyKind::Dynamic);
+                s.get_mut(rider).unwrap().physics.as_mut().unwrap().character = true;
+                let mut r = Ride { s, rapier: rapier.then(Default::default), platform, rider };
+                r.steps(60, |_, _| {});
+                assert!(r.body().grounded && r.body().ground.unwrap().id == platform);
+                r
+            })
+        }
+
+        /// Steps of 1/60 s, before each of which `change` gets the platform and the time.
+        fn steps(&mut self, count: usize, change: impl Fn(&mut Entity, f32)) {
+            for i in 1..=count {
+                change(self.s.get_mut(self.platform).unwrap(), i as f32 / 60.0);
+                match &mut self.rapier {
+                    Some(w) => w.step(&mut self.s, 1.0 / 60.0),
+                    None => step(&mut self.s, 1.0 / 60.0),
+                };
+            }
+        }
+
+        fn body(&mut self) -> &mut Physics {
+            self.s.get_mut(self.rider).unwrap().physics.as_mut().unwrap()
+        }
+
+        /// Where the rider is, seen from the platform.
+        fn place(&self) -> Vec3 {
+            let p = self.s.get(self.platform).unwrap();
+            p.rotation_quat().inverse() * (self.s.get(self.rider).unwrap().position - p.position)
+        }
+    }
+
+    #[test]
+    fn moving_ground_takes_along_what_stands_on_it() {
+        for (i, mut r) in Ride::both().into_iter().enumerate() {
+            let start = r.place();
+            // to the side and back, up and down, around itself, and leaning a little
+            let ways: [fn(&mut Entity, f32); 4] = [
+                |e, t| e.position.x = 4.0 * (1.0 - (t * 2.0).cos()),
+                |e, t| e.position.y = -0.25 + 3.0 * (1.0 - (t * 2.0).cos()),
+                |e, t| e.rotation.y = 90.0 * t,
+                |e, t| e.rotation.z = 10.0 * (t * 2.0).sin(),
+            ];
+            // (in the simple physics, boxes slip down whatever leans)
+            for (w, way) in ways.into_iter().enumerate().take(if i == 0 { 3 } else { 4 }) {
+                let mut worst = 0.0f32;
+                for part in 0..63 {
+                    r.steps(3, |e, t| way(e, t + part as f32 * 0.05));
+                    worst = worst.max(r.place().distance(start));
+                    assert!(r.body().grounded, "physics {i}, way {w}: in the air");
+                }
+                assert!(worst < if w == 3 { 0.2 } else { 0.05 }, "physics {i}, way {w}: {worst} m away from its place");
+                r.steps(1, |e, _| (e.position, e.rotation) = (Vec3::new(0.0, -0.25, 0.0), Vec3::ZERO));
+                r.steps(30, |_, _| {});
+            }
+        }
+    }
+
+    #[test]
+    fn who_jumps_from_a_platform_lands_on_the_same_spot() {
+        for (i, mut r) in Ride::both().into_iter().enumerate() {
+            let start = r.place();
+            r.steps(30, |e, _| e.position.x += 0.05);
+            r.body().velocity.y = 5.0;
+            r.steps(2, |e, _| e.position.x += 0.05);
+            let v = r.body().velocity;
+            assert!(!r.body().grounded && r.body().ground.is_none() && (v.x - 3.0).abs() < 0.05 && v.y < 5.0, "physics {i}: {v}");
+            r.steps(90, |e, _| e.position.x += 0.05);
+            assert!(r.body().grounded && r.body().velocity.x.abs() < 0.05, "physics {i}");
+            assert!(r.place().distance(start) < 0.1, "physics {i}: from {start} to {}", r.place());
+        }
+    }
+
+    #[test]
+    fn a_platform_that_is_put_elsewhere_or_carries_nothing_leaves_its_rider() {
+        for (i, mut r) in Ride::both().into_iter().enumerate() {
+            let at = |r: &Ride| r.s.get(r.rider).unwrap().position;
+            let start = at(&r);
+            r.steps(1, |e, _| e.position.x += 20.0);
+            assert!(level(at(&r) - start).length() < 0.01, "physics {i}: {}", at(&r));
+            r.steps(1, |e, _| e.position.x -= 20.0);
+            r.steps(30, |_, _| {});
+            r.s.get_mut(r.platform).unwrap().physics.as_mut().unwrap().carries = false;
+            r.steps(30, |e, _| e.position.x += 0.03);
+            assert!(level(at(&r) - start).length() < 0.05 && r.body().grounded, "physics {i}: {}", at(&r));
+        }
+    }
+
+    #[test]
+    fn walls_stop_who_is_taken_along_and_push_who_stands_in_their_way() {
+        for (i, mut r) in Ride::both().into_iter().enumerate() {
+            let wall = r.s.add_mesh(Shape::Cube);
+            let e = r.s.get_mut(wall).unwrap();
+            (e.position, e.scale) = (Vec3::new(3.0, 2.0, 0.0), Vec3::new(1.0, 4.0, 8.0));
+            e.physics = Some(Physics::new(BodyKind::Static, ColliderShape::Box));
+            r.steps(60, |e, _| e.position.x += 0.04);
+            let at = r.s.get(r.rider).unwrap().position;
+            assert!((1.9..2.05).contains(&at.x), "physics {i}: carried to {at}");
+            // now the wall comes, two metres in a second
+            for _ in 0..60 {
+                r.s.get_mut(wall).unwrap().position.x -= 2.0 / 60.0;
+                r.steps(1, |_, _| {});
+            }
+            let at = r.s.get(r.rider).unwrap().position;
+            assert!((-0.2..0.1).contains(&at.x), "physics {i}: pushed to {at}");
+        }
+    }
 
     #[test]
     fn cube_falls_and_rests_on_ground() {
@@ -1075,7 +1427,7 @@ mod tests {
         // a valley 40 m across: a V along X, 0 m at x = 0 rising 0.4 m per metre
         let (cols, rows) = (41, 41);
         let heights = (0..rows).flat_map(|_| (0..cols).map(|c| (c as f32 - 20.0).abs() * 0.4)).collect();
-        let field = std::sync::Arc::new(Heightfield { cols, rows, size: glam::Vec2::new(40.0, 40.0), heights });
+        let field = std::sync::Arc::new(Heightfield { cols, rows, size: glam::Vec2::new(40.0, 40.0), heights, trunks: Default::default() });
         let ground = s.add_empty("Terrain");
         let mut p = Physics::new(BodyKind::Static, ColliderShape::Mesh);
         p.terrain = Some(field);
@@ -1102,6 +1454,27 @@ mod tests {
         assert_eq!(id, ground);
         assert!((10.0 - t - 1.0).abs() < 0.05, "{t}");
         assert!(n.x < -0.3 && n.y > 0.8, "faces back down the slope: {n:?}");
+    }
+
+    #[test]
+    fn a_model_that_moves_or_changes_takes_its_collider_along() {
+        let floor = |y: f32| std::sync::Arc::new(vec![[Vec3::new(-1.0, y, -1.0), Vec3::new(-1.0, y, 1.0), Vec3::new(1.0, y, 0.0)]]);
+        let mut s = Scene::empty();
+        let id = s.add_empty("Level");
+        let mut p = Physics::new(BodyKind::Static, ColliderShape::Mesh);
+        p.mesh = Some(floor(0.0));
+        s.get_mut(id).unwrap().physics = Some(p);
+        let down = |s: &Scene, x: f32| raycast(s, Vec3::new(x, 5.0, 0.0), Vec3::NEG_Y, 100.0, None).map(|h| h.1);
+        assert_eq!(down(&s, 0.0), Some(5.0));
+        assert_eq!(down(&s, 9.0), None);
+        s.get_mut(id).unwrap().position = Vec3::new(9.0, 1.0, 0.0);
+        assert_eq!(down(&s, 9.0), Some(4.0));
+        assert_eq!(down(&s, 0.0), None);
+        s.get_mut(id).unwrap().physics.as_mut().unwrap().mesh = Some(floor(2.0));
+        assert_eq!(down(&s, 9.0), Some(2.0));
+        // from inside its box, and along a flat one
+        assert!(raycast(&s, Vec3::new(8.9, 3.0, 0.0), Vec3::NEG_Y, 1.0, None).is_some());
+        assert!(raycast(&s, Vec3::new(0.0, 3.5, 0.0), Vec3::new(9.0, -0.5, 0.0), 100.0, None).is_some());
     }
 
     #[test]

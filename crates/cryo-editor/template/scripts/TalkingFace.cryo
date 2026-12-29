@@ -1,0 +1,33 @@
+// A face that looks at the player and speaks when they come near. What it says is the clip "Speech"
+// of the Timeline: a sound, subtitles, and the morphs that move its mouth.
+script TalkingFace {
+    prop near: num = 8
+    var told = false
+
+    // the player of this scene, or nil
+    fn listener() {
+        let players = scene.tagged("player")
+        if len(players) > 0 { return players[0] }
+        return scene.find("Player")
+    }
+
+    on start() {
+        self.ik_look(listener())
+    }
+
+    on update(dt) {
+        if told { return }
+        let who = listener()
+        if who == nil or self.distance_to(who) < near {
+            told = true
+            anim.play("Speech")
+        }
+    }
+
+    // the clips of the model move the mouth again
+    on animation_end(name) {
+        if name == "Speech" {
+            for morph in self.morphs() { self.set_morph(morph, nil, 0.3) }
+        }
+    }
+}

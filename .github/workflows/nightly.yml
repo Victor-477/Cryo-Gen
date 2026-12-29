@@ -1,0 +1,20 @@
+name: Nightly
+
+# Random walks through the editor and an example game, with new seeds every night. A failure
+# here is a crash a user could run into: its seed is in the log (see scripts/random-walks.sh).
+
+on:
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+
+jobs:
+  walks:
+    name: Random walks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux dependencies (audio & gamepad)
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev
+      - uses: Swatinem/rust-cache@v2
+      - run: bash scripts/random-walks.sh 24 2000

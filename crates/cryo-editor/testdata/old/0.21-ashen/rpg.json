@@ -1,0 +1,496 @@
+{
+  "enabled": true,
+  "items": [
+    {
+      "id": "potion",
+      "name": "Healing Draught",
+      "description": "Restores 45 health. Q drinks one in battle.",
+      "icon": "textures/icons/potion.png",
+      "color": [
+        170,
+        150,
+        110
+      ],
+      "stack": 10,
+      "slot": "",
+      "consumable": true,
+      "stats": {}
+    },
+    {
+      "id": "ember_shard",
+      "name": "Ember Shard",
+      "description": "A sliver of the keep's cursed fire. The dead carry them.",
+      "icon": "textures/icons/ember_shard.png",
+      "color": [
+        170,
+        150,
+        110
+      ],
+      "stack": 99,
+      "slot": "",
+      "consumable": false,
+      "stats": {}
+    },
+    {
+      "id": "rusted_sword",
+      "name": "Rusted Sword",
+      "description": "It has seen better centuries.",
+      "icon": "textures/icons/rusted_sword.png",
+      "color": [
+        170,
+        150,
+        110
+      ],
+      "stack": 1,
+      "slot": "weapon",
+      "consumable": false,
+      "stats": {}
+    },
+    {
+      "id": "knight_blade",
+      "name": "Knight's Blade",
+      "description": "Taken from the Bone Brute. Still sharp.",
+      "icon": "textures/icons/knight_blade.png",
+      "color": [
+        170,
+        150,
+        110
+      ],
+      "stack": 1,
+      "slot": "weapon",
+      "consumable": false,
+      "stats": {
+        "damage": 8.0
+      }
+    },
+    {
+      "id": "warden_cleaver",
+      "name": "Warden's Cleaver",
+      "description": "The Ashen Warden's own blade, warm to the touch.",
+      "icon": "textures/icons/warden_cleaver.png",
+      "color": [
+        170,
+        150,
+        110
+      ],
+      "stack": 1,
+      "slot": "weapon",
+      "consumable": false,
+      "stats": {
+        "damage": 16.0,
+        "stamina_regen": 4.0
+      }
+    },
+    {
+      "id": "padded_gambeson",
+      "name": "Padded Gambeson",
+      "description": "Quilted cloth. Better than nothing.",
+      "icon": "textures/icons/padded_gambeson.png",
+      "color": [
+        170,
+        150,
+        110
+      ],
+      "stack": 1,
+      "slot": "armor",
+      "consumable": false,
+      "stats": {
+        "armor": 2.0
+      }
+    },
+    {
+      "id": "iron_hauberk",
+      "name": "Iron Hauberk",
+      "description": "Rings of iron that turn a blade.",
+      "icon": "textures/icons/iron_hauberk.png",
+      "color": [
+        170,
+        150,
+        110
+      ],
+      "stack": 1,
+      "slot": "armor",
+      "consumable": false,
+      "stats": {
+        "armor": 6.0,
+        "max_health": 20.0
+      }
+    },
+    {
+      "id": "ember_ring",
+      "name": "Ember Ring",
+      "description": "Burns faintly. Blows land harder; breath comes easier.",
+      "icon": "textures/icons/ember_ring.png",
+      "color": [
+        170,
+        150,
+        110
+      ],
+      "stack": 1,
+      "slot": "trinket",
+      "consumable": false,
+      "stats": {
+        "damage": 4.0,
+        "stamina_regen": 6.0
+      }
+    },
+    {
+      "id": "ward_amulet",
+      "name": "Ward Amulet",
+      "description": "A charm against the restless dead.",
+      "icon": "textures/icons/ward_amulet.png",
+      "color": [
+        170,
+        150,
+        110
+      ],
+      "stack": 1,
+      "slot": "trinket",
+      "consumable": false,
+      "stats": {
+        "armor": 4.0
+      }
+    }
+  ],
+  "skills": [
+    {
+      "id": "whirlwind",
+      "name": "Whirlwind",
+      "description": "Spin with the blade out, striking everything around you.",
+      "icon": "textures/icons/whirlwind.png",
+      "color": [
+        200,
+        120,
+        60
+      ],
+      "cooldown": 8.0,
+      "cost": "30 stamina"
+    },
+    {
+      "id": "shield_bash",
+      "name": "Shield Bash",
+      "description": "Slam the shield into the foes in front: they reel, stunned.",
+      "icon": "textures/icons/shield_bash.png",
+      "color": [
+        200,
+        120,
+        60
+      ],
+      "cooldown": 6.0,
+      "cost": "20 stamina"
+    },
+    {
+      "id": "war_cry",
+      "name": "War Cry",
+      "description": "Your blows deal half again as much damage for 8 seconds.",
+      "icon": "textures/icons/war_cry.png",
+      "color": [
+        200,
+        120,
+        60
+      ],
+      "cooldown": 20.0,
+      "cost": ""
+    },
+    {
+      "id": "ember_burst",
+      "name": "Ember Burst",
+      "description": "The cursed fire bursts from you, burning all nearby.",
+      "icon": "textures/icons/ember_burst.png",
+      "color": [
+        200,
+        120,
+        60
+      ],
+      "cooldown": 14.0,
+      "cost": "25 stamina"
+    },
+    {
+      "id": "second_wind",
+      "name": "Second Wind",
+      "description": "Recover a third of your health at once.",
+      "icon": "textures/icons/second_wind.png",
+      "color": [
+        200,
+        120,
+        60
+      ],
+      "cooldown": 30.0,
+      "cost": ""
+    }
+  ],
+  "talents": [
+    {
+      "id": "keen_edge",
+      "name": "Keen Edge",
+      "description": "Every blow cuts deeper.",
+      "icon": "textures/icons/keen_edge.png",
+      "color": [
+        120,
+        160,
+        220
+      ],
+      "branch": 0,
+      "tier": 0,
+      "max_rank": 3,
+      "requires": [],
+      "level": 1,
+      "stats": {
+        "damage": 3.0
+      },
+      "skill": ""
+    },
+    {
+      "id": "t_whirlwind",
+      "name": "Whirlwind",
+      "description": "Learn to spin through a crowd.",
+      "icon": "textures/icons/whirlwind.png",
+      "color": [
+        120,
+        160,
+        220
+      ],
+      "branch": 0,
+      "tier": 1,
+      "max_rank": 1,
+      "requires": [
+        "keen_edge"
+      ],
+      "level": 2,
+      "stats": {},
+      "skill": "whirlwind"
+    },
+    {
+      "id": "executioner",
+      "name": "Executioner",
+      "description": "Heavy blows (right click) hit much harder.",
+      "icon": "textures/icons/executioner.png",
+      "color": [
+        120,
+        160,
+        220
+      ],
+      "branch": 0,
+      "tier": 2,
+      "max_rank": 2,
+      "requires": [
+        "t_whirlwind"
+      ],
+      "level": 4,
+      "stats": {
+        "heavy_bonus": 0.3
+      },
+      "skill": ""
+    },
+    {
+      "id": "t_war_cry",
+      "name": "War Cry",
+      "description": "A roar that sharpens every blow.",
+      "icon": "textures/icons/war_cry.png",
+      "color": [
+        120,
+        160,
+        220
+      ],
+      "branch": 0,
+      "tier": 3,
+      "max_rank": 1,
+      "requires": [
+        "executioner"
+      ],
+      "level": 6,
+      "stats": {},
+      "skill": "war_cry"
+    },
+    {
+      "id": "thick_hide",
+      "name": "Thick Hide",
+      "description": "More health.",
+      "icon": "textures/icons/thick_hide.png",
+      "color": [
+        120,
+        160,
+        220
+      ],
+      "branch": 1,
+      "tier": 0,
+      "max_rank": 3,
+      "requires": [],
+      "level": 1,
+      "stats": {
+        "max_health": 15.0
+      },
+      "skill": ""
+    },
+    {
+      "id": "t_shield_bash",
+      "name": "Shield Bash",
+      "description": "Turn the shield into a weapon.",
+      "icon": "textures/icons/shield_bash.png",
+      "color": [
+        120,
+        160,
+        220
+      ],
+      "branch": 1,
+      "tier": 1,
+      "max_rank": 1,
+      "requires": [
+        "thick_hide"
+      ],
+      "level": 2,
+      "stats": {},
+      "skill": "shield_bash"
+    },
+    {
+      "id": "iron_will",
+      "name": "Iron Will",
+      "description": "Blocking costs less stamina and stops more of the blow.",
+      "icon": "textures/icons/iron_will.png",
+      "color": [
+        120,
+        160,
+        220
+      ],
+      "branch": 1,
+      "tier": 2,
+      "max_rank": 2,
+      "requires": [
+        "t_shield_bash"
+      ],
+      "level": 4,
+      "stats": {
+        "armor": 1.0,
+        "guard": 0.25
+      },
+      "skill": ""
+    },
+    {
+      "id": "t_second_wind",
+      "name": "Second Wind",
+      "description": "Find strength when it is needed most.",
+      "icon": "textures/icons/second_wind.png",
+      "color": [
+        120,
+        160,
+        220
+      ],
+      "branch": 1,
+      "tier": 3,
+      "max_rank": 1,
+      "requires": [
+        "iron_will"
+      ],
+      "level": 6,
+      "stats": {},
+      "skill": "second_wind"
+    },
+    {
+      "id": "kindled",
+      "name": "Kindled",
+      "description": "Stamina returns faster.",
+      "icon": "textures/icons/kindled.png",
+      "color": [
+        120,
+        160,
+        220
+      ],
+      "branch": 2,
+      "tier": 0,
+      "max_rank": 3,
+      "requires": [],
+      "level": 1,
+      "stats": {
+        "stamina_regen": 5.0
+      },
+      "skill": ""
+    },
+    {
+      "id": "t_ember_burst",
+      "name": "Ember Burst",
+      "description": "Let the curse out, all at once.",
+      "icon": "textures/icons/ember_burst.png",
+      "color": [
+        120,
+        160,
+        220
+      ],
+      "branch": 2,
+      "tier": 1,
+      "max_rank": 1,
+      "requires": [
+        "kindled"
+      ],
+      "level": 3,
+      "stats": {},
+      "skill": "ember_burst"
+    },
+    {
+      "id": "ashen_blood",
+      "name": "Ashen Blood",
+      "description": "Each blow that lands heals you a little.",
+      "icon": "textures/icons/ashen_blood.png",
+      "color": [
+        120,
+        160,
+        220
+      ],
+      "branch": 2,
+      "tier": 2,
+      "max_rank": 2,
+      "requires": [
+        "t_ember_burst"
+      ],
+      "level": 5,
+      "stats": {
+        "lifesteal": 0.04
+      },
+      "skill": ""
+    }
+  ],
+  "branches": [
+    "Blade",
+    "Bulwark",
+    "Ember"
+  ],
+  "levels": {
+    "max_level": 10,
+    "xp_first": 120.0,
+    "growth": 1.4,
+    "points_per_level": 1,
+    "stats_per_level": {
+      "damage": 1.0,
+      "max_health": 8.0
+    }
+  },
+  "screens": {
+    "inventory_key": "i",
+    "talents_key": "t",
+    "slots": 24,
+    "bar_keys": [
+      "1",
+      "2",
+      "3",
+      "4"
+    ],
+    "sound_open": "sounds/rpg_book_open.ogg",
+    "sound_item": "sounds/rpg_handle_coins.ogg",
+    "sound_talent": "sounds/rpg_metal_latch.ogg",
+    "sound_level": "sounds/jingle_level_up.ogg"
+  },
+  "start_items": [
+    {
+      "id": "potion",
+      "count": 2
+    },
+    {
+      "id": "rusted_sword",
+      "count": 1
+    },
+    {
+      "id": "padded_gambeson",
+      "count": 1
+    }
+  ],
+  "start_skills": []
+}

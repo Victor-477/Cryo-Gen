@@ -19,7 +19,7 @@ pub const SOURCE_EXTS: &[&str] = &["mp4", "mov", "m4v", "webm", "mkv", "avi", "g
 pub const EXT: &str = "cryovid";
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-struct Header {
+pub struct Header {
     fps: f32,
     width: u32,
     height: u32,
@@ -38,23 +38,23 @@ pub struct Video {
 
 impl Video {
     pub fn open(path: &Path) -> Result<Video, String> {
-        let mut f = std::fs::File::open(path).map_err(|e| format!("could not open the video ({e})"))?;
+        let mut f = std::fs::File::open(path).map_err(|e| tr!("could not open the video ({e})", "não foi possível abrir o vídeo ({e})"))?;
         let mut magic = [0u8; 9];
-        f.read_exact(&mut magic).map_err(|_| "not a Cryo video".to_string())?;
+        f.read_exact(&mut magic).map_err(|e| tr!("could not open the video ({e})", "não foi possível abrir o vídeo ({e})"))?;
         if magic != MAGIC {
-            return Err("not a Cryo video (convert it with File > Import video)".into());
+            return Err(tr!("not a Cryo video (convert it with File > Import video)", "não é um vídeo da Cryo (converta com Arquivo > Importar vídeo)"));
         }
         let mut len = [0u8; 4];
         f.read_exact(&mut len).map_err(|e| e.to_string())?;
         let len = u32::from_le_bytes(len) as usize;
         if len > 64 << 20 {
-            return Err("the video's header is damaged".into());
+            return Err(tr!("the video's header is damaged", "o início do vídeo está danificado"));
         }
         let mut json = vec![0u8; len];
         f.read_exact(&mut json).map_err(|e| e.to_string())?;
-        let header: Header = serde_json::from_slice(&json).map_err(|e| format!("the video's header is damaged ({e})"))?;
+        let header: Header = serde_json::from_slice(&json).map_err(|e| tr!("the video's header is damaged ({e})", "o início do vídeo está danificado ({e})"))?;
         if header.frames.is_empty() || !(header.fps > 0.0) {
-            return Err("the video has no frames".into());
+            return Err(tr!("the video has no frames", "o vídeo não tem quadros"));
         }
         Ok(Video { path: path.to_path_buf(), header, data_start: (MAGIC.len() + 4 + len) as u64 })
     }
@@ -89,7 +89,7 @@ impl Video {
 
     /// One frame as RGBA pixels: (width, height, pixels).
     pub fn frame(&self, index: usize) -> Result<(u32, u32, Vec<u8>), String> {
-        let at = *self.header.frames.get(index).ok_or("no such frame")?;
+        let at = *self.header.frames.get(index).ok_or_else(|| tr!("the video has no such frame", "o vídeo não tem esse quadro"))?;
         let jpeg = self.blob(at)?;
         let img = image::load_from_memory_with_format(&jpeg, image::ImageFormat::Jpeg).map_err(|e| e.to_string())?.to_rgba8();
         Ok((img.width(), img.height(), img.into_raw()))
@@ -150,13 +150,13 @@ fn ffmpeg() -> Option<PathBuf> {
 }
 
 /// How to get ffmpeg, for the message shown when it is missing.
-pub fn ffmpeg_hint() -> &'static str {
+pub fn ffmpeg_hint() -> String {
     if cfg!(target_os = "macos") {
-        "install it with `brew install ffmpeg` (https://brew.sh)"
+        tr!("install it with `brew install ffmpeg` (https://brew.sh)", "instale com `brew install ffmpeg` (https://brew.sh)")
     } else if cfg!(target_os = "windows") {
-        "install it with `winget install ffmpeg`"
+        tr!("install it with `winget install ffmpeg`", "instale com `winget install ffmpeg`")
     } else {
-        "install it with your package manager, for example `sudo apt install ffmpeg`"
+        tr!("install it with your package manager, for example `sudo apt install ffmpeg`", "instale pelo gerenciador de pacotes, por exemplo `sudo apt install ffmpeg`")
     }
 }
 
@@ -172,8 +172,7 @@ pub fn import(source: &Path, dest: &Path) -> Result<(usize, f32), String> {
         if gif {
             return import_gif(source, dest);
         }
-        return Err(format!(
-            "converting this kind of video needs ffmpeg: {}. Without it you can import an animated GIF, or a folder of numbered pictures (PNG or JPEG, with an optional sound.wav) exported from any video editor.",
+        return Err(tr!("converting this kind of video needs ffmpeg: {}. Without it you can import an animated GIF, or a folder of numbered pictures (PNG or JPEG, with an optional sound.wav) exported from any video editor.", "converter este tipo de vídeo precisa do ffmpeg: {}. Sem ele dá para importar um GIF animado, ou uma pasta de imagens numeradas (PNG ou JPEG, com um sound.wav opcional) exportada de qualquer editor de vídeo.",
             ffmpeg_hint()
         ));
     };
@@ -187,7 +186,7 @@ pub fn import(source: &Path, dest: &Path) -> Result<(usize, f32), String> {
                 .arg(source)
                 .args(args)
                 .output()
-                .map_err(|e| format!("could not run ffmpeg ({e})"))
+                .map_err(|e| tr!("could not run ffmpeg ({e})", "não foi possível rodar o ffmpeg ({e})"))
         };
         let pattern = work.join("f_%06d.jpg");
         let out = run(&[
@@ -200,7 +199,7 @@ pub fn import(source: &Path, dest: &Path) -> Result<(usize, f32), String> {
             pattern.as_os_str(),
         ])?;
         if !out.status.success() {
-            return Err(format!("ffmpeg could not read the video: {}", String::from_utf8_lossy(&out.stderr).trim()));
+            return Err(tr!("ffmpeg could not read the video: {}", "o ffmpeg não conseguiu ler o vídeo: {}", String::from_utf8_lossy(&out.stderr).trim()));
         }
         let mut names: Vec<PathBuf> = std::fs::read_dir(&work)
             .map_err(|e| e.to_string())?
@@ -209,7 +208,7 @@ pub fn import(source: &Path, dest: &Path) -> Result<(usize, f32), String> {
             .collect();
         names.sort();
         if names.is_empty() {
-            return Err("the video has no picture".into());
+            return Err(tr!("the video has no picture", "o vídeo não tem imagem"));
         }
         let frames: Vec<Vec<u8>> = names.iter().map(|p| std::fs::read(p).map_err(|e| e.to_string())).collect::<Result<_, _>>()?;
         let first = image::load_from_memory(&frames[0]).map_err(|e| e.to_string())?;
@@ -249,10 +248,10 @@ fn to_jpeg(img: image::DynamicImage) -> Result<Vec<u8>, String> {
 pub fn import_gif(source: &Path, dest: &Path) -> Result<(usize, f32), String> {
     use image::AnimationDecoder;
     let file = std::io::BufReader::new(std::fs::File::open(source).map_err(|e| e.to_string())?);
-    let decoder = image::codecs::gif::GifDecoder::new(file).map_err(|e| format!("not a GIF ({e})"))?;
+    let decoder = image::codecs::gif::GifDecoder::new(file).map_err(|e| tr!("not a GIF ({e})", "não é um GIF ({e})"))?;
     let frames = decoder.into_frames().collect_frames().map_err(|e| e.to_string())?;
     if frames.is_empty() {
-        return Err("the GIF has no frames".into());
+        return Err(tr!("the GIF has no frames", "o GIF não tem quadros"));
     }
     let total: f32 = frames.iter().map(|f| { let (n, d) = f.delay().numer_denom_ms(); n as f32 / d.max(1) as f32 / 1000.0 }).sum();
     // GIFs often say 0 ms: browsers show those at 10 a second
@@ -282,7 +281,7 @@ pub fn import_frames(dir: &Path, dest: &Path, fps: f32) -> Result<(usize, f32), 
     }
     pictures.sort();
     if pictures.is_empty() {
-        return Err("the folder has no PNG or JPEG pictures".into());
+        return Err(tr!("the folder has no PNG or JPEG pictures", "a pasta não tem imagens PNG nem JPEG"));
     }
     let mut jpegs = Vec::with_capacity(pictures.len());
     for p in &pictures {

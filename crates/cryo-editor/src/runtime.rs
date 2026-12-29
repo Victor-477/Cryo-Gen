@@ -1,24 +1,35 @@
 //! Play mode: connects Cryo scripts to the scene (`self`, `input`, `scene`, `time` API).
 
+mod live;
+mod watch;
+pub use watch::{face, inside, read, same_face, Event, Motion, News, Screen};
+
+pub use live::{read_file, read_script, Breakpoints};
+
+use crate::texts::Table;
 use crate::anim::{Action, Playing};
-use crate::audio::Audio;
+use crate::api;
+use crate::areas::{Areas, Happened};
+use crate::audio::{Audio, Way};
+use crate::sound::change_way;
+use crate::decal::Decal;
 use crate::physics;
 use crate::qte::{Outcome, Qte, QteKind};
-use crate::scene::{BodyKind, ColliderShape, Physics, PropValue, Scene, Shape};
+use crate::scene::{BodyKind, ColliderShape, MeshRenderer, Physics, PropValue, Scene, Shape};
 use cryo_lang::{Host, Instance, Value};
-use glam::Vec3;
+use glam::{Mat4, Vec3};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LogLevel {
     Info,
     Warn,
     Error,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct LogLine {
     pub level: LogLevel,
     pub text: String,
@@ -28,7 +39,12 @@ pub fn log(logs: &mut Vec<LogLine>, level: LogLevel, text: impl Into<String>) {
     if logs.len() > 2000 {
         logs.drain(0..500);
     }
-    logs.push(LogLine { level, text: text.into() });
+    let text = text.into();
+    // (an exported game has no Console)
+    if std::env::var_os("CRYO_LOG").is_some_and(|v| v == "1") {
+        eprintln!("{text}");
+    }
+    logs.push(LogLine { level, text });
 }
 
 #[derive(Default)]
@@ -42,9 +58,24 @@ pub struct InputState {
     pub scroll: f32,
     /// Gamepad: left stick x/y, right stick x/y (y up), left and right triggers.
     pub pad: [f32; 6],
+    /// Whether the player has something to play with.
+    pub connected: bool,
+    /// How many gamepads there are, whoever has them.
+    pub gamepads: usize,
+    /// What the players after the first one do.
+    pub others: Vec<InputState>,
 }
 
 impl InputState {
+    /// What the player of an `input` object of a script does.
+    fn of(&self, object: &str) -> &InputState {
+        static NOBODY: std::sync::LazyLock<InputState> = std::sync::LazyLock::new(InputState::default);
+        match object["input".len()..].parse::<usize>() {
+            Ok(n) => self.others.get(n.wrapping_sub(2)).unwrap_or(&NOBODY),
+            Err(_) => self,
+        }
+    }
+
     fn axis(&self, name: &str) -> Option<f64> {
         let key = |k: &str| self.down.contains(k) as i32 as f64;
         Some(match name {
@@ -84,8 +115,15 @@ fn to_v(v: Vec3) -> Value {
 
 fn from_v(v: &Value, what: &str) -> Result<Vec3, String> {
     match v {
-        Value::Vec3(a) => Ok(Vec3::new(a[0] as f32, a[1] as f32, a[2] as f32)),
-        other => Err(format!("`{what}` expects `vec3`, but got `{}`", other.type_name())),
+        Value::Vec3(a) => {
+            let v = Vec3::new(a[0] as f32, a[1] as f32, a[2] as f32);
+            // an object placed there would vanish, and take what touches it along
+            if !v.is_finite() {
+                return Err(tr!("`{what}` got ({}, {}, {}), which is not a place (a division by zero?)", "`{what}` recebeu ({}, {}, {}), que não é um lugar (uma divisão por zero?)", a[0], a[1], a[2]));
+            }
+            Ok(v)
+        }
+        other => Err(wrong_type(what, "vec3", other)),
     }
 }
 
@@ -107,19 +145,27 @@ enum AnimCmd {
 #[derive(Default)]
 struct Queues {
     /// The walkable area for agents and `scene.path`, baked the first time it is needed.
-    nav: Option<std::sync::Arc<crate::navmesh::NavMesh>>,
+    nav: Option<crate::navbake::Keeper>,
     destroy: Vec<u64>,
     /// Entities placed from prefabs this frame: their scripts start at the end of the frame.
     spawned: Vec<u64>,
     /// `scene.load(...)`: the scene to switch to.
     load_scene: Option<String>,
+    /// The areas that are in the scene: the objects that brought them, and their files.
+    areas: Vec<(u64, String)>,
     /// `menu.open(id)` / `menu.close()` (empty text): asked of the game's menus.
     menu_request: Option<String>,
+    /// The texts of the game, in the language of the player; `language.set(code)` asks for another.
+    texts: Rc<Table>,
+    language_request: Option<String>,
     /// A menu screen is on (told by the app each frame).
     menu_open: bool,
     /// The game's own options (menus.json), as scripts read them with `option(id)`.
     options: std::collections::BTreeMap<String, Value>,
     messages: Vec<(u64, String, Vec<Value>)>,
+    /// Prefabs already read by `scene.spawn_prefab`, with their colliders: a shooter spawns the
+    /// same bullet again and again.
+    prefabs: HashMap<String, Rc<Vec<crate::scene::Entity>>>,
     /// `emit(...)`: events for every script in the scene.
     broadcast: Vec<(String, Vec<Value>)>,
     timers: Vec<Timer>,
@@ -128,6 +174,9 @@ struct Queues {
     camera: Option<u64>,
     /// A quick time event waiting to start, and a request to cancel the current one.
     qte: Option<Qte>,
+    /// How many people play: what a script said, or the last one that a script asked for.
+    players: Option<usize>,
+    asked: usize,
     qte_cancel: bool,
     qte_active: bool,
     qte_progress: f32,
@@ -162,9 +211,15 @@ struct Queues {
     rpg: crate::rpg::RpgState,
     /// Sounds the RPG asks for (level up, item, talent).
     rpg_sounds: Vec<String>,
+    /// What happens and is not seen in the scene, kept when somebody else shows this game too.
+    told: Option<Vec<Event>>,
 }
 
 impl Queues {
+    fn players(&self) -> usize {
+        self.players.unwrap_or(self.asked).max(1)
+    }
+
     /// Tells every script what happened to the player, with the sounds the game chose.
     fn rpg_happened(&mut self, events: Vec<crate::rpg::RpgEvent>) {
         use crate::rpg::RpgEvent as E;
@@ -179,10 +234,12 @@ impl Queues {
             if !sound.is_empty() && !self.rpg_sounds.contains(sound) {
                 self.rpg_sounds.push(sound.clone());
             }
+            let texts = self.texts.clone();
+            let _game = crate::i18n::in_game(&texts);
             let note = match &e {
-                E::ItemAdded(id, n) => Some(format!("+{n} {}", def.item(id).map(|i| i.name.as_str()).unwrap_or(id))),
+                E::ItemAdded(id, n) => Some(format!("+{n} {}", texts.of(def.item(id).map(|i| i.name.as_str()).unwrap_or(id)))),
                 E::LevelUp(l) => Some(tr!("Level {l}!", "Nível {l}!")),
-                E::SkillLearned(id) => Some(tr!("New skill: {}", "Nova habilidade: {}", def.skill(id).map(|i| i.name.as_str()).unwrap_or(id))),
+                E::SkillLearned(id) => Some(tr!("New skill: {}", "Nova habilidade: {}", texts.of(def.skill(id).map(|i| i.name.as_str()).unwrap_or(id)))),
                 _ => None,
             };
             if let Some(n) = note {
@@ -204,16 +261,16 @@ impl Queues {
     fn rpg_parts(&mut self) -> Result<(Rc<crate::rpg::Rpg>, &mut crate::rpg::RpgState), String> {
         match &self.rpg_def {
             Some(d) => Ok((d.clone(), &mut self.rpg)),
-            None => Err("this game has no RPG systems: switch them on in Game > RPG".into()),
+            None => Err(tr!("this game has no RPG systems: switch them on in File > RPG", "este jogo não tem os sistemas de RPG: ligue em Arquivo > RPG")),
         }
     }
 }
 
-fn qte_from_args(method: &str, args: &[Value], me: u64) -> Result<Qte, String> {
+fn qte_from_args(method: &str, all: &[Value], me: u64) -> Result<Qte, String> {
     // an optional last text names the event, so one script can tell several apart
-    let (args, id) = match args {
+    let (args, id) = match all {
         [rest @ .., Value::Text(id)] if rest.len() >= 2 => (rest, id.to_string()),
-        _ => (args, method.to_string()),
+        _ => (all, method.to_string()),
     };
     let one = |k: &Rc<str>| vec![k.to_string()];
     let mut q = match (method, args) {
@@ -233,16 +290,11 @@ fn qte_from_args(method: &str, args: &[Value], me: u64) -> Result<Qte, String> {
             Qte::new(&id, QteKind::Sequence, keys, *s as f32)
         }
         _ => {
-            return Err(match method {
-                "press" => "`qte.press` expects (key, seconds)".to_string(),
-                "mash" => "`qte.mash` expects (key, presses, seconds)".to_string(),
-                "hold" => "`qte.hold` expects (key, hold_seconds, seconds)".to_string(),
-                _ => "`qte.sequence` expects (list of keys, seconds)".to_string(),
-            })
+            return Err(api::wrong_call("qte", method, all));
         }
     };
     if q.keys.is_empty() {
-        return Err(format!("`qte.{method}` needs at least one key"));
+        return Err(tr!("`qte.{method}` needs at least one key", "`qte.{method}` precisa de pelo menos uma tecla"));
     }
     q.owner = Some(me);
     Ok(q)
@@ -257,35 +309,47 @@ pub struct Saves {
 }
 
 impl Saves {
+    /// Where the file says the version of its format.
+    const VERSION: &'static str = "cryo_save";
+
     pub fn open(path: Option<std::path::PathBuf>) -> Saves {
-        let data = path
-            .as_ref()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
+        let read = |p: &std::path::PathBuf| crate::project::read_versioned(p, Self::VERSION, crate::format::SAVE);
+        let mut data: std::collections::BTreeMap<String, serde_json::Value> = path.as_ref().map(read).unwrap_or_default();
+        data.remove(Self::VERSION);
         Saves { path, data }
     }
     fn write(&self) -> Result<(), String> {
         let Some(p) = &self.path else { return Ok(()) };
         if let Some(dir) = p.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("could not save: {e}"))?;
+            std::fs::create_dir_all(dir).map_err(|e| tr!("could not save: {e}", "não foi possível salvar: {e}"))?;
         }
-        std::fs::write(p, serde_json::to_string_pretty(&self.data).unwrap_or_default()).map_err(|e| format!("could not save: {e}"))
+        let mut file = self.data.clone();
+        file.insert(Self::VERSION.into(), crate::format::current(crate::format::SAVE).into());
+        crate::project::write_atomic(p, serde_json::to_string_pretty(&file).unwrap_or_default()).map_err(|e| tr!("could not save: {e}", "não foi possível salvar: {e}"))
     }
 }
 
 fn to_json(v: &Value) -> Result<serde_json::Value, String> {
+    to_json_at(v, 0)
+}
+
+fn to_json_at(v: &Value, depth: usize) -> Result<serde_json::Value, String> {
+    if depth > 64 {
+        return Err(tr!("lists and maps nested too deep to be saved (does one contain itself?)", "listas e mapas uns dentro dos outros demais para salvar (algum contém a si mesmo?)"));
+    }
+    let to_json = |v: &Value| to_json_at(v, depth + 1);
     Ok(match v {
         Value::Nil => serde_json::Value::Null,
+        Value::Num(n) if !n.is_finite() => return Err(tr!("the number `{n}` cannot be saved", "o número `{n}` não pode ser salvo")),
         Value::Num(n) => serde_json::json!(n),
         Value::Bool(b) => serde_json::json!(b),
         Value::Text(s) => serde_json::json!(&**s),
         Value::Vec3(a) => serde_json::json!({ "vec3": a }),
         Value::List(l) => serde_json::Value::Array(l.borrow().iter().map(to_json).collect::<Result<_, _>>()?),
         Value::Map(m) => serde_json::Value::Object(
-            m.borrow().iter().map(|(k, v)| Ok((k.clone(), to_json(v)?))).collect::<Result<_, String>>()?,
+            m.borrow().iter().map(|(k, v)| Ok((k.to_string(), to_json(v)?))).collect::<Result<_, String>>()?,
         ),
-        Value::Entity(_) | Value::Object(_) => return Err(format!("`{}` values cannot be saved", v.type_name())),
+        Value::Entity(_) | Value::Object(_) => return Err(tr!("`{}` values cannot be saved", "valores `{}` não podem ser salvos", v.type_name())),
     })
 }
 
@@ -302,17 +366,15 @@ fn from_json(j: &serde_json::Value) -> Value {
                     return Value::Vec3([0, 1, 2].map(|i| a[i].as_f64().unwrap_or(0.0)));
                 }
             }
-            Value::Map(Rc::new(std::cell::RefCell::new(o.iter().map(|(k, v)| (k.clone(), from_json(v))).collect())))
+            Value::map(o.iter().map(|(k, v)| (k.as_str(), from_json(v))))
         }
     }
 }
 
 struct EngineHost<'a> {
     fx: &'a mut crate::fx::Particles,
+    marks: &'a mut crate::decal::Marks,
     saves: &'a mut Saves,
-    /// Where the player hears from: the active camera.
-    listener: Vec3,
-    listener_right: Vec3,
     scene: &'a mut Scene,
     rapier: &'a mut Option<crate::physics_rapier::RapierWorld>,
     me: u64,
@@ -328,24 +390,126 @@ struct EngineHost<'a> {
     project_dir: &'a std::path::Path,
 }
 
+/// A thing of the engine a script asked for that the object does not have.
+fn needs(what: &str, component: &str, component_pt: &str) -> String {
+    tr!(
+        "`{what}` needs the {component} component (add it in the Inspector)",
+        "`{what}` precisa do componente {component_pt} (adicione no Inspetor)"
+    )
+}
+
+fn needs_physics(what: &str) -> String {
+    needs(what, "Physics", "Física")
+}
+
+fn needs_sound(what: &str) -> String {
+    needs(what, "Sound", "Som")
+}
+
+fn needs_animator(what: &str) -> String {
+    needs(what, "Animator", "Animator")
+}
+
+fn needs_rig(what: &str) -> String {
+    tr!("`{what}` needs an object with a rigged model", "`{what}` precisa de um objeto com um modelo com esqueleto")
+}
+
+/// The place of a morph in a model, by its name. The error says which ones there are.
+fn find_morph(sk: Option<&crate::skel::Skeleton>, name: &str) -> Result<usize, String> {
+    let all: Vec<&str> = sk.map(|sk| sk.morphs.iter().map(|m| m.name.as_str()).collect()).unwrap_or_default();
+    if let Some(i) = sk.and_then(|sk| sk.morph(name)) {
+        return Ok(i);
+    }
+    if all.is_empty() {
+        return Err(tr!("this object has no model with morphs (the shape keys of Blender)", "este objeto não tem um modelo com morphs (as shape keys do Blender)"));
+    }
+    let maybe = api::did_you_mean(name, all.iter().copied());
+    let some = all.iter().take(12).map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", ") + if all.len() > 12 { "…" } else { "" };
+    Err(tr!("the model has no morph `{name}`{maybe}. It has {some}", "o modelo não tem o morph `{name}`{maybe}. Ele tem {some}"))
+}
+
+fn only_cameras() -> String {
+    tr!("only objects with a Camera component have `fov`", "só objetos com o componente Câmera têm `fov`")
+}
+
+fn no_color() -> String {
+    tr!("this object has no mesh and no decal, so it has no `color`", "este objeto não tem malha nem decalque, então não tem `color`")
+}
+
+fn wrong_type(what: &str, wanted: &str, got: &Value) -> String {
+    let got = got.type_name();
+    tr!("`{what}` expects `{wanted}`, not `{got}`", "`{what}` espera `{wanted}`, não `{got}`")
+}
+
+/// What a ray found, for scripts.
+/// What a ray that goes along `d` found.
+fn hit_value((id, distance, normal): (u64, f32, Vec3), from: Vec3, d: Vec3) -> Value {
+    Value::map([
+        ("entity", Value::Entity(id)),
+        ("distance", Value::Num(distance as f64)),
+        ("point", to_v(from + d * distance)),
+        ("normal", to_v(normal)),
+        ("direction", to_v(d)),
+    ])
+}
+
+/// The place that a hit says, for a mark: what `scene.raycast` gives, or a map with at least the
+/// `point` and the `normal`.
+fn spot_of(hit: &Value) -> Result<crate::decal::Spot, String> {
+    let Value::Map(m) = hit else { return Err(wrong_type("fx.mark", "map", hit)) };
+    let m = m.borrow();
+    let get = |name: &str| m.get(name).unwrap_or(&Value::Nil);
+    let (point, normal) = (from_v(get("point"), "point")?, from_v(get("normal"), "normal")?);
+    let on = if let Value::Entity(id) = get("entity") { Some(*id) } else { None };
+    let toward = if let Value::Nil = get("direction") { -normal } else { from_v(get("direction"), "direction")? };
+    Ok(crate::decal::Spot { on, point, normal, toward: toward.normalize_or(Vec3::NEG_Y) })
+}
+
+/// The last arguments of the questions about what is around: an object to ignore and the layers.
+fn ignore_and_mask(rest: &[Value]) -> Option<(Option<u64>, u32)> {
+    let ignore = match rest.first() {
+        None | Some(Value::Nil) => None,
+        Some(Value::Entity(e)) => Some(*e),
+        _ => return None,
+    };
+    let mask = match rest.get(1) {
+        None => 0xFFFF,
+        Some(Value::Num(m)) => (*m as u32) & 0xFFFF,
+        _ => return None,
+    };
+    (rest.len() <= 2).then_some((ignore, mask))
+}
+
 impl EngineHost<'_> {
     fn entity(&mut self, id: u64) -> Result<&mut crate::scene::Entity, String> {
-        self.scene.get_mut(id).ok_or_else(|| "the entity no longer exists (it was destroyed)".to_string())
+        self.scene.get_mut(id).ok_or_else(|| tr!("the object no longer exists (it was destroyed)", "o objeto não existe mais (foi destruído)"))
+    }
+
+    /// Plays a sound for a script, changed by its last argument, if there is one. Gives its number.
+    fn sound(&mut self, file: &str, mut way: Way, how: &[Value]) -> Result<Value, String> {
+        how.iter().try_for_each(|how| change_way(&mut way, how))?;
+        Ok(Value::Num(self.audio.play_as(file, way)? as f64))
+    }
+
+    /// What moves in the model of an object.
+    fn skeleton_of(&mut self, id: u64) -> Result<Option<std::sync::Arc<crate::skel::Skeleton>>, String> {
+        let model = self.entity(id)?.mesh.as_ref().and_then(|m| m.model.clone());
+        Ok(model.and_then(|file| crate::skel::of_file(&self.project_dir.join(file))))
     }
 }
 
 impl Queues {
     /// The baked walkable area of the scene (baked now if it was not yet).
     fn navmesh(&mut self, scene: &Scene) -> std::sync::Arc<crate::navmesh::NavMesh> {
-        self.nav.get_or_insert_with(|| std::sync::Arc::new(crate::navmesh::NavMesh::bake(scene, &scene.navigation))).clone()
+        self.nav.get_or_insert_with(|| crate::navbake::Keeper::new(scene)).mesh().clone()
     }
 }
 
 impl Host for EngineHost<'_> {
-    fn global(&mut self, name: &str) -> Option<Value> {
-        match name {
+    fn global(&mut self, name: &Rc<str>) -> Option<Value> {
+        match &**name {
             "self" => Some(Value::Entity(self.me)),
-            "input" | "scene" | "time" | "audio" | "anim" | "qte" | "global" | "fx" | "save" | "video" | "menu" | "hud" | "inventory" | "level" | "skills" | "talents" => Some(Value::Object(Rc::from(name))),
+            "input" | "scene" | "time" | "audio" | "anim" | "qte" | "global" | "fx" | "save" | "video" | "menu" | "language" | "hud" | "inventory" | "level" | "skills" | "talents" => Some(Value::Object(name.clone())),
             _ => None,
         }
     }
@@ -355,6 +519,17 @@ impl Host for EngineHost<'_> {
             Value::Entity(id) => {
                 let e = self.entity(*id)?;
                 Ok(match name {
+                    // (these three look at the objects it is inside of)
+                    "world_position" => to_v(self.scene.world_matrix(*id).w_axis.truncate()),
+                    "world_forward" | "world_right" | "world_up" => {
+                        let m = self.scene.world_matrix(*id);
+                        let axis = match name {
+                            "world_forward" => -m.z_axis,
+                            "world_right" => m.x_axis,
+                            _ => m.y_axis,
+                        };
+                        to_v(axis.truncate().normalize_or_zero())
+                    }
                     "name" => Value::text(&e.name),
                     "tag" => Value::text(&e.tag),
                     "animation" => Value::text(e.mesh.as_ref().map(|m| m.animation.as_str()).unwrap_or("")),
@@ -370,24 +545,28 @@ impl Host for EngineHost<'_> {
                     "forward" => to_v(e.forward()),
                     "right" => to_v(e.right()),
                     "up" => to_v(e.up()),
-                    "color" => match &e.mesh {
-                        Some(m) => Value::Vec3(m.color.map(|c| c as f64)),
-                        None => return Err("this entity has no mesh, so it has no `color`".into()),
+                    "color" => match (&e.mesh, &e.decal) {
+                        (Some(MeshRenderer { color, .. }), _) | (None, Some(Decal { color, .. })) => Value::Vec3(color.map(|c| c as f64)),
+                        (None, None) => return Err(no_color()),
                     },
                     "velocity" => to_v(e.physics.as_ref().map(|p| p.velocity).unwrap_or_default()),
+                    "sounding" => Value::Bool(e.sound.as_ref().is_some_and(|s| s.playing)),
+                    "sound_volume" => Value::Num(e.sound.as_ref().ok_or_else(|| needs_sound(name))?.volume as f64),
+                    "sound_pitch" => Value::Num(e.sound.as_ref().ok_or_else(|| needs_sound(name))?.pitch as f64),
                     "emitting" => Value::Bool(e.emitter.as_ref().map(|m| m.playing).unwrap_or(false)),
                     "grounded" => Value::Bool(e.physics.as_ref().map(|p| p.grounded).unwrap_or(false)),
+                    "ground" => e.physics.as_ref().and_then(|p| p.ground).filter(|g| self.scene.get(g.id).is_some()).map_or(Value::Nil, |g| Value::Entity(g.id)),
                     "trigger" => Value::Bool(e.physics.as_ref().map(|p| p.is_trigger).unwrap_or(false)),
                     "layer" => Value::Num(e.physics.as_ref().map(|p| p.layer as f64).unwrap_or(0.0)),
                     "mask" => Value::Num(e.physics.as_ref().map(|p| p.mask as f64).unwrap_or(0xFFFF as f64)),
                     "fov" => match &e.camera {
                         Some(c) => Value::Num(c.fov as f64),
-                        None => return Err("`fov` only exists on entities with a Camera component".into()),
+                        None => return Err(only_cameras()),
                     },
-                    _ => return Err(format!("entity has no member `{name}`")),
+                    _ => return Err(api::no_member("entity", name)),
                 })
             }
-            Value::Object(o) => match (&**o, name) {
+            Value::Object(o) => match (api::kind(o), name) {
                 ("time", "dt") => Ok(Value::Num(self.dt)),
                 ("time", "total") => Ok(Value::Num(self.time)),
                 ("time", "scale") => Ok(Value::Num(self.queues.time_scale)),
@@ -396,12 +575,16 @@ impl Host for EngineHost<'_> {
                 ("input", "mouse_locked") => Ok(Value::Bool(self.queues.mouse_lock)),
                 // a global that was never set reads as nil
                 ("global", _) => Ok(self.queues.globals.get(name).cloned().unwrap_or(Value::Nil)),
-                ("input", "mouse_dx") => Ok(Value::Num(self.input.mouse_dx as f64)),
-                ("input", "mouse_dy") => Ok(Value::Num(self.input.mouse_dy as f64)),
-                ("input", "scroll") => Ok(Value::Num(self.input.scroll as f64)),
+                ("input", "mouse_dx") => Ok(Value::Num(self.input.of(o).mouse_dx as f64)),
+                ("input", "mouse_dy") => Ok(Value::Num(self.input.of(o).mouse_dy as f64)),
+                ("input", "scroll") => Ok(Value::Num(self.input.of(o).scroll as f64)),
+                ("input", "connected") => Ok(Value::Bool(self.input.of(o).connected)),
+                ("input", "gamepads") => Ok(Value::Num(self.input.gamepads as f64)),
+                ("input", "players") => Ok(Value::Num(self.queues.players() as f64)),
                 ("audio", "volume") => Ok(Value::Num(self.audio.volume as f64)),
                 ("video", "playing") => Ok(Value::Bool(self.queues.video_active)),
                 ("menu", "is_open") => Ok(Value::Bool(self.queues.menu_open)),
+                ("language", "current") => Ok(Value::text(&self.queues.texts.code)),
                 ("level", "value" | "xp" | "next" | "points") => {
                     let (def, st) = self.queues.rpg_parts()?;
                     Ok(Value::Num(match name {
@@ -418,11 +601,11 @@ impl Host for EngineHost<'_> {
                         .iter()
                         .flatten()
                         .map(|s| {
-                            let mut m = std::collections::BTreeMap::new();
-                            m.insert("id".to_string(), Value::text(&s.id));
-                            m.insert("name".to_string(), Value::text(def.item(&s.id).map(|i| i.name.as_str()).unwrap_or(&s.id)));
-                            m.insert("count".to_string(), Value::Num(s.count as f64));
-                            Value::Map(Rc::new(std::cell::RefCell::new(m.into_iter().collect())))
+                            Value::map([
+                                ("id", Value::text(&s.id)),
+                                ("name", Value::text(def.item(&s.id).map(|i| i.name.as_str()).unwrap_or(&s.id))),
+                                ("count", Value::Num(s.count as f64)),
+                            ])
                         })
                         .collect();
                     Ok(Value::list(list))
@@ -431,9 +614,9 @@ impl Host for EngineHost<'_> {
                     let (_, st) = self.queues.rpg_parts()?;
                     Ok(Value::list(st.bar.iter().map(|b| if b.is_empty() { Value::Nil } else { Value::text(b) }).collect()))
                 }
-                _ => Err(format!("`{o}` has no member `{name}`")),
+                _ => Err(api::no_member(o, name)),
             },
-            other => Err(format!("`{}` has no member `{name}`", other.type_name())),
+            other => Err(api::no_member(other.type_name(), name)),
         }
     }
 
@@ -448,9 +631,13 @@ impl Host for EngineHost<'_> {
             match (&**o, name, &value) {
                 ("global", _, _) => {
                     if self.queues.globals.len() >= 10_000 && !self.queues.globals.contains_key(name) {
-                        return Err("too many globals (10000)".into());
+                        return Err(tr!("too many globals (10000)", "globais demais (10000)"));
                     }
                     self.queues.globals.insert(name.to_string(), value);
+                    return Ok(());
+                }
+                ("input", "players", Value::Num(n)) => {
+                    self.queues.players = Some((*n).clamp(1.0, crate::input::PLAYERS as f64) as usize);
                     return Ok(());
                 }
                 ("time", "scale", Value::Num(s)) => {
@@ -460,9 +647,23 @@ impl Host for EngineHost<'_> {
                 _ => {}
             }
         }
-        let Value::Entity(id) = target else {
-            return Err(format!("cannot set `{name}` here"));
-        };
+        let of = if let Value::Object(o) = target { api::kind(o) } else { target.type_name() };
+        match api::member(of, name) {
+            None => return Err(api::no_member(of, name)),
+            Some(m) if m.read_only => {
+                return Err(tr!("`{name}` can be read, not changed", "`{name}` pode ser lido, não mudado"));
+            }
+            Some(m) if !matches!(target, Value::Entity(_)) => return Err(wrong_type(name, m.ty, &value)),
+            Some(_) => {}
+        }
+        let Value::Entity(id) = target else { return Err(api::no_member(of, name)) };
+        if name == "world_position" {
+            let place = from_v(&value, name)?;
+            // (inside something flattened to nothing there is no way back from the world)
+            let inside = self.scene.parent_inverse(*id).map(|inv| inv.transform_point3(place));
+            self.entity(*id)?.position = inside.unwrap_or(place);
+            return Ok(());
+        }
         let e = self.entity(*id)?;
         match name {
             "position" => e.position = from_v(&value, name)?,
@@ -472,56 +673,59 @@ impl Host for EngineHost<'_> {
             "tag" => e.tag = value.to_string(),
             "visible" => match value {
                 Value::Bool(b) => e.visible = b,
-                _ => return Err("`visible` expects `bool`".into()),
+                v => return Err(wrong_type(name, "bool", &v)),
             },
             "color" => {
                 let c = from_v(&value, name)?;
-                match &mut e.mesh {
-                    Some(m) => m.color = [c.x, c.y, c.z],
-                    None => return Err("this entity has no mesh, so it has no `color`".into()),
+                match (&mut e.mesh, &mut e.decal) {
+                    (Some(MeshRenderer { color, .. }), _) | (None, Some(Decal { color, .. })) => *color = c.to_array(),
+                    (None, None) => return Err(no_color()),
                 }
             }
             "velocity" => {
                 let v = from_v(&value, name)?;
                 match &mut e.physics {
                     Some(p) => p.velocity = v,
-                    None => {
-                        return Err(
-                            "`velocity` needs the Physics component (add it in the Inspector or call add_physics)".into(),
-                        )
-                    }
+                    None => return Err(needs_physics(name)),
                 }
             }
+            "sounding" => match (&mut e.sound, value) {
+                (Some(s), Value::Bool(b)) => s.playing = b,
+                (None, _) => return Err(needs_sound(name)),
+                (_, v) => return Err(wrong_type(name, "bool", &v)),
+            },
+            "sound_volume" | "sound_pitch" => match (&mut e.sound, value) {
+                (Some(s), Value::Num(v)) => *(if name == "sound_volume" { &mut s.volume } else { &mut s.pitch }) = v as f32,
+                (None, _) => return Err(needs_sound(name)),
+                (_, v) => return Err(wrong_type(name, "num", &v)),
+            },
             // self.emitting = false stops the entity's particles (Inspector > Particles)
             "emitting" => match (&mut e.emitter, value) {
                 (Some(m), Value::Bool(b)) => m.playing = b,
-                (None, _) => return Err("`emitting` needs the Particles component".into()),
-                _ => return Err("`emitting` expects `bool`".into()),
+                (None, _) => return Err(needs(name, "Particles", "Partículas")),
+                (_, v) => return Err(wrong_type(name, "bool", &v)),
             },
             "fov" => match (&mut e.camera, value) {
                 (Some(c), Value::Num(v)) => c.fov = (v as f32).clamp(5.0, 170.0),
-                (None, _) => return Err("`fov` only exists on entities with a Camera component".into()),
-                _ => return Err("`fov` expects `num`".into()),
+                (None, _) => return Err(only_cameras()),
+                (_, v) => return Err(wrong_type(name, "num", &v)),
             },
             "trigger" => match (&mut e.physics, value) {
                 (Some(p), Value::Bool(b)) => p.is_trigger = b,
-                (None, _) => return Err("`trigger` needs the Physics component".into()),
-                _ => return Err("`trigger` expects `bool`".into()),
+                (None, _) => return Err(needs_physics(name)),
+                (_, v) => return Err(wrong_type(name, "bool", &v)),
             },
             "layer" => match (&mut e.physics, value) {
                 (Some(p), Value::Num(v)) => p.layer = (v.round() as i64).clamp(0, 15) as u8,
-                (None, _) => return Err("`layer` needs the Physics component".into()),
-                _ => return Err("`layer` expects `num`".into()),
+                (None, _) => return Err(needs_physics(name)),
+                (_, v) => return Err(wrong_type(name, "num", &v)),
             },
             "mask" => match (&mut e.physics, value) {
                 (Some(p), Value::Num(v)) => p.mask = (v.round() as i64).clamp(0, 0xFFFF) as u32,
-                (None, _) => return Err("`mask` needs the Physics component".into()),
-                _ => return Err("`mask` expects `num`".into()),
+                (None, _) => return Err(needs_physics(name)),
+                (_, v) => return Err(wrong_type(name, "num", &v)),
             },
-            "forward" | "right" | "up" | "grounded" => {
-                return Err(format!("`{name}` is read-only"))
-            }
-            _ => return Err(format!("entity has no member `{name}`")),
+            _ => return Err(api::no_member("entity", name)),
         }
         Ok(())
     }
@@ -555,7 +759,7 @@ impl Host for EngineHost<'_> {
                         }
                         Ok(Value::Nil)
                     }
-                    _ => Err("`bar` expects (name, value) or (name, value, colour)".into()),
+                    _ => Err(api::wrong_call("functions", name, args)),
                 },
                 // crosshair(true) draws an aiming mark in the middle of the screen
                 "crosshair" => match args {
@@ -563,17 +767,27 @@ impl Host for EngineHost<'_> {
                         self.queues.crosshair = *on;
                         Ok(Value::Nil)
                     }
-                    _ => Err("`crosshair` expects (true or false)".into()),
+                    _ => Err(api::wrong_call("functions", name, args)),
                 },
                 // option("difficulty"): a setting of the game the player chose in Options
                 // option("difficulty", "Normal"): the second value is used when the option is not set
                 "option" => match args {
                     [Value::Text(id)] => match self.queues.options.get(&**id) {
                         Some(v) => Ok(v.clone()),
-                        None => Err(format!("there is no game option `{id}` (File > Game menus > Options)")),
+                        None => Err(tr!("there is no game option `{id}` (File > Game menus > Options)", "não existe a opção de jogo `{id}` (Arquivo > Menus do jogo > Opções)")),
                     },
                     [Value::Text(id), fallback] => Ok(self.queues.options.get(&**id).cloned().unwrap_or_else(|| fallback.clone())),
-                    _ => Err("`option` expects (id) or (id, value if not set)".into()),
+                    _ => Err(api::wrong_call("functions", name, args)),
+                },
+                // translate("Found: {1}", name): a text of the game in the language of the player
+                "translate" => match args {
+                    [Value::Text(text), rest @ ..] => {
+                        let texts = &self.queues.texts;
+                        let parts: Vec<String> = rest.iter().map(|v| if let Value::Text(t) = v { texts.of(t) } else { v.to_string() }).collect();
+                        let text = texts.of(text);
+                        Ok(Value::text(&if parts.is_empty() { text } else { crate::texts::fill(&text, &parts) }))
+                    }
+                    _ => Err(api::wrong_call("functions", name, args)),
                 },
                 // subtitle("text", seconds): a line of dialogue at the bottom of the screen
                 "subtitle" => match args {
@@ -581,7 +795,7 @@ impl Host for EngineHost<'_> {
                         self.queues.subtitle = (text.to_string(), self.queues.real_time + seconds.max(0.0));
                         Ok(Value::Nil)
                     }
-                    _ => Err("`subtitle` expects (text, seconds)".into()),
+                    _ => Err(api::wrong_call("functions", name, args)),
                 },
                 // fade(1, 0.5) goes to black in half a second; fade(0, 1) comes back
                 "fade" => match args {
@@ -589,14 +803,14 @@ impl Host for EngineHost<'_> {
                         self.queues.fade = Some((to.clamp(0.0, 1.0) as f32, seconds.max(0.0) as f32));
                         Ok(Value::Nil)
                     }
-                    _ => Err("`fade` expects (amount from 0 to 1, seconds)".into()),
+                    _ => Err(api::wrong_call("functions", name, args)),
                 },
                 "banner" => match args {
                     [Value::Text(text), Value::Num(seconds)] => {
                         self.queues.banner = (text.to_string(), self.queues.real_time + seconds.max(0.0));
                         Ok(Value::Nil)
                     }
-                    _ => Err("`banner` expects (text, seconds)".into()),
+                    _ => Err(api::wrong_call("functions", name, args)),
                 },
                 "hud" => {
                     let parts: Vec<String> = args.iter().map(|a| a.to_string()).collect();
@@ -608,10 +822,10 @@ impl Host for EngineHost<'_> {
                 "after" | "every" => match args {
                     [Value::Num(seconds), Value::Text(event), rest @ ..] => {
                         if name == "every" && *seconds < 0.02 {
-                            return Err("`every` needs an interval of at least 0.02 seconds".into());
+                            return Err(tr!("`every` needs an interval of at least 0.02 seconds", "`every` precisa de um intervalo de pelo menos 0.02 segundos"));
                         }
                         if self.queues.timers.len() > 5000 {
-                            return Err("too many timers pending (5000)".into());
+                            return Err(tr!("too many timers pending (5000)", "temporizadores demais esperando (5000)"));
                         }
                         self.queues.timers.push(Timer {
                             at: self.time + seconds.max(0.0),
@@ -622,27 +836,27 @@ impl Host for EngineHost<'_> {
                         });
                         Ok(Value::Nil)
                     }
-                    _ => Err(format!("`{name}` expects (seconds, \"event\", args...)")),
+                    _ => Err(api::wrong_call("functions", name, args)),
                 },
                 // emit("event", args...): runs `on event(...)` in every script of the scene
                 "emit" => match args {
                     [Value::Text(event), rest @ ..] => {
                         if self.queues.broadcast.len() > 2000 {
-                            return Err("too many events emitted in one frame (2000)".into());
+                            return Err(tr!("too many events emitted in one frame (2000)", "eventos demais emitidos em um quadro (2000)"));
                         }
                         self.queues.broadcast.push((event.to_string(), rest.to_vec()));
                         Ok(Value::Nil)
                     }
-                    _ => Err("`emit` expects (\"event\", args...)".into()),
+                    _ => Err(api::wrong_call("functions", name, args)),
                 },
                 "cancel" => match args {
                     [Value::Text(event)] => {
                         self.queues.cancel.push((self.me, event.to_string()));
                         Ok(Value::Nil)
                     }
-                    _ => Err("`cancel` expects (\"event\")".into()),
+                    _ => Err(api::wrong_call("functions", name, args)),
                 },
-                _ => Err(format!("unknown function `{name}`")),
+                _ => Err(api::no_method("functions", name)),
             },
             Some(Value::Entity(id)) => {
                 let id = *id;
@@ -656,18 +870,21 @@ impl Host for EngineHost<'_> {
                         self.entity(id)?.rotation += d;
                     }
                     ("look_at", [v]) => {
+                        // the point is a place in the world, also for an entity inside another
                         let t = from_v(v, name)?;
-                        self.entity(id)?.look_at(t);
+                        self.entity(id)?;
+                        self.scene.look_at(id, t);
                     }
                     ("distance_to", [Value::Entity(o)]) => {
-                        let a = self.entity(id)?.position;
-                        let b = self.entity(*o)?.position;
-                        return Ok(Value::Num(a.distance(b) as f64));
+                        self.entity(id)?;
+                        self.entity(*o)?;
+                        let at = |id: u64| self.scene.world_matrix(id).w_axis.truncate();
+                        return Ok(Value::Num(at(id).distance(at(*o)) as f64));
                     }
                     ("add_impulse", [v]) => {
                         let imp = from_v(v, name)?;
                         if self.entity(id)?.physics.is_none() {
-                            return Err("`add_impulse` needs the Physics component".to_string());
+                            return Err(needs_physics(name));
                         }
                         if self.scene.physics_engine == crate::scene::PhysicsEngine::Rapier {
                             self.rapier.get_or_insert_with(Default::default).apply_impulse(self.scene, id, imp);
@@ -681,15 +898,16 @@ impl Host for EngineHost<'_> {
                     ("add_force", [v]) => {
                         let f = from_v(v, name)?;
                         let dt = self.dt as f32;
-                        let p = self.entity(id)?.physics.as_mut().ok_or_else(|| {
-                            "`add_force` needs the Physics component".to_string()
-                        })?;
+                        let p = self.entity(id)?.physics.as_mut().ok_or_else(|| needs_physics(name))?;
                         p.velocity += f * dt;
+                        if p.fallen {
+                            self.rapier.get_or_insert_with(Default::default).speed_up(id, f * dt);
+                        }
                     }
                     ("add_torque", [v]) => {
                         let tq = from_v(v, name)?;
                         if self.entity(id)?.physics.is_none() {
-                            return Err("`add_torque` needs the Physics component".to_string());
+                            return Err(needs_physics(name));
                         }
                         if self.scene.physics_engine == crate::scene::PhysicsEngine::Rapier {
                             self.rapier.get_or_insert_with(Default::default).apply_torque_impulse(self.scene, id, tq);
@@ -705,10 +923,10 @@ impl Host for EngineHost<'_> {
                             [] => (None, None),
                             [Value::Num(s)] => (Some(*s as f32), None),
                             [Value::Num(s), Value::Bool(l)] => (Some(*s as f32), Some(*l)),
-                            _ => return Err("`animate` expects (clip), (clip, speed) or (clip, speed, loop)".into()),
+                            _ => return Err(api::wrong_call("entity", name, args)),
                         };
                         let Some(m) = &mut self.entity(id)?.mesh else {
-                            return Err("`animate` needs an entity with a Mesh (a rigged model)".into());
+                            return Err(needs_rig(name));
                         };
                         if m.animation == **clip && looping == Some(false) {
                             m.anim.time = 0.0; // asking again for a one-shot clip restarts it
@@ -724,7 +942,7 @@ impl Host for EngineHost<'_> {
                     // blend_with("Run", 0.5): mixes a second clip into the one playing
                     ("blend_with", [Value::Text(clip), Value::Num(amount)]) => {
                         let Some(m) = &mut self.entity(id)?.mesh else {
-                            return Err("`blend_with` needs an entity with a Mesh (a rigged model)".into());
+                            return Err(needs_rig(name));
                         };
                         m.blend_clip = clip.to_string();
                         m.blend = (*amount as f32).clamp(0.0, 1.0);
@@ -735,10 +953,10 @@ impl Host for EngineHost<'_> {
                         let mask = match rest {
                             [] => None,
                             [Value::Text(b)] => Some(b.to_string()),
-                            _ => return Err("`layer` expects (clip, weight) or (clip, weight, bone)".into()),
+                            _ => return Err(api::wrong_call("entity", name, args)),
                         };
                         let Some(m) = &mut self.entity(id)?.mesh else {
-                            return Err("`layer` needs an entity with a Mesh (a rigged model)".into());
+                            return Err(needs_rig(name));
                         };
                         let restart = !m.layers.iter().any(|l| l.clip == **clip);
                         m.set_layer(clip, *weight as f32, mask.as_deref());
@@ -748,25 +966,75 @@ impl Host for EngineHost<'_> {
                             }
                         }
                     }
+                    // set_morph("Smile", 1, 0.3): how much of a morph there is, reached in so many seconds;
+                    // `nil` leaves it to the clips again
+                    ("set_morph", [Value::Text(morph), weight, rest @ ..]) => {
+                        let (weight, seconds) = match (weight, rest) {
+                            (Value::Nil, []) => (None, 0.0),
+                            (Value::Nil, [Value::Num(s)]) => (None, *s),
+                            (Value::Num(w), []) => (Some(*w), 0.0),
+                            (Value::Num(w), [Value::Num(s)]) => (Some(*w), *s),
+                            _ => return Err(api::wrong_call("entity", name, args)),
+                        };
+                        let sk = self.skeleton_of(id)?;
+                        let i = find_morph(sk.as_deref(), morph)?;
+                        let (Some(sk), Some(m)) = (sk, &mut self.entity(id)?.mesh) else { return Err(needs_rig(name)) };
+                        m.set_morph(&sk, i, weight.map(|w| w as f32), seconds as f32);
+                    }
+                    ("morph", [Value::Text(morph)]) => {
+                        let sk = self.skeleton_of(id)?;
+                        let i = find_morph(sk.as_deref(), morph)?;
+                        let weight = sk.zip(self.entity(id)?.mesh.as_ref()).map(|(sk, m)| crate::pose::morphs(&sk, m)[i]);
+                        return Ok(Value::Num(weight.unwrap_or(0.0) as f64));
+                    }
+                    ("morphs", []) => {
+                        let sk = self.skeleton_of(id)?;
+                        return Ok(Value::list(sk.iter().flat_map(|sk| &sk.morphs).map(|m| Value::text(&m.name)).collect()));
+                    }
+                    // ragdoll(true) lets it fall from the pose it is in, ragdoll(true, vec3(0, 3, 6)) throws
+                    // it, and ragdoll(false) gets it up again
+                    ("ragdoll", [Value::Bool(on), rest @ ..]) => {
+                        let throw = match rest {
+                            [] => Vec3::ZERO,
+                            [v] if *on => from_v(v, name)?,
+                            _ => return Err(api::wrong_call("entity", name, args)),
+                        };
+                        if self.entity(id)?.mesh.as_ref().is_none_or(|m| m.model.is_none()) {
+                            return Err(needs_rig(name));
+                        }
+                        if self.scene.physics_engine != crate::scene::PhysicsEngine::Rapier {
+                            let note = tr!("`ragdoll` needs the Rapier physics (Scene settings > Physics)", "`ragdoll` precisa da física Rapier (Configurações da cena > Física)");
+                            if *on && !self.logs.iter().any(|l| l.text == note) {
+                                log(self.logs, LogLevel::Warn, note);
+                            }
+                            return Ok(Value::Bool(false));
+                        }
+                        let world = self.rapier.get_or_insert_with(Default::default);
+                        if !on {
+                            world.rise(self.scene, id);
+                            return Ok(Value::Bool(false));
+                        }
+                        return Ok(Value::Bool(world.fall(self.scene, id, self.project_dir, throw)));
+                    }
                     // the state machine (Animator): parameters, triggers, current state
                     ("set_param", [Value::Text(p), v]) => {
                         let value = match v {
                             Value::Num(n) => *n as f32,
                             Value::Bool(b) => *b as i32 as f32,
-                            _ => return Err("`set_param` expects (name, number) or (name, true/false)".into()),
+                            _ => return Err(api::wrong_call("entity", name, args)),
                         };
-                        let Some(m) = &mut self.entity(id)?.mesh else { return Err("`set_param` needs a Mesh with an Animator".into()) };
+                        let Some(m) = &mut self.entity(id)?.mesh else { return Err(needs_animator(name)) };
                         crate::animator::set_param(m, p, value)?;
                     }
                     ("trigger", [Value::Text(p)]) => {
-                        let Some(m) = &mut self.entity(id)?.mesh else { return Err("`trigger` needs a Mesh with an Animator".into()) };
+                        let Some(m) = &mut self.entity(id)?.mesh else { return Err(needs_animator(name)) };
                         crate::animator::set_param(m, p, 1.0)?;
                     }
                     ("param", [Value::Text(p)]) => {
                         let e = self.entity(id)?;
                         let v = match e.mesh.as_ref().and_then(|m| m.animator.as_ref().map(|a| m.anim.machine.value(a, p))) {
                             Some(v) => v,
-                            None => return Err("`param` needs a Mesh with an Animator".into()),
+                            None => return Err(needs_animator(name)),
                         };
                         return Ok(Value::Num(v as f64));
                     }
@@ -777,7 +1045,7 @@ impl Host for EngineHost<'_> {
                             Value::Entity(o) => Some(self.scene.world_matrix(*o).transform_point3(Vec3::ZERO) + Vec3::Y * 1.5),
                             v => Some(from_v(v, "ik_look")?),
                         };
-                        let Some(m) = &mut self.entity(id)?.mesh else { return Err("`ik_look` needs a rigged model".into()) };
+                        let Some(m) = &mut self.entity(id)?.mesh else { return Err(needs_rig(name)) };
                         m.ik.look = true;
                         m.anim.look = point;
                     }
@@ -785,14 +1053,14 @@ impl Host for EngineHost<'_> {
                         let i = match &**side {
                             "left" => 0,
                             "right" => 1,
-                            _ => return Err("`ik_reach` expects \"left\" or \"right\"".into()),
+                            _ => return Err(tr!("`ik_reach` moves the \"left\" or the \"right\" hand, not `{side}`", "`ik_reach` move a mão \"left\" ou \"right\", não `{side}`")),
                         };
                         let point = match target {
                             Value::Nil => None,
                             Value::Entity(o) => Some(self.scene.world_matrix(*o).transform_point3(Vec3::ZERO)),
                             v => Some(from_v(v, "ik_reach")?),
                         };
-                        let Some(m) = &mut self.entity(id)?.mesh else { return Err("`ik_reach` needs a rigged model".into()) };
+                        let Some(m) = &mut self.entity(id)?.mesh else { return Err(needs_rig(name)) };
                         m.anim.hands[i] = point;
                     }
                     // navigation: walk to a point or keep following an entity over the baked
@@ -803,7 +1071,7 @@ impl Host for EngineHost<'_> {
                             v => (from_v(v, name)?, None),
                         };
                         if name == "chase" && follow.is_none() {
-                            return Err("`chase` expects an entity".into());
+                            return Err(api::wrong_call("entity", name, args));
                         }
                         self.queues.navmesh(self.scene);
                         let e = self.entity(id)?;
@@ -811,6 +1079,7 @@ impl Host for EngineHost<'_> {
                         a.state.goal = Some(point);
                         a.state.chase = if name == "chase" { follow } else { None };
                         a.state.path.clear();
+                        a.state.blocked = false;
                     }
                     ("stop_moving", []) => {
                         if let Some(a) = &mut self.entity(id)?.agent {
@@ -818,7 +1087,7 @@ impl Host for EngineHost<'_> {
                         }
                     }
                     ("foot_ik", [Value::Bool(on)]) => {
-                        let Some(m) = &mut self.entity(id)?.mesh else { return Err("`foot_ik` needs a rigged model".into()) };
+                        let Some(m) = &mut self.entity(id)?.mesh else { return Err(needs_rig(name)) };
                         m.ik.feet = *on;
                     }
                     ("child", [Value::Text(n)]) => {
@@ -842,31 +1111,43 @@ impl Host for EngineHost<'_> {
                         let kind = match &**kind {
                             "dynamic" => BodyKind::Dynamic,
                             "static" => BodyKind::Static,
-                            k => return Err(format!("invalid body type `{k}` (dynamic or static)")),
+                            k => return Err(tr!("there is no kind of body `{k}`: use \"dynamic\" or \"static\"", "não existe o tipo de corpo `{k}`: use \"dynamic\" ou \"static\"")),
                         };
                         let shape = match &**shape {
                             "box" => ColliderShape::Box,
                             "sphere" => ColliderShape::Sphere,
-                            s => return Err(format!("invalid collider `{s}` (box or sphere)")),
+                            s => return Err(tr!("there is no body shape `{s}`: use \"box\" or \"sphere\"", "não existe a forma de corpo `{s}`: use \"box\" ou \"sphere\"")),
                         };
                         self.entity(id)?.physics = Some(Physics::new(kind, shape));
                     }
-                    _ => return Err(format!("entity has no method `{name}` with these arguments")),
+                    _ => return Err(api::wrong_call("entity", name, args)),
                 }
                 Ok(Value::Nil)
             }
-            Some(Value::Object(o)) => match (&**o, name, args) {
+            Some(Value::Object(o)) => match (api::kind(o), name, args) {
+                ("input", "player", [Value::Num(n)]) => {
+                    let n = *n as usize;
+                    if !(1..=crate::input::PLAYERS).contains(&n) {
+                        return Err(tr!("players go from 1 to 4, and there is no player {n}", "os jogadores vão de 1 a 4, e não há um jogador {n}"));
+                    }
+                    self.queues.asked = self.queues.asked.max(n);
+                    Ok(Value::Object(if n == 1 { "input".into() } else { format!("input{n}").into() }))
+                }
                 ("input", "axis", [Value::Text(n)]) => self
                     .input
+                    .of(o)
                     .axis(n)
                     .map(Value::Num)
-                    .ok_or_else(|| format!("unknown axis `{n}` (horizontal or vertical)")),
-                ("input", "down", [Value::Text(k)]) => Ok(Value::Bool(self.input.down.contains(&**k))),
+                    .ok_or_else(|| {
+                        let names = crate::input::AXES.join(", ");
+                        tr!("there is no axis `{n}` (there are: {names})", "não existe o eixo `{n}` (existem: {names})")
+                    }),
+                ("input", "down", [Value::Text(k)]) => Ok(Value::Bool(self.input.of(o).down.contains(&**k))),
                 ("input", "pressed", [Value::Text(k)]) => {
-                    Ok(Value::Bool(self.input.pressed.contains(&**k)))
+                    Ok(Value::Bool(self.input.of(o).pressed.contains(&**k)))
                 }
                 ("input", "released", [Value::Text(k)]) => {
-                    Ok(Value::Bool(self.input.released.contains(&**k)))
+                    Ok(Value::Bool(self.input.of(o).released.contains(&**k)))
                 }
                 ("input", "lock_mouse", [Value::Bool(on)]) => {
                     self.queues.mouse_lock = *on;
@@ -881,83 +1162,42 @@ impl Host for EngineHost<'_> {
                     self.queues.qte_cancel = true;
                     Ok(Value::Nil)
                 }
-                // scene.raycast(origin, direction, max_distance[, ignore_entity[, layer_mask]]):
-                // the first solid thing in that direction, as { entity, point, normal, distance }, or nil
+                // scene.raycast(origin, direction, max_distance[, ignore_entity[, layer_mask]]): the first
+                // solid thing in that direction, as { entity, point, normal, direction, distance }, or nil
                 ("scene", "raycast", [origin, dir, Value::Num(max), rest @ ..]) => {
-                    let (ignore, mask) = match rest {
-                        [] => (None, 0xFFFFu32),
-                        [Value::Entity(e)] => (Some(*e), 0xFFFFu32),
-                        [Value::Nil] => (None, 0xFFFFu32),
-                        [Value::Entity(e), Value::Num(m)] => (Some(*e), (*m as u32) & 0xFFFF),
-                        [Value::Nil, Value::Num(m)] => (None, (*m as u32) & 0xFFFF),
-                        _ => return Err("`scene.raycast` expects (origin, direction, distance[, ignore[, mask]])".into()),
-                    };
-                    let (o, d) = (from_v(origin, "raycast")?, from_v(dir, "raycast")?);
+                    let Some((ignore, mask)) = ignore_and_mask(rest) else { return Err(api::wrong_call(o, name, args)) };
+                    let (from, d) = (from_v(origin, "raycast")?, from_v(dir, "raycast")?);
                     let hit = if self.scene.physics_engine == crate::scene::PhysicsEngine::Rapier {
                         self.rapier
                             .get_or_insert_with(Default::default)
-                            .raycast(self.scene, o, d, *max as f32, ignore, mask)
+                            .raycast(self.scene, from, d, *max as f32, ignore, mask)
                     } else if mask == 0xFFFF {
-                        physics::raycast(self.scene, o, d, *max as f32, ignore)
+                        physics::raycast(self.scene, from, d, *max as f32, ignore)
                     } else {
-                        physics::raycast_all(self.scene, o, d, *max as f32, ignore, mask).into_iter().next()
+                        physics::raycast_all(self.scene, from, d, *max as f32, ignore, mask).into_iter().next()
                     };
-                    Ok(match hit {
-                        Some((id, t, n)) => {
-                            let mut m = std::collections::BTreeMap::new();
-                            m.insert("entity".to_string(), Value::Entity(id));
-                            m.insert("distance".to_string(), Value::Num(t as f64));
-                            m.insert("point".to_string(), to_v(o + d.normalize_or_zero() * t));
-                            m.insert("normal".to_string(), to_v(n));
-                            Value::Map(Rc::new(std::cell::RefCell::new(m)))
-                        }
-                        None => Value::Nil,
-                    })
+                    Ok(hit.map_or(Value::Nil, |hit| hit_value(hit, from, d.normalize_or_zero())))
                 }
                 // scene.raycast_all(origin, direction, max_distance[, ignore[, mask]]):
                 // all solid hits sorted nearest first
                 ("scene", "raycast_all", [origin, dir, Value::Num(max), rest @ ..]) => {
-                    let (ignore, mask) = match rest {
-                        [] => (None, 0xFFFFu32),
-                        [Value::Entity(e)] => (Some(*e), 0xFFFFu32),
-                        [Value::Nil] => (None, 0xFFFFu32),
-                        [Value::Entity(e), Value::Num(m)] => (Some(*e), (*m as u32) & 0xFFFF),
-                        [Value::Nil, Value::Num(m)] => (None, (*m as u32) & 0xFFFF),
-                        _ => return Err("`scene.raycast_all` expects (origin, direction, distance[, ignore[, mask]])".into()),
-                    };
-                    let (o, d) = (from_v(origin, "raycast_all")?, from_v(dir, "raycast_all")?);
+                    let Some((ignore, mask)) = ignore_and_mask(rest) else { return Err(api::wrong_call(o, name, args)) };
+                    let (from, d) = (from_v(origin, "raycast_all")?, from_v(dir, "raycast_all")?);
                     let hits = if self.scene.physics_engine == crate::scene::PhysicsEngine::Rapier {
                         self.rapier
                             .get_or_insert_with(Default::default)
-                            .raycast_all(self.scene, o, d, *max as f32, ignore, mask)
+                            .raycast_all(self.scene, from, d, *max as f32, ignore, mask)
                     } else {
-                        physics::raycast_all(self.scene, o, d, *max as f32, ignore, mask)
+                        physics::raycast_all(self.scene, from, d, *max as f32, ignore, mask)
                     };
                     let dn = d.normalize_or_zero();
-                    let list = hits
-                        .into_iter()
-                        .map(|(id, t, n)| {
-                            let mut m = std::collections::BTreeMap::new();
-                            m.insert("entity".to_string(), Value::Entity(id));
-                            m.insert("distance".to_string(), Value::Num(t as f64));
-                            m.insert("point".to_string(), to_v(o + dn * t));
-                            m.insert("normal".to_string(), to_v(n));
-                            Value::Map(Rc::new(std::cell::RefCell::new(m)))
-                        })
-                        .collect();
+                    let list = hits.into_iter().map(|hit| hit_value(hit, from, dn)).collect();
                     Ok(Value::list(list))
                 }
                 // scene.overlap_sphere(center, radius[, ignore[, mask]]):
                 // all solid entities overlapping the sphere (AoE, explosions, AI awareness)
                 ("scene", "overlap_sphere", [center, Value::Num(radius), rest @ ..]) => {
-                    let (ignore, mask) = match rest {
-                        [] => (None, 0xFFFFu32),
-                        [Value::Entity(e)] => (Some(*e), 0xFFFFu32),
-                        [Value::Nil] => (None, 0xFFFFu32),
-                        [Value::Entity(e), Value::Num(m)] => (Some(*e), (*m as u32) & 0xFFFF),
-                        [Value::Nil, Value::Num(m)] => (None, (*m as u32) & 0xFFFF),
-                        _ => return Err("`scene.overlap_sphere` expects (center, radius[, ignore[, mask]])".into()),
-                    };
+                    let Some((ignore, mask)) = ignore_and_mask(rest) else { return Err(api::wrong_call(o, name, args)) };
                     let c = from_v(center, "overlap_sphere")?;
                     let ids = if self.scene.physics_engine == crate::scene::PhysicsEngine::Rapier {
                         self.rapier
@@ -971,38 +1211,46 @@ impl Host for EngineHost<'_> {
                 ("scene", "tagged", [Value::Text(tag)]) => Ok(Value::list(
                     self.scene.entities.iter().filter(|e| e.tag == **tag).map(|e| Value::Entity(e.id)).collect(),
                 )),
-                ("audio", "play" | "music", [Value::Text(file), rest @ ..]) => {
+                ("audio", "music", [Value::Text(file), rest @ ..]) => {
                     let volume = match rest {
                         [] => 1.0,
                         [Value::Num(v)] => *v as f32,
-                        _ => return Err(format!("`audio.{name}` expects (file) or (file, volume)")),
+                        _ => return Err(api::wrong_call(o, name, args)),
                     };
-                    let warn = if name == "play" {
-                        self.audio.play(file, volume)?
-                    } else {
-                        self.audio.music(file, volume)?
-                    };
-                    if let Some(w) = warn {
-                        log(self.logs, LogLevel::Warn, w);
-                    }
+                    self.audio.music(file, volume)?;
                     Ok(Value::Nil)
                 }
-                // audio.play_at(file, position) or (file, position, volume): distance attenuation + stereo pan
-                ("audio", "play_at", [Value::Text(file), pos, rest @ ..]) => {
-                    let volume = match rest {
-                        [] => 1.0,
-                        [Value::Num(v)] => *v as f32,
-                        _ => return Err("`audio.play_at` expects (file, position) or (file, position, volume)".into()),
+                ("audio", "play", [Value::Text(file), how @ ..]) if how.len() <= 1 => self.sound(file, Way::default(), how),
+                // both are quieter far from the camera, and to the side where they are, all along
+                ("audio", "play_at", [Value::Text(file), place, how @ ..]) if how.len() <= 1 => {
+                    let place = Some(from_v(place, "play_at")?);
+                    self.sound(file, Way { place, ..Default::default() }, how)
+                }
+                ("audio", "play_on", [Value::Entity(id), Value::Text(file), how @ ..]) if how.len() <= 1 => {
+                    self.entity(*id)?;
+                    self.sound(file, Way::from(self.scene, Some(*id)), how)
+                }
+                ("audio", "set", [Value::Num(sound), how]) => {
+                    let Some(mut way) = self.audio.way(*sound as u64).cloned() else { return Ok(Value::Nil) };
+                    change_way(&mut way, how)?;
+                    self.audio.change(*sound as u64, |w| *w = way);
+                    Ok(Value::Nil)
+                }
+                ("audio", "set" | "stop", [Value::Nil, ..]) => Ok(Value::Nil),
+                ("audio", "stop", [Value::Num(sound)]) => {
+                    self.audio.stop(*sound as u64);
+                    Ok(Value::Nil)
+                }
+                ("audio", "playing", [sound @ (Value::Num(_) | Value::Nil)]) => {
+                    Ok(Value::Bool(matches!(sound, Value::Num(n) if self.audio.is_playing(*n as u64))))
+                }
+                ("audio", "set_channel", [Value::Text(channel), Value::Num(volume), seconds @ ..]) => {
+                    let seconds = match seconds {
+                        [] => 0.0,
+                        [Value::Num(s)] => *s as f32,
+                        _ => return Err(api::wrong_call(o, name, args)),
                     };
-                    let delta = from_v(pos, "play_at")? - self.listener;
-                    let d = delta.length();
-                    let fall = 1.0 / (1.0 + (d / 7.0).powi(2));
-                    if fall > 0.01 {
-                        let pan = if d > 1e-4 { (delta / d).dot(self.listener_right) } else { 0.0 };
-                        if let Some(w) = self.audio.play_panned(file, volume * fall, pan)? {
-                            log(self.logs, LogLevel::Warn, w);
-                        }
-                    }
+                    self.audio.set_channel(crate::sound::channel_named(channel)?, *volume as f32, seconds);
                     Ok(Value::Nil)
                 }
                 // fx.burst(position, "sparks") / (position, preset, count) / (..., count, colour) / (..., colour, direction)
@@ -1017,9 +1265,10 @@ impl Host for EngineHost<'_> {
                             if matches!(c, Value::Nil) { None } else { Some(from_v(c, "fx.burst")?.to_array()) },
                             from_v(dir, "fx.burst")?.normalize_or_zero(),
                         ),
-                        _ => return Err("`fx.burst` expects (position, preset), (..., count), (..., count, colour) or (..., count, colour, direction)".into()),
+                        _ => return Err(api::wrong_call(o, name, args)),
                     };
                     self.fx.burst(p, preset, count, tint, toward)?;
+                    self.queues.tell(|| Event::Burst { at: p, preset: preset.to_string(), count, tint, toward });
                     Ok(Value::Nil)
                 }
                 // video.play("videos/intro.cryovid"): the game waits while the film is on screen
@@ -1033,6 +1282,7 @@ impl Host for EngineHost<'_> {
                 }
                 ("fx", "clear", []) => {
                     self.fx.clear();
+                    self.queues.tell(|| Event::ClearEffects);
                     Ok(Value::Nil)
                 }
                 // fx.play("torch", position) or fx.play("effects/smoke.cryofx", position): one
@@ -1043,9 +1293,44 @@ impl Host for EngineHost<'_> {
                     match rest {
                         [] => {}
                         [Value::Num(secs)] => e.duration = (*secs as f32).max(0.05),
-                        _ => return Err("`fx.play` expects (effect, position) or (effect, position, seconds)".into()),
+                        _ => return Err(api::wrong_call(o, name, args)),
                     }
+                    self.queues.tell(|| Event::Effect { effect: Box::new(e.clone()), at: p });
                     self.fx.play(e, glam::Mat4::from_translation(p));
+                    Ok(Value::Nil)
+                }
+                // fx.mark("hole", scene.raycast(...)), and then the size, how long it stays, its colour
+                // and how much it is turned: a picture left on what the ray found (nothing, no mark)
+                ("fx", "mark", [Value::Text(picture), hit, rest @ ..]) => {
+                    if !crate::decal::READY.contains(&&**picture) && !self.project_dir.join(&**picture).is_file() {
+                        let ready = crate::decal::READY.join(", ");
+                        return Err(tr!("there is no picture `{picture}` for a mark (use a file of the project, or one of: {ready})", "não há a imagem `{picture}` para uma marca (use um arquivo do projeto, ou uma destas: {ready})"));
+                    }
+                    let (mut look, mut size) = crate::decal::with_picture(picture);
+                    let (mut seconds, mut turn) = (None, None);
+                    if rest.len() > 4 {
+                        return Err(api::wrong_call(o, name, args));
+                    }
+                    for (i, v) in rest.iter().enumerate() {
+                        match (i, v) {
+                            (_, Value::Nil) => {}
+                            (0, Value::Num(n)) => size = *n as f32,
+                            (1, Value::Num(n)) => seconds = Some(*n as f32),
+                            (2, Value::Vec3(c)) => look.color = c.map(|c| c as f32),
+                            (3, Value::Num(n)) => turn = Some(*n as f32),
+                            _ => return Err(api::wrong_call(o, name, args)),
+                        }
+                    }
+                    if !matches!(hit, Value::Nil) {
+                        let spot = spot_of(hit)?;
+                        self.queues.tell(|| Event::Mark { look: look.clone(), on: spot.on, point: spot.point, normal: spot.normal, toward: spot.toward, size, turn, seconds });
+                        self.marks.leave(self.scene, look, spot, size, turn, seconds);
+                    }
+                    Ok(Value::Nil)
+                }
+                ("fx", "clear_marks", []) => {
+                    self.marks.clear();
+                    self.queues.tell(|| Event::ClearMarks);
                     Ok(Value::Nil)
                 }
                 ("save", "set", [Value::Text(k), v]) => {
@@ -1073,7 +1358,7 @@ impl Host for EngineHost<'_> {
                     let radius = match rest {
                         [] => 0.45,
                         [Value::Num(r)] => (*r as f32).clamp(0.05, 3.0),
-                        _ => return Err("`scene.path` expects (from, to) or (from, to, radius)".into()),
+                        _ => return Err(api::wrong_call(o, name, args)),
                     };
                     let me = self.me;
                     let (from, to) = (from_v(a, "path")?, from_v(b, "path")?);
@@ -1103,13 +1388,14 @@ impl Host for EngineHost<'_> {
                 }
                 ("scene", "spawn", [Value::Text(shape), pos]) => {
                     let Some(shape) = Shape::from_script_name(shape) else {
-                        return Err(format!(
-                            "unknown shape `{shape}` (cube, sphere, plane, cylinder, cone, capsule)"
+                        return Err(tr!(
+                            "there is no shape `{shape}` (there are: cube, sphere, plane, cylinder, cone, capsule)",
+                            "não existe a forma `{shape}` (existem: cube, sphere, plane, cylinder, cone, capsule)"
                         ));
                     };
                     let p = from_v(pos, "spawn")?;
                     if self.scene.entities.len() > 5000 {
-                        return Err("reached the limit of 5000 entities in the scene".into());
+                        return Err(tr!("the scene has reached the limit of 5000 objects", "a cena chegou ao limite de 5000 objetos"));
                     }
                     let id = self.scene.add_mesh(shape);
                     self.scene.get_mut(id).unwrap().position = p;
@@ -1121,26 +1407,57 @@ impl Host for EngineHost<'_> {
                     let pos = match rest {
                         [] => None,
                         [p] => Some(from_v(p, "spawn_prefab")?),
-                        _ => return Err("`spawn_prefab` expects (file, position)".into()),
+                        _ => return Err(api::wrong_call(o, name, args)),
                     };
                     if self.scene.entities.len() > 5000 {
-                        return Err("reached the limit of 5000 entities in the scene".into());
+                        return Err(tr!("the scene has reached the limit of 5000 objects", "a cena chegou ao limite de 5000 objetos"));
                     }
                     // nested prefabs and variants come up to date with their own files
-                    let ents = crate::prefab::load(&self.project_dir, file)?;
-                    let ids = self.scene.instantiate_entities(ents, None, pos, None);
-                    physics::fill_missing_colliders(self.scene, self.project_dir);
+                    let ents = match self.queues.prefabs.get(&**file) {
+                        Some(e) => e.clone(),
+                        None => {
+                            let mut alone = Scene::empty();
+                            alone.entities = crate::prefab::load(self.project_dir, file)?;
+                            physics::fill_missing_colliders(&mut alone, self.project_dir);
+                            let ents = Rc::new(alone.entities);
+                            self.queues.prefabs.insert(file.to_string(), ents.clone());
+                            ents
+                        }
+                    };
+                    let ids = self.scene.instantiate_entities(ents.to_vec(), None, pos, None);
                     self.queues.spawned.extend(ids.iter().copied());
                     Ok(Value::Entity(ids[0]))
                 }
                 // scene.load("scenes/Level2.cryoscene"): switches level at the end of the frame
                 ("scene", "load", [Value::Text(file)]) => {
                     if !self.project_dir.join(&**file).is_file() {
-                        return Err(format!("there is no scene `{file}`"));
+                        return Err(tr!("there is no scene `{file}`", "não existe a cena `{file}`"));
                     }
                     self.queues.load_scene = Some(file.to_string());
                     Ok(Value::Nil)
                 }
+                // scene.add("scenes/Cave.cryoscene", position): its objects come to this scene when
+                // another thread has read them, and go away with the object it returns
+                ("scene", "add", [Value::Text(file), rest @ ..]) => {
+                    let position = match rest {
+                        [] => Vec3::ZERO,
+                        [p] => from_v(p, "add")?,
+                        _ => return Err(api::wrong_call(o, name, args)),
+                    };
+                    if !self.project_dir.join(&**file).is_file() {
+                        return Err(tr!("there is no scene `{file}`", "não existe a cena `{file}`"));
+                    }
+                    if self.scene.entities.len() > 5000 {
+                        return Err(tr!("the scene has reached the limit of 5000 objects", "a cena chegou ao limite de 5000 objetos"));
+                    }
+                    let id = self.scene.add_empty(Path::new(&**file).file_stem().and_then(|n| n.to_str()).unwrap_or("Area"));
+                    let holder = self.scene.get_mut(id).unwrap();
+                    holder.position = position;
+                    holder.area = Some(crate::areas::Area { scene: file.to_string(), by_distance: false, ..Default::default() });
+                    Ok(Value::Entity(id))
+                }
+                ("scene", "added", [Value::Text(file)]) => Ok(Value::Bool(self.queues.areas.iter().any(|(_, f)| **f == **file))),
+                ("scene", "added", [Value::Entity(id)]) => Ok(Value::Bool(self.queues.areas.iter().any(|(holder, _)| holder == id))),
                 // menu.open("pause" | "main" | "options" | "credits" | a screen of the game)
                 ("menu", "open", [Value::Text(id)]) => {
                     self.queues.menu_request = Some(id.to_string());
@@ -1150,22 +1467,34 @@ impl Host for EngineHost<'_> {
                     self.queues.menu_request = Some(String::new());
                     Ok(Value::Nil)
                 }
+                ("language", "list", []) => Ok(Value::list(self.queues.texts.codes.iter().map(|c| Value::text(c)).collect())),
+                // language.set("pt"): what the game shows changes at once, and the player's choice is kept
+                ("language", "set", [Value::Text(code)]) => {
+                    let codes = &self.queues.texts.codes;
+                    if !codes.iter().any(|c| **c == **code) {
+                        let all = codes.join(", ");
+                        return Err(tr!("the game is not in the language `{code}`; it is in: {all} (File > Texts and languages)", "o jogo não está no idioma `{code}`; está em: {all} (Arquivo > Textos e idiomas)"));
+                    }
+                    self.queues.language_request = Some(code.to_string());
+                    Ok(Value::Nil)
+                }
                 // hud.set("potions", 3) or hud.set("Health", 70, 100): a value the HUD shows
                 ("hud", "set", [Value::Text(k), Value::Num(v), rest @ ..]) => {
                     let max = match rest {
                         [] => 1.0,
                         [Value::Num(m)] => *m,
-                        _ => return Err("`hud.set` expects (key, value) or (key, value, max)".into()),
+                        _ => return Err(api::wrong_call(o, name, args)),
                     };
                     if self.queues.hud_values.len() > 500 && !self.queues.hud_values.contains_key(&**k) {
-                        return Err("too many HUD values (500)".into());
+                        return Err(tr!("too many HUD values (500)", "valores demais no HUD (500)"));
                     }
                     self.queues.hud_values.insert(k.to_string(), (*v, max));
                     Ok(Value::Nil)
                 }
                 // hud.message("The door is locked"): a line in the HUD's messages for a few seconds
                 ("hud", "message", [v]) => {
-                    self.queues.message(v.to_string());
+                    let text = self.queues.texts.of(&v.to_string());
+                    self.queues.message(text);
                     Ok(Value::Nil)
                 }
                 ("hud", "get", [Value::Text(k)]) => Ok(self.queues.hud_values.get(&**k).map(|v| Value::Num(v.0)).unwrap_or(Value::Nil)),
@@ -1181,11 +1510,11 @@ impl Host for EngineHost<'_> {
                     let n = match rest {
                         [] => 1,
                         [Value::Num(n)] => n.max(0.0) as u32,
-                        _ => return Err("`inventory.add` expects (item) or (item, count)".into()),
+                        _ => return Err(api::wrong_call(o, name, args)),
                     };
                     let (def, st) = self.queues.rpg_parts()?;
                     if def.item(id).is_none() {
-                        return Err(format!("there is no item `{id}` (Game > RPG > Items)"));
+                        return Err(tr!("there is no item `{id}` (File > RPG > Items)", "não existe o item `{id}` (Arquivo > RPG > Itens)"));
                     }
                     let added = st.add_item(&def, id, n);
                     if added > 0 {
@@ -1197,7 +1526,7 @@ impl Host for EngineHost<'_> {
                     let n = match rest {
                         [] => 1,
                         [Value::Num(n)] => n.max(0.0) as u32,
-                        _ => return Err("`inventory.remove` expects (item) or (item, count)".into()),
+                        _ => return Err(api::wrong_call(o, name, args)),
                     };
                     let (_, st) = self.queues.rpg_parts()?;
                     Ok(Value::Num(st.remove_item(id, n) as f64))
@@ -1282,7 +1611,7 @@ impl Host for EngineHost<'_> {
                 ("skills", "learn", [Value::Text(id)]) => {
                     let (def, st) = self.queues.rpg_parts()?;
                     if def.skill(id).is_none() {
-                        return Err(format!("there is no skill `{id}` (Game > RPG > Skills)"));
+                        return Err(tr!("there is no skill `{id}` (File > RPG > Skills)", "não existe a habilidade `{id}` (Arquivo > RPG > Habilidades)"));
                     }
                     let ev = st.learn_skill(&def, id);
                     self.queues.rpg_happened(ev);
@@ -1307,14 +1636,14 @@ impl Host for EngineHost<'_> {
                 }
                 ("scene", "set_camera", [Value::Entity(id)]) => {
                     if self.scene.get(*id).map(|e| e.camera.is_none()).unwrap_or(true) {
-                        return Err("`scene.set_camera` expects an entity with a Camera component".into());
+                        return Err(tr!("`scene.set_camera` expects an object with a Camera component", "`scene.set_camera` espera um objeto com o componente Câmera"));
                     }
                     self.queues.camera = Some(*id);
                     Ok(Value::Nil)
                 }
                 ("anim", "play" | "stop", [Value::Text(clip)]) => {
                     if !self.scene.animations.iter().any(|c| c.name == **clip) {
-                        return Err(format!("there is no animation named `{clip}` in this scene"));
+                        return Err(tr!("there is no animation named `{clip}` in this scene", "não existe uma animação chamada `{clip}` nesta cena"));
                     }
                     self.queues.anim.push(if name == "play" {
                         AnimCmd::Play(clip.to_string())
@@ -1329,9 +1658,9 @@ impl Host for EngineHost<'_> {
                 ("scene", "all", []) => Ok(Value::list(
                     self.scene.entities.iter().map(|e| Value::Entity(e.id)).collect(),
                 )),
-                _ => Err(format!("`{o}` has no method `{name}` with these arguments")),
+                _ => Err(api::wrong_call(o, name, args)),
             },
-            Some(other) => Err(format!("`{}` has no method `{name}`", other.type_name())),
+            Some(other) => Err(api::no_method(other.type_name(), name)),
         }
     }
 }
@@ -1352,6 +1681,16 @@ pub struct DebugHit {
     pub script: String,
     pub event: String,
     pub trace: Vec<cryo_lang::Snapshot>,
+    /// Why the condition of the breakpoint could not be checked.
+    pub note: Option<String>,
+}
+
+impl DebugHit {
+    /// The file and the line of a step.
+    pub fn place(&self, step: usize) -> Option<(&str, usize)> {
+        let s = self.trace.get(step)?;
+        Some((s.file.as_deref().unwrap_or(&self.script), s.line))
+    }
 }
 
 /// Time spent by each part of the game in one frame, in milliseconds.
@@ -1430,8 +1769,14 @@ pub struct Runtime {
     pub time: f64,
     pub hud: String,
     pub audio: Audio,
+    /// What the objects with a Sound are playing.
+    sources: crate::sound::Sources,
+    /// The player at this screen, when the others have a screen of their own.
+    pub seat: Option<u8>,
     /// Particles started by scripts.
     pub fx: crate::fx::Particles,
+    /// Marks that scripts left on things.
+    pub marks: crate::decal::Marks,
     pub saves: Saves,
     queues: Queues,
     /// Clips currently playing.
@@ -1446,9 +1791,11 @@ pub struct Runtime {
     pub real_time: f64,
     /// Pairs of entities touching in the last physics step.
     contacts: HashSet<(u64, u64)>,
+    /// The parts of the world that come and go.
+    pub areas: Areas,
     project_dir: std::path::PathBuf,
     /// Scripts already read and parsed, by path.
-    scripts: HashMap<String, Option<Rc<cryo_lang::Script>>>,
+    scripts: HashMap<String, live::Loaded>,
     /// The video cutscene on screen.
     pub film: Option<Film>,
     /// Black over the picture, 0 to 1, and the fade under way: (from, to, start, seconds).
@@ -1456,8 +1803,8 @@ pub struct Runtime {
     fading: Option<(f32, f32, f64, f32)>,
     /// The Rapier world, for scenes that use it.
     rapier: Option<crate::physics_rapier::RapierWorld>,
-    /// Breakpoints set in the editor, by script file (line numbers from 1).
-    pub breakpoints: HashMap<String, std::collections::BTreeSet<usize>>,
+    /// Set in the script editor (`set_breakpoints`).
+    breakpoints: Breakpoints,
     /// The breakpoint the game is stopped at (the editor pauses while it is set).
     pub debug_hit: Option<DebugHit>,
     pub prof: Profiler,
@@ -1485,26 +1832,23 @@ impl Runtime {
         options: std::collections::BTreeMap<String, Value>,
         logs: &mut Vec<LogLine>,
     ) -> Runtime {
-        Self::start_carrying(scene, project_dir, options, None, logs)
+        let texts = crate::texts::Texts::load(project_dir);
+        let texts = Table::new(&texts, &texts.original);
+        Self::start_carrying(scene, project_dir, options, None, texts, Areas::default(), logs)
     }
 
-    /// Starts a level with what the player had on the last one (RPG systems).
+    /// Starts a level with what the player had on the last one (RPG systems), in their language,
+    /// and with what the program knows for its areas.
     pub fn start_carrying(
         scene: &mut Scene,
         project_dir: &Path,
         options: std::collections::BTreeMap<String, Value>,
         carried: Option<crate::rpg::RpgState>,
+        texts: Rc<Table>,
+        areas: Areas,
         logs: &mut Vec<LogLine>,
     ) -> Runtime {
         crate::physics::fill_missing_colliders(scene, project_dir);
-        // bake the walkable area now when the level uses it, not in the middle of the game
-        let wants_nav = scene.entities.iter().any(|e| e.agent.is_some())
-            || scene.entities.iter().filter_map(|e| e.script.as_ref()).any(|s| {
-                std::fs::read_to_string(project_dir.join(&s.path))
-                    .map(|t| t.contains("scene.path(") || t.contains(".move_to(") || t.contains(".chase("))
-                    .unwrap_or(false)
-            });
-        let nav = wants_nav.then(|| std::sync::Arc::new(crate::navmesh::NavMesh::bake(scene, &scene.navigation)));
         let rpg_def = crate::rpg::Rpg::load(project_dir);
         let (rpg_def, rpg) = if rpg_def.enabled {
             let st = carried.unwrap_or_else(|| crate::rpg::RpgState::new(&rpg_def));
@@ -1517,14 +1861,18 @@ impl Runtime {
             time: 0.0,
             hud: String::new(),
             audio: Audio::new(project_dir.to_path_buf()),
-            queues: Queues { time_scale: 1.0, options, rpg_def, rpg, nav, ..Default::default() },
+            sources: Default::default(),
+            seat: None,
+            queues: Queues { time_scale: 1.0, options, rpg_def, rpg, texts, ..Default::default() },
             playing: vec![],
             active_camera: None,
             qte: None,
             qte_result: None,
             real_time: 0.0,
             contacts: HashSet::new(),
+            areas,
             fx: crate::fx::Particles::default(),
+            marks: Default::default(),
             saves: Saves::open(crate::settings::save_file(project_dir)),
             project_dir: project_dir.to_path_buf(),
             scripts: HashMap::new(),
@@ -1537,6 +1885,17 @@ impl Runtime {
             prof: Profiler::default(),
         };
         let input = InputState::default();
+        rt.follow_areas(scene, true, logs);
+        // bake the walkable area now when the level uses it, not in the middle of the game
+        let wants_nav = scene.entities.iter().any(|e| e.agent.is_some())
+            || scene.entities.iter().filter_map(|e| e.script.as_ref()).any(|s| {
+                std::fs::read_to_string(project_dir.join(&s.path))
+                    .map(|t| t.contains("scene.path(") || t.contains(".move_to(") || t.contains(".chase("))
+                    .unwrap_or(false)
+            });
+        if wants_nav {
+            rt.queues.navmesh(scene);
+        }
         let with_scripts: Vec<u64> = scene.entities.iter().filter(|e| e.script.as_ref().map(|s| !s.path.is_empty()).unwrap_or(false)).map(|e| e.id).collect();
         rt.create_instances(scene, &with_scripts, logs);
 
@@ -1545,6 +1904,8 @@ impl Runtime {
                 rt.playing.push(Playing { clip: i, t: 0.0, fresh: true });
             }
         }
+        let ears = rt.ears(scene);
+        crate::sound::listen(scene, &mut rt.audio, ears, 0.0);
         let mut ids: Vec<u64> = rt.instances.keys().copied().collect();
         ids.sort_unstable();
         for id in ids {
@@ -1557,6 +1918,11 @@ impl Runtime {
     /// Sends an event to every script (menu buttons use it), delivered on the next update.
     pub fn emit(&mut self, event: &str, args: Vec<Value>) {
         self.queues.broadcast.push((event.to_string(), args));
+    }
+
+    /// How many people play.
+    pub fn players(&self) -> usize {
+        self.queues.players()
     }
 
     /// The game's RPG data and what the player has, when the game uses them.
@@ -1624,6 +1990,15 @@ impl Runtime {
         self.queues.menu_request.take()
     }
 
+    /// The language a script asked for with `language.set(...)`, once.
+    pub fn take_language_request(&mut self) -> Option<String> {
+        self.queues.language_request.take()
+    }
+
+    pub fn set_texts(&mut self, texts: Rc<Table>) {
+        self.queues.texts = texts;
+    }
+
     pub fn set_menu_open(&mut self, open: bool) {
         self.queues.menu_open = open;
     }
@@ -1640,58 +2015,20 @@ impl Runtime {
 
     /// Creates the script instances of these entities (scripts are read once and kept).
     fn create_instances(&mut self, scene: &mut Scene, ids: &[u64], logs: &mut Vec<LogLine>) {
-        let rt = self;
         let input = InputState::default();
-        let project_dir = rt.project_dir.clone();
         let with_scripts: Vec<(u64, crate::scene::ScriptRef)> = ids
             .iter()
             .filter_map(|id| scene.get(*id).and_then(|e| e.script.clone()).filter(|s| !s.path.is_empty()).map(|s| (*id, s)))
             .collect();
-
         for (id, sref) in with_scripts {
-            let script = rt.scripts
-                .entry(sref.path.clone())
-                .or_insert_with(|| {
-                    let src = match std::fs::read_to_string(rt.project_dir.join(&sref.path)) {
-                        Ok(s) => s,
-                        Err(e) => {
-                            log(logs, LogLevel::Error, format!("{}: could not read ({e})", sref.path));
-                            return None;
-                        }
-                    };
-                    match cryo_lang::parse(&src) {
-                        Ok(s) => Some(Rc::new(s)),
-                        Err(e) => {
-                            log(logs, LogLevel::Error, format!("{}: {e}", sref.path));
-                            None
-                        }
-                    }
-                })
-                .clone();
-            let Some(script) = script else { continue };
+            let Some(script) = self.script(&sref.path, logs) else { continue };
             let name = script.name.clone();
-            let created = {
-                let mut host = EngineHost {
-                    fx: &mut rt.fx,
-                    saves: &mut rt.saves,
-                    listener: Vec3::ZERO,
-                    listener_right: Vec3::X,
-                    scene,
-                    rapier: &mut rt.rapier,
-                    me: id,
-                    input: &input,
-                    time: 0.0,
-                    dt: 0.0,
-                    logs,
-                    queues: &mut rt.queues,
-                    hud: &mut rt.hud,
-                    audio: &mut rt.audio,
-                    playing: &rt.playing,
-                    script_name: &name,
-                    project_dir: &project_dir,
-                };
-                Instance::new(script, &mut host)
-            };
+            if moves_what_it_touches(&script) {
+                if let Some(p) = scene.get_mut(id).and_then(|e| e.physics.as_mut()) {
+                    p.carries = false;
+                }
+            }
+            let created = Instance::new(script, &mut self.host(scene, &input, 0.0, logs, id, &name));
             match created {
                 Ok(mut inst) => {
                     for (k, v) in &sref.props {
@@ -1699,12 +2036,51 @@ impl Runtime {
                             log(logs, LogLevel::Warn, format!("{}: {e}", sref.path));
                         }
                     }
-                    rt.instances.insert(id, Running { inst, name, path: sref.path.clone() });
+                    let mut running = Running { inst, name, path: sref.path };
+                    self.put_breakpoints(&mut running);
+                    self.instances.insert(id, running);
                 }
                 Err(e) => log(logs, LogLevel::Error, format!("{}: {e}", sref.path)),
             }
         }
+    }
 
+    /// Puts in a picture of the scene what only a running game has: particles, with their light, and
+    /// the marks that scripts left.
+    pub fn show_in(&mut self, frame: &mut crate::render::RenderFrame, scene: &Scene, assets: &mut crate::assets::Assets) {
+        frame.particles = self.fx.sprites();
+        frame.add_fx_lights(&self.fx.lights);
+        frame.add_decals(self.marks.painted(scene, assets));
+    }
+
+    /// The engine as the script of an object sees it.
+    fn host<'a>(
+        &'a mut self,
+        scene: &'a mut Scene,
+        input: &'a InputState,
+        dt: f64,
+        logs: &'a mut Vec<LogLine>,
+        me: u64,
+        script_name: &'a str,
+    ) -> EngineHost<'a> {
+        EngineHost {
+            fx: &mut self.fx,
+            marks: &mut self.marks,
+            saves: &mut self.saves,
+            scene,
+            rapier: &mut self.rapier,
+            me,
+            input,
+            time: self.time,
+            dt,
+            logs,
+            queues: &mut self.queues,
+            hud: &mut self.hud,
+            audio: &mut self.audio,
+            playing: &self.playing,
+            script_name,
+            project_dir: &self.project_dir,
+        }
     }
 
     fn dispatch(
@@ -1726,48 +2102,8 @@ impl Runtime {
             self.instances.insert(id, running);
             return;
         }
-        let (listener, listener_right) = self
-            .active_camera
-            .filter(|c| scene.get(*c).is_some())
-            .or(scene.main_camera())
-            .map(|c| {
-                let m = scene.world_matrix(c);
-                (m.w_axis.truncate(), m.x_axis.truncate().normalize_or(Vec3::X))
-            })
-            .unwrap_or((Vec3::ZERO, Vec3::X));
-        // breakpoints of this script (none: no recording at all)
-        match self.breakpoints.get(&running.path).filter(|b| !b.is_empty()) {
-            Some(bps) => {
-                let hook = running.inst.debug.get_or_insert_with(Default::default);
-                if hook.breakpoints != *bps {
-                    hook.breakpoints = bps.clone();
-                }
-            }
-            None => running.inst.debug = None,
-        }
         let started = std::time::Instant::now();
-        let result = {
-            let mut host = EngineHost {
-                fx: &mut self.fx,
-                saves: &mut self.saves,
-                listener,
-                listener_right,
-                scene,
-                rapier: &mut self.rapier,
-                me: id,
-                input,
-                time: self.time,
-                dt,
-                logs,
-                queues: &mut self.queues,
-                hud: &mut self.hud,
-                audio: &mut self.audio,
-                playing: &self.playing,
-                script_name: &running.name,
-                project_dir: &self.project_dir,
-            };
-            running.inst.call_event(event, args, &mut host)
-        };
+        let result = running.inst.call_event(event, args, &mut self.host(scene, input, dt, logs, id, &running.name));
         let ms = started.elapsed().as_secs_f32() * 1000.0;
         self.prof.cur.scripts += ms;
         *self.prof.script_frame.entry(running.path.clone()).or_insert(0.0) += ms;
@@ -1779,6 +2115,7 @@ impl Runtime {
                     script: running.path.clone(),
                     event: event.to_string(),
                     trace: std::mem::take(&mut hook.trace),
+                    note: hook.note.take(),
                 });
             }
             hook.hit = false;
@@ -1790,12 +2127,13 @@ impl Runtime {
             }
             Err(e) => {
                 let who = scene.get(id).map(|e| e.name.clone()).unwrap_or_default();
+                let name = &running.name;
                 log(
                     logs,
                     LogLevel::Error,
-                    format!(
-                        "[{}] error in `{event}` ({who}), {e} — script disabled on this entity",
-                        running.name
+                    tr!(
+                        "[{name}] error in `{event}` ({who}), {e}: this script has stopped on this object",
+                        "[{name}] erro em `{event}` ({who}), {e}: este script parou neste objeto"
                     ),
                 );
             }
@@ -1809,11 +2147,10 @@ impl Runtime {
             let spawned = std::mem::take(&mut self.queues.spawned);
             if !spawned.is_empty() {
                 self.create_instances(scene, &spawned, logs);
-                for id in spawned {
-                    if self.instances.contains_key(&id) {
-                        self.queues.messages.push((id, "start".into(), vec![]));
-                    }
-                }
+                // `start` comes before anything already sent to them by who placed them
+                let mut first: Vec<_> = spawned.into_iter().filter(|id| self.instances.contains_key(id)).map(|id| (id, "start".to_string(), vec![])).collect();
+                first.append(&mut self.queues.messages);
+                self.queues.messages = first;
             }
             if !self.queues.broadcast.is_empty() {
                 let mut ids: Vec<u64> = self.instances.keys().copied().collect();
@@ -1824,7 +2161,7 @@ impl Runtime {
                     }
                 }
             }
-            if self.queues.messages.is_empty() {
+            if self.queues.messages.is_empty() && self.queues.spawned.is_empty() {
                 break;
             }
             let msgs = std::mem::take(&mut self.queues.messages);
@@ -1832,8 +2169,14 @@ impl Runtime {
                 self.dispatch(scene, input, dt, logs, id, &event, &args);
             }
         }
-        self.queues.messages.clear();
-        self.queues.broadcast.clear();
+        // two scripts that answer each other without end go on in the next frame; answers that
+        // multiply are stopped before they take all the memory
+        let waiting = self.queues.messages.len() + self.queues.broadcast.len();
+        if waiting > 20_000 {
+            log(logs, LogLevel::Error, tr!("{waiting} messages waiting (events that send events without end?): dropped", "{waiting} mensagens esperando (eventos que enviam eventos sem fim?): descartadas"));
+            self.queues.messages.clear();
+            self.queues.broadcast.clear();
+        }
         if std::mem::take(&mut self.queues.qte_cancel) {
             self.qte = None;
         }
@@ -1856,10 +2199,27 @@ impl Runtime {
         if let Some(cam) = self.queues.camera.take() {
             self.active_camera = Some(cam);
         }
-        for id in std::mem::take(&mut self.queues.destroy) {
-            scene.remove(id);
-        }
+        self.destroy_asked(scene, input, dt, logs);
         self.instances.retain(|id, _| scene.get(*id).is_some());
+    }
+
+    /// Removes the objects destroyed by scripts. Each one, and what is inside it, gets
+    /// `on destroy()` while it is still there; that may destroy others, which go too.
+    fn destroy_asked(&mut self, scene: &mut Scene, input: &InputState, dt: f64, logs: &mut Vec<LogLine>) {
+        let mut told = HashSet::new();
+        while !self.queues.destroy.is_empty() {
+            let asked = std::mem::take(&mut self.queues.destroy);
+            for id in &asked {
+                for one in scene.subtree(*id) {
+                    if told.insert(one) {
+                        self.dispatch(scene, input, dt, logs, one, "destroy", &[]);
+                    }
+                }
+            }
+            for id in asked {
+                scene.remove(id);
+            }
+        }
     }
 
     /// A cutscene is playing: the player's input is blocked.
@@ -1867,17 +2227,17 @@ impl Runtime {
         self.playing.iter().any(|p| scene.animations.get(p.clip).map(|c| c.cutscene).unwrap_or(false))
     }
 
-    fn run_action(&mut self, action: &Action, logs: &mut Vec<LogLine>) {
+    fn run_action(&mut self, scene: &Scene, action: &Action, clip: Option<usize>, logs: &mut Vec<LogLine>) {
         match action {
             Action::Send { entity, event, arg } => {
                 let args = if arg.is_empty() { vec![] } else { vec![Value::text(arg)] };
                 self.queues.messages.push((*entity, event.clone(), args));
             }
-            Action::Sound { file, volume } => match self.audio.play(file, *volume) {
-                Ok(Some(warn)) => log(logs, LogLevel::Warn, warn),
-                Ok(None) => {}
-                Err(e) => log(logs, LogLevel::Error, e),
-            },
+            Action::Sound { file, volume, channel, on } => {
+                if let Err(e) = self.audio.play_as(file, Way { volume: *volume, channel: *channel, clip, ..Way::from(scene, *on) }) {
+                    log(logs, LogLevel::Error, e);
+                }
+            }
             Action::Camera { entity } => self.active_camera = Some(*entity),
             Action::Hud { text } => self.hud = text.clone(),
             Action::Broadcast { event, arg } => {
@@ -1892,7 +2252,7 @@ impl Runtime {
                 q.hold = hold.max(0.05);
                 q.freeze = true;
                 if q.keys.is_empty() {
-                    log(logs, LogLevel::Warn, format!("quick time event `{id}` has no key; skipped"));
+                    log(logs, LogLevel::Warn, tr!("quick time event `{id}` has no key; skipped", "o evento de reação `{id}` não tem tecla; pulado"));
                 } else {
                     self.queues.qte = Some(q);
                 }
@@ -1939,7 +2299,7 @@ impl Runtime {
                     self.film = Some(Film { file, video: std::sync::Arc::new(video), started: self.real_time });
                 }
                 Err(e) => {
-                    log(logs, LogLevel::Error, format!("video `{file}`: {e}"));
+                    log(logs, LogLevel::Error, tr!("video `{file}`: {e}", "vídeo `{file}`: {e}"));
                     // scripts waiting for the end must not wait for ever
                     self.queues.broadcast.push(("video_end".into(), vec![Value::text(&file)]));
                 }
@@ -1964,6 +2324,17 @@ impl Runtime {
     #[cfg(test)]
     pub fn send_for_test(&mut self, id: u64, event: &str, args: Vec<Value>) {
         self.queues.messages.push((id, event.to_string(), args));
+    }
+
+    /// Waits for what another thread is working out of the walkable area.
+    #[cfg(test)]
+    pub fn settle_navigation(&mut self) {
+        self.queues.nav.iter_mut().for_each(|n| n.settle());
+    }
+
+    /// The walkable area, when the game uses it.
+    pub fn navigation(&self) -> Option<&std::sync::Arc<crate::navmesh::NavMesh>> {
+        self.queues.nav.as_ref().map(|n| n.mesh())
     }
 
     /// Meters asked by the game with `bar(...)`.
@@ -2013,43 +2384,56 @@ impl Runtime {
     }
 
     /// Advances the playing clips: moves the animated entities and fires the markers crossed.
-    /// `skip` jumps every cutscene straight to its end (still firing its remaining markers).
+    /// `skip` jumps every cutscene straight to its end: what is left in it to hear or to read is
+    /// over, and what changes the game still happens.
     fn advance_clips(&mut self, scene: &mut Scene, dt: f32, skip: bool, logs: &mut Vec<LogLine>) {
         let mut finished: Vec<String> = vec![];
-        let mut actions: Vec<Action> = vec![];
+        let mut actions: Vec<(usize, Action)> = vec![];
         let mut playing = std::mem::take(&mut self.playing);
+        // (out of the scene while they move its entities, instead of a copy every frame)
+        let clips = std::mem::take(&mut scene.animations);
         playing.retain_mut(|p| {
-            let Some(clip) = scene.animations.get(p.clip).cloned() else { return false };
+            let Some(clip) = clips.get(p.clip) else { return false };
             let duration = clip.duration.max(0.01);
             let from = p.t;
             let fresh = std::mem::replace(&mut p.fresh, false);
             let mut to = from + dt;
-            if skip && clip.cutscene && !clip.looping {
+            let skipped = skip && clip.cutscene && !clip.looping;
+            if skipped {
                 to = duration;
+                self.audio.stop_clip(p.clip);
+                if clip.markers.iter().any(|m| matches!(&m.action, Action::Subtitle { text, .. } if *text == self.queues.subtitle.0)) {
+                    self.queues.subtitle = Default::default();
+                }
             }
+            let mut pass = |from: f32, to: f32, start: bool| {
+                let passed = clip.markers_between(from, to, start).into_iter().map(|m| (p.clip, m.action.clone()));
+                actions.extend(passed.filter(|(_, a)| !skipped || !matches!(a, Action::Sound { .. } | Action::Subtitle { .. } | Action::Video { .. })));
+            };
             let mut keep = true;
             if to >= duration {
-                actions.extend(clip.markers_between(from, duration, fresh).into_iter().map(|m| m.action.clone()));
+                pass(from, duration, fresh);
                 if clip.looping {
                     to %= duration;
-                    actions.extend(clip.markers_between(0.0, to, true).into_iter().map(|m| m.action.clone()));
+                    pass(0.0, to, true);
                 } else {
                     to = duration;
                     keep = false;
                     finished.push(clip.name.clone());
                 }
             } else {
-                actions.extend(clip.markers_between(from, to, fresh).into_iter().map(|m| m.action.clone()));
+                pass(from, to, fresh);
             }
             p.t = to;
             clip.apply(scene, to);
             keep
         });
+        scene.animations = clips;
         // clips started by the actions below must not be lost
         playing.append(&mut self.playing);
         self.playing = playing;
-        for a in &actions {
-            self.run_action(a, logs);
+        for (clip, action) in &actions {
+            self.run_action(scene, action, Some(*clip), logs);
         }
         // every script hears `on animation_end(name)`
         for name in finished {
@@ -2066,6 +2450,63 @@ impl Runtime {
     }
 
     pub fn update(&mut self, scene: &mut Scene, input: &InputState, dt: f32, logs: &mut Vec<LogLine>) {
+        self.advance(scene, input, dt, logs);
+        if self.follow_areas(scene, false, logs) {
+            self.flush(scene, &InputState::default(), 0.0, logs);
+        }
+        let ears = self.ears(scene);
+        // (who shows this game too plays the sounds of the objects by themselves)
+        let diary = self.audio.diary.take();
+        for problem in self.sources.update(scene, &mut self.audio, ears, dt) {
+            log(logs, LogLevel::Warn, problem);
+        }
+        self.audio.diary = diary;
+    }
+
+    /// Brings the areas that are near and takes away the ones that are far. `start`: the game is
+    /// about to begin, and starts the scripts and the clips of the areas with the others. Returns
+    /// whether anything changed.
+    fn follow_areas(&mut self, scene: &mut Scene, start: bool, logs: &mut Vec<LogLine>) -> bool {
+        // what is on the screen, and where the player is while a cutscene shows something else
+        let cameras = scene.views(self.active_camera).into_iter().map(|v| v.camera).chain(scene.main_camera());
+        let eyes: Vec<Vec3> = cameras.map(|id| scene.world_matrix(id).w_axis.truncate()).collect();
+        let mut changed = false;
+        for what in self.areas.update(scene, &eyes, &self.project_dir, start) {
+            match what {
+                Happened::Came(file, came, solids) => {
+                    if scene.physics_engine == crate::scene::PhysicsEngine::Rapier {
+                        self.rapier.get_or_insert_with(Default::default).know(solids);
+                    }
+                    if !start {
+                        self.queues.spawned.extend(&came.members);
+                        let by_itself = came.clips.iter().filter(|i| scene.animations[**i].autoplay);
+                        self.playing.extend(by_itself.map(|i| Playing { clip: *i, t: 0.0, fresh: true }));
+                    }
+                    self.queues.broadcast.push(("scene_added".into(), vec![Value::text(&file)]));
+                    changed = true;
+                }
+                Happened::Went(file, came) => {
+                    self.playing.retain(|p| !came.clips.contains(&p.clip));
+                    came.clips.iter().for_each(|i| self.audio.stop_clip(*i));
+                    self.rapier.iter_mut().for_each(|w| w.tidy());
+                    self.queues.broadcast.push(("scene_removed".into(), vec![Value::text(&file)]));
+                    changed = true;
+                }
+                Happened::Problem(what) => log(logs, LogLevel::Error, what),
+            }
+        }
+        if changed {
+            self.queues.areas = self.areas.here();
+        }
+        changed
+    }
+
+    /// Where the game is heard from: the cameras that it is seen through.
+    fn ears(&self, scene: &Scene) -> Vec<Mat4> {
+        scene.views_for(self.active_camera, self.seat).iter().map(|v| scene.world_matrix(v.camera)).collect()
+    }
+
+    fn advance(&mut self, scene: &mut Scene, input: &InputState, dt: f32, logs: &mut Vec<LogLine>) {
         let frame_start = std::time::Instant::now();
         let real_dt = dt.clamp(0.0, 0.1);
         self.real_time += real_dt as f64;
@@ -2154,14 +2595,21 @@ impl Runtime {
         // particles: the scene's emitters, the effects scripts played, every particle moving
         let t = std::time::Instant::now();
         self.fx.run(scene, dt);
+        self.marks.update(scene, dt);
         self.prof.cur.particles += t.elapsed().as_secs_f32() * 1000.0;
 
-        // agents walking the baked area
+        // agents walking the baked area, which follows what opens, closes, comes and goes
         let t = std::time::Instant::now();
+        if let Some(nav) = &mut self.queues.nav {
+            nav.follow(scene, dt);
+        }
         if scene.entities.iter().any(|e| e.agent.as_ref().map(|a| a.moving()).unwrap_or(false)) {
             let nav = self.queues.navmesh(scene);
-            for id in crate::navmesh::step_agents(scene, &nav, dt) {
-                self.queues.messages.push((id, "arrived".into(), vec![]));
+            for (id, what) in crate::navmesh::step_agents(scene, &nav, dt) {
+                self.queues.messages.push(match what {
+                    crate::navmesh::Happened::Arrived => (id, "arrived".into(), vec![]),
+                    crate::navmesh::Happened::Leapt(to, time) => (id, "jump".into(), vec![to_v(to), Value::Num(time as f64)]),
+                });
             }
         }
         self.prof.cur.navigation += t.elapsed().as_secs_f32() * 1000.0;
@@ -2184,15 +2632,25 @@ impl Runtime {
         // receiving the event (straight up when it is standing on `other`).
         // `on touch_start(other)` fires once when two entities begin to touch, and
         // `on touch_end(other)` once when they separate.
+        if dt <= 0.0 {
+            // stopped (`time.scale = 0`): nothing moves, so what touches goes on touching
+            self.prof.end_frame(frame_start.elapsed().as_secs_f32() * 1000.0);
+            return;
+        }
         let mut touching = HashSet::new();
         let t = std::time::Instant::now();
         let contacts = if scene.physics_engine == crate::scene::PhysicsEngine::Rapier {
             self.rapier.get_or_insert_with(Default::default).step(scene, dt)
         } else {
+            self.rapier.take().into_iter().for_each(|w| w.leave(scene));
             physics::step(scene, dt)
         };
         self.prof.cur.physics += t.elapsed().as_secs_f32() * 1000.0;
         for c in contacts {
+            // something destroyed by the touch before (a coin picked up) is not touched again
+            if self.queues.destroy.contains(&c.a) || self.queues.destroy.contains(&c.b) {
+                continue;
+            }
             let n = c.normal;
             let pair = (c.a.min(c.b), c.a.max(c.b));
             if touching.insert(pair) && !self.contacts.contains(&pair) {
@@ -2227,6 +2685,24 @@ impl Runtime {
     }
 }
 
+/// Whether a script moves by itself what touches its object. That is how platforms carried things
+/// until 0.28, as the manual showed: they would go twice as far if the ground took them along too.
+fn moves_what_it_touches(script: &cryo_lang::ast::Script) -> bool {
+    use cryo_lang::ast::{Expr, ExprKind, StmtKind};
+    let events = script.handlers.iter().chain(script.states.iter().flat_map(|s| &s.handlers));
+    let mut moves = script.uses.iter().filter_map(|u| u.script.as_ref()).any(|s| moves_what_it_touches(s));
+    for (_, event) in events.filter(|(name, f)| *name == "collide" && !f.params.is_empty()) {
+        let other = |e: &Expr| matches!(&e.kind, ExprKind::Ident(name) if *name == event.params[0].name);
+        let place = |e: &Expr| matches!(&e.kind, ExprKind::Member(of, name) if name == "position" && other(of));
+        event.each(&mut |s| match &s.kind {
+            StmtKind::Expr(Expr { kind: ExprKind::Call(f, _), .. }) => moves |= matches!(&f.kind, ExprKind::Member(of, name) if name == "translate" && other(of)),
+            StmtKind::Assign { target, .. } => moves |= place(target) || matches!(&target.kind, ExprKind::Member(of, _) if place(of)),
+            _ => {}
+        });
+    }
+    moves
+}
+
 /// Moves characters by the root motion of their clips: the model's travel (model space) turned
 /// into world space and given to the first entity up the tree with a physics body (as
 /// velocity when it is dynamic, so it still collides), or to the model itself.
@@ -2242,14 +2718,14 @@ pub fn apply_root_motion(scene: &mut Scene, moved: &[(u64, Vec3)], dt: f32) {
             }
             cur = scene.get(c).and_then(|e| e.parent);
         }
-        let parent = scene.parent_matrix(target);
+        let parent_inv = scene.parent_inverse(target);
         let Some(e) = scene.get_mut(target) else { continue };
         match &mut e.physics {
             Some(p) if p.kind == crate::scene::BodyKind::Dynamic && dt > 0.0 => {
                 p.velocity.x = world.x / dt;
                 p.velocity.z = world.z / dt;
             }
-            _ => e.position += parent.inverse().transform_vector3(world),
+            _ => e.position += parent_inv.map(|inv| inv.transform_vector3(world)).unwrap_or(Vec3::ZERO),
         }
     }
 }
@@ -2288,6 +2764,37 @@ mod tests {
         assert!((scene.get(cube).unwrap().position.x - 10.0).abs() < 1e-3);
         assert!(scene.find_by_name("Ground").is_none());
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_platform_whose_script_carries_does_not_carry_twice() {
+        // the way the manual showed until 0.28, and the way of now
+        let old = "script Lift {\n var delta = vec3(0)\n on update(dt) { delta = vec3(3 * dt, 0, 0)\n self.translate(delta) }\n\
+                   on collide(other, normal) { if normal.y < -0.5 and not other.trigger { other.translate(delta) } }\n}";
+        let new = "script Lift {\n on update(dt) { self.position.x += 3 * dt }\n on collide(other, normal) { other.send(\"hello\") }\n}";
+        for (name, text) in [("old", old), ("new", new)] {
+            let dir = std::env::temp_dir().join(format!("cryo_test_lift_{name}_{}", std::process::id()));
+            std::fs::create_dir_all(dir.join("scripts")).unwrap();
+            std::fs::write(dir.join("scripts/Lift.cryo"), text).unwrap();
+            std::fs::write(dir.join("scripts/Who.cryo"), "script Who {\n on update(dt) { hud(self.ground == nil ? \"air\" : self.ground.name) }\n}").unwrap();
+            let mut scene = Scene::default_scene();
+            let (ground, cube) = (scene.find_by_name("Ground").unwrap(), scene.find_by_name("Cube").unwrap());
+            scene.get_mut(ground).unwrap().script = Some(ScriptRef { path: "scripts/Lift.cryo".into(), props: Default::default() });
+            let e = scene.get_mut(cube).unwrap();
+            e.position = Vec3::new(1.0, 0.5, 0.0);
+            e.physics = Some(Physics::new(BodyKind::Dynamic, ColliderShape::Box));
+            e.script = Some(ScriptRef { path: "scripts/Who.cryo".into(), props: Default::default() });
+            let mut logs = vec![];
+            let mut rt = Runtime::start(&mut scene, &dir, &mut logs);
+            for _ in 0..60 {
+                rt.update(&mut scene, &InputState::default(), 1.0 / 60.0, &mut logs);
+            }
+            let x = |id| scene.get(id).unwrap().position.x;
+            assert!((x(ground) - 3.0).abs() < 0.01 && (x(cube) - 4.0).abs() < 0.12, "{name}: the ground went to {}, the cube to {}", x(ground), x(cube));
+            assert_eq!(rt.hud, "Ground");
+            assert!(logs.iter().all(|l| l.level != LogLevel::Error));
+            std::fs::remove_dir_all(dir).ok();
+        }
     }
 
     #[test]
@@ -2368,13 +2875,14 @@ mod tests {
 
     impl Game {
         fn new(tag: &str) -> Game {
-            Game::new_with(tag, crate::scene::PhysicsEngine::Classic)
+            Game::new_with(tag, crate::scene::PhysicsEngine::Rapier)
         }
         fn new_with(tag: &str, engine: crate::scene::PhysicsEngine) -> Game {
             let dir = std::env::temp_dir().join(format!("cryo_platformer_{}_{tag}", std::process::id()));
             std::fs::remove_dir_all(&dir).ok();
             let rel = crate::project::ensure_project(&dir).unwrap();
             let mut scene = Scene::from_json(&std::fs::read_to_string(dir.join(rel)).unwrap()).unwrap();
+            assert_eq!(scene.physics_engine, crate::scene::PhysicsEngine::Rapier, "what new projects get");
             scene.physics_engine = engine;
             let mut logs = vec![];
             let mut rt = Runtime::start(&mut scene, &dir, &mut logs);
@@ -2456,25 +2964,68 @@ mod tests {
         g.finish();
     }
 
-    #[test]
-    fn the_platformer_also_plays_on_rapier_physics() {
-        let mut g = Game::new_with("rapier", crate::scene::PhysicsEngine::Rapier);
-        g.frames(120);
-        assert!(g.grounded("Player"), "standing on the island");
-        let start = g.pos("Player");
-        g.press("w");
-        g.frames(60);
-        g.release("w");
-        let walked = g.pos("Player");
-        assert!(Vec3::new(walked.x - start.x, 0.0, walked.z - start.z).length() > 2.0, "walked: {start} -> {walked}");
-        g.frames(30);
+    /// Plays a test in both physics: new projects have Rapier, older ones the classic.
+    fn in_both(tag: &str, play: fn(Game)) {
+        for engine in [crate::scene::PhysicsEngine::Rapier, crate::scene::PhysicsEngine::Classic] {
+            play(Game::new_with(&format!("{tag}_{engine:?}"), engine));
+        }
+    }
+
+    /// How the hero moves, in numbers: a run, what it takes to stop, a jump with Space held or
+    /// just tapped, a jump on the run, and a slide along a wall.
+    fn feel(engine: crate::scene::PhysicsEngine) -> Vec<(&'static str, f32)> {
+        let mut g = Game::new_with(&format!("feel_{engine:?}"), engine);
         let ground = g.pos("Player").y;
+        let run = |g: &mut Game, frames| {
+            let from = g.pos("Player");
+            g.frames(frames);
+            (g.pos("Player") - from).with_y(0.0).length()
+        };
+        let mut told = vec![("standing height", ground)];
+        g.teleport("Player", Vec3::new(-10.0, ground, 10.0));
+        g.frames(10);
+        (g.press("w"), g.press("d"));
+        told.push(("a second of running", run(&mut g, 60)));
+        (g.release("w"), g.release("d"));
+        told.push(("metres to stop", run(&mut g, 60)));
+        for (what, held) in [("a jump with Space held", 200), ("a jump with Space tapped", 3)] {
+            g.press("space");
+            g.frames(held.min(3));
+            if held == 3 {
+                g.release("space");
+            }
+            told.push((what, g.until_landed() - ground));
+            g.release("space");
+            g.frames(40);
+        }
+        g.teleport("Player", Vec3::new(-10.0, ground, 10.0));
+        g.frames(10);
+        (g.press("w"), g.press("d"));
+        g.frames(30);
+        let from = g.pos("Player");
         g.press("space");
-        let top = g.until_landed() - ground;
+        g.until_landed();
+        told.push(("a jump on the run", (g.pos("Player") - from).with_y(0.0).length()));
         g.release("space");
-        assert!(top > 1.2 && top < 3.0, "jumped {top} m");
-        assert!(g.grounded("Player"));
+        let wall = g.scene.add_mesh(Shape::Cube);
+        let e = g.scene.get_mut(wall).unwrap();
+        (e.position, e.scale) = (Vec3::new(0.0, 2.0, 0.0), Vec3::new(20.0, 4.0, 1.0));
+        e.physics = Some(Physics::new(BodyKind::Static, ColliderShape::Box));
+        g.teleport("Player", Vec3::new(-6.0, ground, 3.0));
+        g.frames(60);
+        told.push(("half a second along a wall", run(&mut g, 30)));
+        told.push(("the place it has at the wall", g.pos("Player").z));
         g.finish();
+        told
+    }
+
+    #[test]
+    fn the_hero_moves_the_same_in_both_physics() {
+        let (classic, rapier) = (feel(crate::scene::PhysicsEngine::Classic), feel(crate::scene::PhysicsEngine::Rapier));
+        for ((what, a), (_, b)) in classic.iter().zip(&rapier) {
+            assert!((a - b).abs() < 0.03, "{what}: {a} in the classic physics, {b} in Rapier");
+        }
+        assert!(classic.iter().all(|(_, x)| *x > 0.2), "{classic:?}");
     }
 
     #[test]
@@ -2484,7 +3035,7 @@ mod tests {
         assert!(g.rt.prof.frames.len() >= 10);
         assert!(g.rt.prof.scripts.contains_key("scripts/Player.cryo"), "{:?}", g.rt.prof.scripts.keys().collect::<Vec<_>>());
         // line 113 of Player.cryo: the first statement of `on update`
-        g.rt.breakpoints.insert("scripts/Player.cryo".into(), [113].into_iter().collect());
+        g.rt.set_breakpoints(&[("scripts/Player.cryo".to_string(), [(113, String::new())].into())].into());
         g.frame();
         let hit = g.rt.debug_hit.clone().expect("stopped at the breakpoint");
         assert_eq!(hit.script, "scripts/Player.cryo");
@@ -2498,7 +3049,7 @@ mod tests {
         assert!(g.rt.debug_hit.is_none());
         g.frame();
         assert!(g.rt.debug_hit.is_some());
-        g.rt.breakpoints.clear();
+        g.rt.set_breakpoints(&Default::default());
         g.rt.debug_continue();
         g.frames(3);
         assert!(g.rt.debug_hit.is_none());
@@ -2507,68 +3058,70 @@ mod tests {
 
     #[test]
     fn platformer_jumps_get_higher_in_a_chain() {
-        let mut g = Game::new("jumps");
-        let ground = g.pos("Player").y;
-        // run diagonally across the island so three jumps fit, and so the chain counts
-        g.teleport("Player", Vec3::new(-10.0, ground, 10.0));
-        g.frames(10);
-        g.press("w");
-        g.press("d");
-        g.frames(12);
-        let mut peaks = vec![];
-        for _ in 0..3 {
-            g.press("space");
-            peaks.push(g.until_landed() - ground);
-            g.release("space");
-            g.frame();
-        }
-        assert!(peaks[0] > 1.8 && peaks[0] < 2.4, "single jump: {peaks:?}");
-        assert!(peaks[1] > peaks[0] + 0.4, "double jump: {peaks:?}");
-        assert!(peaks[2] > 3.7, "triple jump: {peaks:?}");
-        g.release("w");
-        g.finish();
+        in_both("jumps", |mut g| {
+            let ground = g.pos("Player").y;
+            // run diagonally across the island so three jumps fit, and so the chain counts
+            g.teleport("Player", Vec3::new(-10.0, ground, 10.0));
+            g.frames(10);
+            g.press("w");
+            g.press("d");
+            g.frames(12);
+            let mut peaks = vec![];
+            for _ in 0..3 {
+                g.press("space");
+                peaks.push(g.until_landed() - ground);
+                g.release("space");
+                g.frame();
+            }
+            assert!(peaks[0] > 1.8 && peaks[0] < 2.4, "single jump: {peaks:?}");
+            assert!(peaks[1] > peaks[0] + 0.4, "double jump: {peaks:?}");
+            assert!(peaks[2] > 3.7, "triple jump: {peaks:?}");
+            g.release("w");
+            g.finish();
+        });
     }
 
     #[test]
     fn platformer_backflip_long_jump_and_ground_pound() {
-        let mut g = Game::new("moves");
-        let start = g.pos("Player");
-        // backflip: crouch + jump while standing still
-        g.press("shift");
-        g.frames(3);
-        g.press("space");
-        let top = g.until_landed() - start.y;
-        g.release("space");
-        g.release("shift");
-        assert!(top > 3.4, "backflip height {top}");
+        in_both("moves", |mut g| {
+            let start = g.pos("Player");
+            // backflip: crouch + jump while standing still
+            g.press("shift");
+            g.frames(3);
+            g.press("space");
+            let top = g.until_landed() - start.y;
+            g.release("space");
+            g.release("shift");
+            assert!(top > 3.4, "backflip height {top}");
 
-        // long jump: run, crouch + jump -> travels much further than a normal jump
-        g.teleport("Player", start);
-        g.frames(10);
-        g.press("w");
-        g.frames(40);
-        let from = g.pos("Player").z;
-        g.press("shift");
-        g.press("space");
-        g.frame();
-        g.release("shift");
-        g.until_landed();
-        g.release("space");
-        let dist = from - g.pos("Player").z;
-        assert!(dist > 6.5, "long jump distance {dist}");
-        g.release("w");
+            // long jump: run, crouch + jump -> travels much further than a normal jump
+            g.teleport("Player", start);
+            g.frames(10);
+            g.press("w");
+            g.frames(40);
+            let from = g.pos("Player").z;
+            g.press("shift");
+            g.press("space");
+            g.frame();
+            g.release("shift");
+            g.until_landed();
+            g.release("space");
+            let dist = from - g.pos("Player").z;
+            assert!(dist > 6.5, "long jump distance {dist}");
+            g.release("w");
 
-        // ground pound: slam down much faster than falling
-        g.teleport("Player", start);
-        g.frames(10);
-        g.tap("space");
-        g.frames(20);
-        g.tap("shift");
-        g.frames(18);
-        let vy = g.scene.get(g.id("Player")).unwrap().physics.as_ref().unwrap().velocity.y;
-        assert!(vy < -20.0 || g.grounded("Player"), "ground pound speed {vy}");
-        g.until_landed();
-        g.finish();
+            // ground pound: slam down much faster than falling
+            g.teleport("Player", start);
+            g.frames(10);
+            g.tap("space");
+            g.frames(20);
+            g.tap("shift");
+            g.frames(18);
+            let vy = g.scene.get(g.id("Player")).unwrap().physics.as_ref().unwrap().velocity.y;
+            assert!(vy < -20.0 || g.grounded("Player"), "ground pound speed {vy}");
+            g.until_landed();
+            g.finish();
+        });
     }
 
     #[test]
@@ -2619,159 +3172,165 @@ mod tests {
 
     #[test]
     fn platformer_hopper_reaches_the_tower_shard() {
-        let mut g = Game::new("tower");
-        let hopper = g.pos("Hopper");
-        g.teleport("Player", hopper + Vec3::new(0.0, 0.2, 3.5));
-        g.frames(20);
-        g.tap("f");
-        g.frames(40);
-        // hop to the foot of the tower, then jump on top while pushing forward and right
-        g.teleport("Hopper", Vec3::new(8.0, 3.7, -55.5));
-        g.frames(30);
-        g.press("w");
-        g.tap("space");
-        g.frames(70);
-        g.release("w");
-        g.frames(80);
-        assert!(g.pos("Hopper").y > 9.5, "hopper should stand on the tower: {:?} hud {}", g.pos("Hopper"), g.rt.hud);
-        // leave the Hopper next to the shard and grab it
-        g.tap("e");
-        g.frames(5);
-        if let Some(shard) = g.scene.find_by_name("Frost Shard 2") {
-            let p = g.scene.get(shard).unwrap().position;
-            g.teleport("Player", p);
+        in_both("tower", |mut g| {
+            let hopper = g.pos("Hopper");
+            g.teleport("Player", hopper + Vec3::new(0.0, 0.2, 3.5));
+            g.frames(20);
+            g.tap("f");
+            g.frames(40);
+            // hop to the foot of the tower, then jump on top while pushing forward and right
+            g.teleport("Hopper", Vec3::new(8.0, 3.7, -55.5));
+            g.frames(30);
+            g.press("w");
+            g.tap("space");
+            g.frames(70);
+            g.release("w");
+            g.frames(80);
+            assert!(g.pos("Hopper").y > 9.5, "hopper should stand on the tower: {:?} hud {}", g.pos("Hopper"), g.rt.hud);
+            // leave the Hopper next to the shard and grab it
+            g.tap("e");
             g.frames(5);
-        }
-        assert!(g.rt.hud.contains("Shards 1/5"), "{}", g.rt.hud);
-        g.finish();
+            if let Some(shard) = g.scene.find_by_name("Frost Shard 2") {
+                let p = g.scene.get(shard).unwrap().position;
+                g.teleport("Player", p);
+                g.frames(5);
+            }
+            assert!(g.rt.hud.contains("Shards 1/5"), "{}", g.rt.hud);
+            g.finish();
+        });
     }
 
     #[test]
     fn platformer_cap_bounce_crosses_the_big_gap() {
-        let mut g = Game::new("gap");
-        g.teleport("Player", Vec3::new(0.0, 3.85, -59.0));
-        g.frames(20);
-        // throw the cap from the edge and keep the button held so it hovers
-        g.press("w");
-        let mut thrown = false;
-        let mut jumped = false;
-        for _ in 0..400 {
-            let z = g.pos("Player").z;
-            if !thrown && z < -62.6 {
-                g.press("f");
-                thrown = true;
+        in_both("gap", |mut g| {
+            g.teleport("Player", Vec3::new(0.0, 3.85, -59.0));
+            g.frames(20);
+            // throw the cap from the edge and keep the button held so it hovers
+            g.press("w");
+            let mut thrown = false;
+            let mut jumped = false;
+            for _ in 0..400 {
+                let z = g.pos("Player").z;
+                if !thrown && z < -62.6 {
+                    g.press("f");
+                    thrown = true;
+                }
+                if !jumped && z < -63.6 {
+                    g.press("space");
+                    jumped = true;
+                }
+                g.frame();
+                if jumped && g.grounded("Player") {
+                    break;
+                }
+                assert!(g.pos("Player").y > -4.0, "fell into the sea at {:?}", g.pos("Player"));
             }
-            if !jumped && z < -63.6 {
-                g.press("space");
-                jumped = true;
-            }
-            g.frame();
-            if jumped && g.grounded("Player") {
-                break;
-            }
-            assert!(g.pos("Player").y > -4.0, "fell into the sea at {:?}", g.pos("Player"));
-        }
-        let p = g.pos("Player");
-        assert!(p.z < -74.5 && p.y > 3.5, "should land on Cap Isle, got {p:?}");
-        g.release("f");
-        g.release("w");
-        g.finish();
+            let p = g.pos("Player");
+            assert!(p.z < -74.5 && p.y > 3.5, "should land on Cap Isle, got {p:?}");
+            g.release("f");
+            g.release("w");
+            g.finish();
+        });
     }
 
     #[test]
     fn platformer_wall_jumps_climb_the_shaft() {
-        let mut g = Game::new("walls");
-        // between the two walls (inner faces at x = -9.5 and x = -6.5)
-        g.teleport("Player", Vec3::new(-8.0, 3.85, -58.0));
-        g.frames(20);
-        let mut top = 0.0f32;
-        let mut side = "a"; // push left first (towards Wall A at -X)
-        g.press("space");
-        g.frame();
-        g.release("space");
-        g.press(side);
-        for _ in 0..600 {
+        in_both("walls", |mut g| {
+            // between the two walls (inner faces at x = -9.5 and x = -6.5)
+            g.teleport("Player", Vec3::new(-8.0, 3.85, -58.0));
+            g.frames(20);
+            let mut top = 0.0f32;
+            let mut side = "a"; // push left first (towards Wall A at -X)
+            g.press("space");
             g.frame();
-            let p = g.pos("Player");
-            top = top.max(p.y);
-            let x = p.x;
-            // when touching a wall, jump off it and push towards the other one
-            let touching = if side == "a" { x < -9.05 } else { x > -6.95 };
-            if touching && !g.grounded("Player") {
-                g.release(side);
-                side = if side == "a" { "d" } else { "a" };
-                g.press(side);
-                g.tap("space");
+            g.release("space");
+            g.press(side);
+            for _ in 0..600 {
+                g.frame();
+                let p = g.pos("Player");
+                top = top.max(p.y);
+                let x = p.x;
+                // when touching a wall, jump off it and push towards the other one
+                let touching = if side == "a" { x < -9.05 } else { x > -6.95 };
+                if touching && !g.grounded("Player") {
+                    g.release(side);
+                    side = if side == "a" { "d" } else { "a" };
+                    g.press(side);
+                    g.tap("space");
+                }
+                if g.rt.hud.contains("Shards 1/5") {
+                    break;
+                }
             }
-            if g.rt.hud.contains("Shards 1/5") {
-                break;
-            }
-        }
-        assert!(g.rt.hud.contains("Shards 1/5"), "highest point {top}, hud: {}", g.rt.hud);
-        g.finish();
+            assert!(g.rt.hud.contains("Shards 1/5"), "highest point {top}, hud: {}", g.rt.hud);
+            g.finish();
+        });
     }
 
     #[test]
     fn platformer_pickups_enemies_platforms_and_respawn() {
-        let mut g = Game::new("misc");
-        // coins
-        let coin = g.scene.entities.iter().find(|e| e.name == "Coin").unwrap().id;
-        let p = g.scene.world_matrix(coin).w_axis.truncate();
-        g.teleport("Player", p);
-        g.frames(3);
-        assert!(g.rt.hud.contains("Coins 1"), "{}", g.rt.hud);
-        assert!(g.scene.get(coin).is_none());
-
-        // the moving platform carries the player along
-        let plat = g.pos("Moving Platform");
-        g.teleport("Player", plat + Vec3::new(0.0, 1.1, 0.0));
-        g.frames(150);
-        let d = g.pos("Player") - g.pos("Moving Platform");
-        assert!(d.x.abs() < 1.0 && d.z.abs() < 1.0 && (d.y - 1.05).abs() < 0.2, "not carried: {d:?}");
-        assert!((g.pos("Moving Platform").z - plat.z).abs() > 2.0, "platform did not move");
-
-        // stomping a Spiker removes it and bounces the player; touching its side hurts
-        let spikers = g.scene.entities.iter().filter(|e| e.name == "Spiker").count();
-        let sp = g.pos("Spiker");
-        g.teleport("Player", sp + Vec3::new(0.0, 2.2, 0.0));
-        g.frames(40);
-        assert_eq!(g.scene.entities.iter().filter(|e| e.name == "Spiker").count(), spikers - 1);
-        assert!(g.rt.hud.contains("HP 3/3"), "{}", g.rt.hud);
-        g.until_landed();
-        let sp = g.pos("Spiker");
-        g.teleport("Player", sp + Vec3::new(0.0, 0.25, 0.9));
-        g.frames(10);
-        assert!(g.rt.hud.contains("HP 2/3"), "{}", g.rt.hud);
-
-        // checkpoint, then a fall into the sea brings the player back to it
-        let cp = g.scene.entities.iter().filter(|e| e.name == "Checkpoint").nth(1).unwrap().position;
-        g.teleport("Player", cp + Vec3::new(0.0, 0.9, 0.0));
-        g.frames(30);
-        g.teleport("Player", Vec3::new(30.0, 0.0, -30.0));
-        g.frames(90);
-        let back = g.pos("Player");
-        assert!((back - cp).length() < 3.0, "respawned at {back:?}, checkpoint {cp:?}");
-
-        // the bounce pad reaches the summit
-        let pad = g.pos("Bounce Pad");
-        g.teleport("Player", pad + Vec3::new(0.0, 1.2, 0.0));
-        let mut top = 0.0f32;
-        for _ in 0..120 {
-            g.frame();
-            top = top.max(g.pos("Player").y);
-        }
-        assert!(top > 12.2, "bounce pad height {top}");
-
-        // every shard can be collected, which wins the game
-        for n in 1..=5 {
-            let p = g.pos(&format!("Frost Shard {n}"));
+        in_both("misc", |mut g| {
+            // coins
+            let coin = g.scene.entities.iter().find(|e| e.name == "Coin").unwrap().id;
+            let p = g.scene.world_matrix(coin).w_axis.truncate();
             g.teleport("Player", p);
             g.frames(3);
-        }
-        assert!(g.rt.hud.contains("Shards 5/5"), "{}", g.rt.hud);
-        assert!(g.rt.hud.contains("Thanks for playing"), "{}", g.rt.hud);
-        assert!(g.rt.audio.played > 5);
-        g.finish();
+            assert!(g.rt.hud.contains("Coins 1"), "{}", g.rt.hud);
+            assert!(g.scene.get(coin).is_none());
+
+            // the moving platform carries the player along
+            let plat = g.pos("Moving Platform");
+            g.teleport("Player", plat + Vec3::new(0.0, 1.1, 0.0));
+            g.frames(10);
+            let place = g.pos("Player") - g.pos("Moving Platform");
+            g.frames(140);
+            let d = g.pos("Player") - g.pos("Moving Platform");
+            assert!(d.distance(place) < 0.02 && (d.y - 1.05).abs() < 0.02, "not carried: from {place} to {d}");
+            assert!((g.pos("Moving Platform").z - plat.z).abs() > 2.0, "platform did not move");
+
+            // stomping a Spiker removes it and bounces the player; touching its side hurts
+            let spikers = g.scene.entities.iter().filter(|e| e.name == "Spiker").count();
+            let sp = g.pos("Spiker");
+            g.teleport("Player", sp + Vec3::new(0.0, 2.2, 0.0));
+            g.frames(40);
+            assert_eq!(g.scene.entities.iter().filter(|e| e.name == "Spiker").count(), spikers - 1);
+            assert!(g.rt.hud.contains("HP 3/3"), "{}", g.rt.hud);
+            g.until_landed();
+            let sp = g.pos("Spiker");
+            g.teleport("Player", sp + Vec3::new(0.0, 0.25, 0.9));
+            g.frames(10);
+            assert!(g.rt.hud.contains("HP 2/3"), "{}", g.rt.hud);
+
+            // checkpoint, then a fall into the sea brings the player back to it
+            let cp = g.scene.entities.iter().filter(|e| e.name == "Checkpoint").nth(1).unwrap().position;
+            g.teleport("Player", cp + Vec3::new(0.0, 0.9, 0.0));
+            g.frames(30);
+            g.teleport("Player", Vec3::new(30.0, 0.0, -30.0));
+            g.frames(90);
+            let back = g.pos("Player");
+            assert!((back - cp).length() < 3.0, "respawned at {back:?}, checkpoint {cp:?}");
+
+            // the bounce pad reaches the summit
+            let pad = g.pos("Bounce Pad");
+            g.teleport("Player", pad + Vec3::new(0.0, 1.2, 0.0));
+            let mut top = 0.0f32;
+            for _ in 0..120 {
+                g.frame();
+                top = top.max(g.pos("Player").y);
+            }
+            assert!(top > 12.2, "bounce pad height {top}");
+
+            // every shard can be collected, which wins the game
+            for n in 1..=5 {
+                let p = g.pos(&format!("Frost Shard {n}"));
+                g.teleport("Player", p);
+                g.frames(3);
+            }
+            assert!(g.rt.hud.contains("Shards 5/5"), "{}", g.rt.hud);
+            assert!(g.rt.hud.contains("Thanks for playing"), "{}", g.rt.hud);
+            assert!(g.rt.audio.played > 5);
+            g.finish();
+        });
     }
 
     #[test]
@@ -2874,6 +3433,42 @@ mod tests {
     fn no_errors(logs: &[LogLine]) {
         let errs: Vec<_> = logs.iter().filter(|l| l.level == LogLevel::Error).map(|l| l.text.clone()).collect();
         assert!(errs.is_empty(), "{errs:?}");
+    }
+
+    #[test]
+    fn scripts_read_what_each_player_does() {
+        let (dir, mut scene, _) = one_script("players", r#"script T {
+            on update(dt) {
+                let two = input.player(2)
+                global.same = input.player(1) == input
+                global.said = [two.down("space"), two.pressed("space"), input.down("space"), two.axis("horizontal"), two.mouse_dx, two.connected, input.connected]
+                global.three = [input.player(3).down("space"), input.player(3).connected, input.player(3).axis("vertical")]
+                global.count = [input.players, input.gamepads]
+            }
+            on alone() { input.players = 1 }
+            on five() { input.player(5) }
+        }"#);
+        let mut logs = vec![];
+        let mut rt = Runtime::start(&mut scene, &dir, &mut logs);
+        let two = InputState { down: ["space".to_string()].into(), pressed: ["space".to_string()].into(), pad: [-0.5, 0.0, 0.0, 0.0, 0.0, 0.0], mouse_dx: 3.0, connected: true, ..Default::default() };
+        let input = InputState { connected: true, gamepads: 1, others: vec![two], ..Default::default() };
+        assert_eq!(rt.players(), 1);
+        rt.update(&mut scene, &input, 0.016, &mut logs);
+        assert_eq!(rt.players(), 3, "as many as were asked for");
+        rt.update(&mut scene, &input, 0.016, &mut logs);
+        let said = |rt: &Runtime, name: &str| rt.queues.globals[name].to_string();
+        assert_eq!(said(&rt, "said"), "[true, true, false, -0.5, 3, true, true]");
+        assert_eq!(said(&rt, "three"), "[false, false, 0]");
+        assert_eq!((said(&rt, "count"), said(&rt, "same")), ("[3, 1]".into(), "true".into()));
+        let id = scene.find_by_name("Cube").unwrap();
+        rt.send_for_test(id, "alone", vec![]);
+        rt.update(&mut scene, &input, 0.016, &mut logs);
+        assert_eq!(rt.players(), 1);
+        assert_eq!(errors(&logs), Vec::<String>::new());
+        rt.send_for_test(id, "five", vec![]);
+        rt.update(&mut scene, &input, 0.016, &mut logs);
+        assert!(errors(&logs)[0].contains("no player 5"), "{:?}", errors(&logs));
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
@@ -3093,6 +3688,16 @@ mod tests {
         let p = scene.get(body).unwrap().position;
         assert!(p.x - start.x > 4.0 && (p.z - start.z).abs() < 0.05, "walked {:?}", p - start);
 
+        // the same with a body turned in the editor: W goes where the camera looks
+        scene.get_mut(body).unwrap().rotation = Vec3::new(0.0, 90.0, 0.0);
+        let from = scene.get(body).unwrap().position;
+        for _ in 0..30 {
+            rt.update(&mut scene, &keys(&[], &["w"]), step, &mut logs);
+        }
+        let (walked, look) = (scene.get(body).unwrap().position - from, scene.world_matrix(head).transform_vector3(Vec3::NEG_Z));
+        let flat = |v: Vec3| Vec3::new(v.x, 0.0, v.z).normalize();
+        assert!(flat(walked).dot(flat(look)) > 0.99, "walked {walked:?}, looking at {look:?}");
+
         // Space jumps
         rt.update(&mut scene, &keys(&["space"], &[]), step, &mut logs);
         let mut top: f32 = 0.0;
@@ -3108,6 +3713,37 @@ mod tests {
         rt.update(&mut scene, &InputState::default(), step, &mut logs);
         assert!(!rt.mouse_locked());
         no_errors(&logs);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn what_is_picked_up_is_picked_up_once() {
+        let dir = std::env::temp_dir().join(format!("cryo_once_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("scripts")).unwrap();
+        std::fs::write(dir.join("scripts/Coin.cryo"), "script Coin { on collide(other, normal) { log(\"coin\") self.destroy() } }").unwrap();
+        std::fs::write(dir.join("scripts/Hand.cryo"), "script Hand { on collide(other, normal) { log(\"hand\") } }").unwrap();
+        for engine in [crate::scene::PhysicsEngine::Classic, crate::scene::PhysicsEngine::Rapier] {
+            let mut scene = Scene::empty();
+            scene.physics_engine = engine;
+            let coin = scene.add_mesh(Shape::Sphere);
+            let mut p = Physics::new(BodyKind::Static, ColliderShape::Sphere);
+            p.is_trigger = true;
+            let e = scene.get_mut(coin).unwrap();
+            e.physics = Some(p);
+            e.script = Some(ScriptRef { path: "scripts/Coin.cryo".into(), ..Default::default() });
+            for x in [-0.6, 0.6] {
+                let id = scene.add_mesh(Shape::Sphere);
+                let e = scene.get_mut(id).unwrap();
+                e.position.x = x;
+                e.physics = Some(Physics::new(BodyKind::Dynamic, ColliderShape::Sphere));
+                e.script = Some(ScriptRef { path: "scripts/Hand.cryo".into(), ..Default::default() });
+            }
+            let mut logs = vec![];
+            let mut rt = Runtime::start(&mut scene, &dir, &mut logs);
+            rt.update(&mut scene, &InputState::default(), 1.0 / 60.0, &mut logs);
+            let said = |t: &str| logs.iter().filter(|l| l.text.contains(t)).count();
+            assert_eq!((said("coin"), said("hand")), (1, 1), "{engine:?}: {logs:?}");
+        }
         std::fs::remove_dir_all(dir).ok();
     }
 
@@ -3193,6 +3829,69 @@ mod tests {
     }
 
     #[test]
+    fn scripts_leave_marks_on_what_a_ray_finds() {
+        let dir = std::env::temp_dir().join(format!("cryo_marks_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("scripts")).unwrap();
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([0, 255, 0, 255])).save(dir.join("sign.png")).unwrap();
+        std::fs::write(
+            dir.join("scripts/Gun.cryo"),
+            "script Gun {
+                on start() {
+                    let hit = scene.raycast(vec3(0, 1, 5), vec3(0, 0, -1), 50)
+                    fx.mark(\"hole\", hit)
+                    fx.mark(\"sign.png\", hit, 0.5, 2, vec3(1, 0, 0), 90)
+                    fx.mark(\"blood\", {point: vec3(3, 0, 0), normal: vec3(0, 1, 0)}, nil, nil, nil, 0)
+                    // up there, there is nothing
+                    fx.mark(\"hole\", scene.raycast(vec3(0, 50, 0), vec3(0, 1, 0), 10))
+                    hud(\"\" + hit.direction)
+                }
+                on wash() { fx.clear_marks() }
+                on wrong(what) { fx.mark(what, {point: vec3(), normal: vec3(0, 1, 0)}) }
+                on paint() { self.color = vec3(0, 1, 0)\n hud(\"\" + self.color) }
+            }",
+        )
+        .unwrap();
+        let mut scene = Scene::empty();
+        let wall = scene.add_mesh(Shape::Cube);
+        scene.get_mut(wall).unwrap().scale = Vec3::new(4.0, 4.0, 0.2);
+        scene.get_mut(wall).unwrap().physics = Some(Physics::new(BodyKind::Static, ColliderShape::Box));
+        // (an object that is only a decal has a colour too)
+        let gun = scene.add_empty("Gun");
+        let e = scene.get_mut(gun).unwrap();
+        e.decal = Some(Decal::default());
+        e.script = Some(crate::scene::ScriptRef { path: "scripts/Gun.cryo".into(), ..Default::default() });
+        let mut logs = vec![];
+        let mut rt = Runtime::start(&mut scene, &dir, &mut logs);
+        let mut assets = crate::assets::Assets::new(dir.clone());
+        let idle = InputState::default();
+        let told = |logs: &[LogLine]| logs.iter().filter(|l| l.level == LogLevel::Error).map(|l| l.text.clone()).collect::<Vec<_>>();
+        assert_eq!((told(&logs), rt.hud.as_str()), (vec![], "(0, 0, -1)"));
+        let marks = rt.marks.painted(&scene, &mut assets);
+        assert_eq!(marks.iter().map(|m| m.look.picture.as_str()).collect::<Vec<_>>(), ["hole", "sign.png", "blood"]);
+        let (hole, sign, blood) = (&marks[0], &marks[1], &marks[2]);
+        assert!((hole.place.w_axis.truncate() - Vec3::new(0.0, 1.0, 0.1)).length() < 1e-4, "{}", hole.place);
+        assert!(hole.relief.is_some() && sign.relief.is_none() && sign.picture.as_ref().unwrap().rgba[1] == 255);
+        assert_eq!(sign.look.color, [1.0, 0.0, 0.0]);
+        // half a metre wide, with its top to the left
+        assert!((sign.place.y_axis.truncate() - Vec3::NEG_X * 0.5).length() < 1e-4, "{}", sign.place);
+        assert!(blood.look.color[0] > blood.look.color[1] * 5.0 && blood.place.z_axis.y > 0.0);
+        for _ in 0..70 {
+            rt.update(&mut scene, &idle, 1.0 / 30.0, &mut logs);
+        }
+        assert_eq!(rt.marks.painted(&scene, &mut assets).len(), 2, "the sign was to stay for 2 seconds");
+        rt.send_for_test(gun, "paint", vec![]);
+        rt.send_for_test(gun, "wash", vec![]);
+        rt.update(&mut scene, &idle, 1.0 / 30.0, &mut logs);
+        assert!(rt.marks.painted(&scene, &mut assets).is_empty());
+        assert_eq!((rt.hud.as_str(), scene.get(gun).unwrap().decal.as_ref().unwrap().color), ("(0, 1, 0)", [0.0, 1.0, 0.0]));
+        assert_eq!(told(&logs), Vec::<String>::new());
+        rt.send_for_test(gun, "wrong", vec![Value::text("hoel")]);
+        rt.update(&mut scene, &idle, 1.0 / 30.0, &mut logs);
+        assert!(told(&logs)[0].contains("`hoel`") && told(&logs)[0].contains("scorch"), "{:?}", told(&logs));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
     fn emitters_run_while_playing_and_scripts_play_and_stop_effects() {
         let dir = std::env::temp_dir().join(format!("cryo_fxrt_{}", std::process::id()));
         std::fs::create_dir_all(dir.join("scripts")).unwrap();
@@ -3230,6 +3929,43 @@ mod tests {
         assert_eq!(rt.hud, "was true now false");
         assert!(rt.fx.lights.is_empty());
         assert_eq!(rt.fx.list.iter().filter(|p| p.pos.x.abs() < 1.0 && p.glow).count(), 0);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_skipped_cutscene_is_not_heard_any_more() {
+        let (dir, mut scene, _) = one_script("skipped", "script T {\n var heard = \"\"\n on hint(text) { heard += text }\n on update(dt) { hud(heard) }\n}");
+        std::fs::create_dir_all(dir.join("sounds")).unwrap();
+        std::fs::write(dir.join("sounds/tone.wav"), crate::audio::synth_wav(5.0, |t| (t * 2800.0).sin() * 0.5)).unwrap();
+        let mut clip = crate::anim::Clip::new("Intro");
+        (clip.duration, clip.cutscene, clip.autoplay) = (10.0, true, true);
+        let sound = Action::Sound { file: "sounds/tone.wav".into(), volume: 1.0, channel: Default::default(), on: None };
+        for (t, action) in [
+            (0.0, sound.clone()),
+            (0.1, Action::Subtitle { text: "Once upon a time".into(), seconds: 9.0 }),
+            (5.0, sound),
+            (6.0, Action::Subtitle { text: "The end".into(), seconds: 3.0 }),
+            (7.0, Action::Broadcast { event: "hint".into(), arg: "run!".into() }),
+        ] {
+            clip.markers.push(crate::anim::Marker { t, action });
+        }
+        scene.animations = vec![clip];
+        let (mut logs, mut input) = (vec![], InputState::default());
+        let mut rt = Runtime::start(&mut scene, &dir, &mut logs);
+        let (audio, mut out) = Audio::with_mixer(dir.clone());
+        rt.audio = audio;
+        let mut loud = |frames: usize| ((0..frames * 2).map(|_| out.next().unwrap_or(0.0).powi(2)).sum::<f32>() / frames as f32).sqrt() > 0.1;
+        for _ in 0..10 {
+            rt.update(&mut scene, &input, 0.05, &mut logs);
+        }
+        assert!(rt.in_cutscene(&scene) && rt.subtitle() == Some("Once upon a time") && rt.audio.played == 1 && loud(4410));
+        input.pressed.insert("enter".into());
+        rt.update(&mut scene, &input, 0.05, &mut logs);
+        input.pressed.clear();
+        rt.update(&mut scene, &input, 0.05, &mut logs);
+        loud(4410);
+        assert!(!rt.in_cutscene(&scene) && rt.subtitle().is_none() && rt.audio.played == 1 && !loud(4410), "{:?} {}", rt.subtitle(), rt.audio.played);
+        assert_eq!(rt.hud, "run!", "what the rest of it does to the game still happens");
         std::fs::remove_dir_all(dir).ok();
     }
 
@@ -3297,8 +4033,8 @@ mod tests {
         assert!(rt.film.is_none());
         assert!(logs.iter().any(|l| l.level == LogLevel::Error && l.text.contains("none.cryovid")));
         // the same from the Timeline
-        rt.run_action(&Action::Video { file: "videos/intro.cryovid".into() }, &mut logs);
-        rt.run_action(&Action::Subtitle { text: "Now".into(), seconds: 1.0 }, &mut logs);
+        rt.run_action(&scene, &Action::Video { file: "videos/intro.cryovid".into() }, None, &mut logs);
+        rt.run_action(&scene, &Action::Subtitle { text: "Now".into(), seconds: 1.0 }, None, &mut logs);
         rt.update(&mut scene, &idle, 0.02, &mut logs);
         assert!(rt.film.is_some() && rt.subtitle() == Some("Now"));
         std::fs::remove_dir_all(dir).ok();
@@ -3419,5 +4155,382 @@ mod tests {
             "impulse should launch probe upward"
         );
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A project with one script on the default scene's cube.
+    fn one_script(tag: &str, src: &str) -> (std::path::PathBuf, Scene, u64) {
+        let dir = std::env::temp_dir().join(format!("cryo_{tag}_{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(dir.join("scripts")).unwrap();
+        std::fs::create_dir_all(dir.join("prefabs")).unwrap();
+        std::fs::write(dir.join("scripts/T.cryo"), src).unwrap();
+        let mut scene = Scene::default_scene();
+        let cube = scene.find_by_name("Cube").unwrap();
+        scene.get_mut(cube).unwrap().script = Some(ScriptRef { path: "scripts/T.cryo".into(), ..Default::default() });
+        (dir, scene, cube)
+    }
+
+    fn errors(logs: &[LogLine]) -> Vec<String> {
+        logs.iter().filter(|l| l.level == LogLevel::Error).map(|l| l.text.clone()).collect()
+    }
+
+    /// What the engine gains in a new version does not take the names of the scripts that exist:
+    /// a script's own fields, functions and events win over functions and objects of the engine.
+    #[test]
+    fn the_names_of_a_script_win_over_the_ones_of_the_engine() {
+        let src = r#"script T {
+            var time = "my time"
+            var language = 3
+            fn translate(x: num) -> num { return x * 2 }
+            fn choose(a: num, b: num) -> num { return a + b }
+            fn log_all(fx: num) { log(time, language, translate(4), choose(1, 2), fx) }
+            on start() {
+                let scene = "my scene"
+                for input in ["my input"] { log(scene, input) }
+                log_all(7)
+            }
+        }"#;
+        let (dir, mut scene, _) = one_script("own_names", src);
+        let script = cryo_lang::parse(src).unwrap();
+        assert!(crate::api::mistakes(&script).is_empty());
+        let mut logs = vec![];
+        let _rt = Runtime::start(&mut scene, &dir, &mut logs);
+        let said: Vec<&str> = logs.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(said, ["[T] my scene my input", "[T] my time 3 8 3 7"]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The cube of `one_script` becomes a skeleton that walks, with a body of its size, on a floor.
+    fn a_walker(dir: &Path, scene: &mut Scene, cube: u64, engine: crate::scene::PhysicsEngine) {
+        let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("template/ashen");
+        for f in std::fs::read_dir(from).unwrap().flatten().filter(|f| ["skeleton", "tex_"].iter().any(|n| f.file_name().to_string_lossy().starts_with(n))) {
+            std::fs::copy(f.path(), dir.join(f.file_name())).unwrap();
+        }
+        (scene.physics_engine, scene.gravity) = (engine, -9.81);
+        let floor = scene.add_mesh(Shape::Cube);
+        let e = scene.get_mut(floor).unwrap();
+        (e.position, e.scale) = (Vec3::new(0.0, -0.5, 0.0), Vec3::new(40.0, 1.0, 40.0));
+        e.physics = Some(Physics::new(BodyKind::Static, ColliderShape::Box));
+        let e = scene.get_mut(cube).unwrap();
+        e.position = Vec3::new(0.0, 0.02, 0.0);
+        let mut body = Physics::new(BodyKind::Dynamic, ColliderShape::Box);
+        body.character = true;
+        e.physics = Some(body);
+        let m = e.mesh.as_mut().unwrap();
+        (m.model, m.animation) = (Some("skeleton.gltf".into()), "Walk".into());
+        m.model_bounds = Some(([0.0, 0.9, 0.0], [0.4, 0.9, 0.4]));
+    }
+
+    #[test]
+    fn scripts_let_a_model_fall_like_a_rag_doll_and_get_it_up() {
+        use crate::scene::PhysicsEngine;
+        for engine in [PhysicsEngine::Rapier, PhysicsEngine::Classic] {
+            let (dir, mut scene, cube) = one_script(
+                &format!("ragdoll_{engine:?}"),
+                "script T {\n var n = 0\n var fell = false\n\
+                 on update(dt) {\n n += 1\n self.velocity = vec3(0, self.velocity.y, 0)\n\
+                 if n >= 20 and n < 25 { fell = self.ragdoll(true, vec3(0, 1, 1)) }\n\
+                 if n == 200 { self.ragdoll(false) }\n\
+                 hud(str(fell)) }\n}",
+            );
+            a_walker(&dir, &mut scene, cube, engine);
+            let (mut logs, input) = (vec![], InputState::default());
+            let mut rt = Runtime::start(&mut scene, &dir, &mut logs);
+            let mut frames = |scene: &mut Scene, n: usize, logs: &mut Vec<LogLine>| {
+                (0..n).for_each(|_| rt.update(scene, &input, 1.0 / 60.0, logs));
+                rt.hud.clone()
+            };
+            frames(&mut scene, 60, &mut logs);
+            let time = |scene: &Scene| scene.get(cube).unwrap().mesh.as_ref().unwrap().anim.time;
+            let clip = time(&scene);
+            let hud = frames(&mut scene, 60, &mut logs);
+            let e = scene.get(cube).unwrap();
+            let (limp, fallen) = (e.mesh.as_ref().unwrap().anim.limp.is_some(), e.physics.as_ref().unwrap().fallen);
+            let notes = logs.iter().filter(|l| l.level == LogLevel::Warn && l.text.contains("Rapier")).count();
+            if engine == PhysicsEngine::Rapier {
+                assert!(hud == "true" && limp && fallen && notes == 0);
+                assert!(e.position.z > 0.8, "thrown five times: {}", e.position);
+                assert_eq!(time(&scene), clip, "its clip waits");
+                frames(&mut scene, 120, &mut logs);
+                let e = scene.get(cube).unwrap();
+                assert!(e.mesh.as_ref().unwrap().anim.limp.is_none() && !e.physics.as_ref().unwrap().fallen);
+                assert!(e.physics.as_ref().unwrap().grounded && time(&scene) > clip, "up again, it walks");
+                // and it stands when the game changes to the classic physics while it lies
+                scene.get_mut(cube).unwrap().mesh.as_mut().unwrap().play_animation("Idle", false);
+                let project = dir.clone();
+                let mut world = crate::physics_rapier::RapierWorld::default();
+                assert!(world.fall(&mut scene, cube, &project, Vec3::ZERO));
+                world.leave(&mut scene);
+                let e = scene.get(cube).unwrap();
+                assert!(e.mesh.as_ref().unwrap().anim.limp.is_none() && !e.physics.as_ref().unwrap().fallen);
+            } else {
+                assert!(hud == "false" && !limp && !fallen && time(&scene) > clip);
+                assert_eq!(notes, 1, "says what is missing, once: {:?}", logs.iter().map(|l| &l.text).collect::<Vec<_>>());
+            }
+            assert_eq!(errors(&logs), Vec::<String>::new());
+            std::fs::remove_dir_all(dir).ok();
+        }
+        // on an object without a model, the error says what it needs
+        let (dir, mut scene, cube) = one_script("ragdoll_none", "script T {\n on start() { self.ragdoll(true) }\n}");
+        scene.get_mut(cube).unwrap().mesh.as_mut().unwrap().model = None;
+        let mut logs = vec![];
+        Runtime::start(&mut scene, &dir, &mut logs).update(&mut scene, &InputState::default(), 0.05, &mut logs);
+        assert!(errors(&logs).iter().any(|e| e.contains(&needs_rig("ragdoll"))), "{:?}", errors(&logs));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// The object of `one_script` becomes the puppet of "+ Create".
+    fn a_face(dir: &Path, scene: &mut Scene, id: u64) {
+        std::fs::write(dir.join("face.gltf"), crate::puppet::model()).unwrap();
+        let m = scene.get_mut(id).unwrap().mesh.as_mut().unwrap();
+        (m.model, m.animation) = (Some("face.gltf".into()), "Idle".into());
+    }
+
+    #[test]
+    fn scripts_move_the_morphs_of_a_model() {
+        let (dir, mut scene, cube) = one_script(
+            "morphs",
+            "script T {\n var n = 0\n var seen = []\n\
+             on start() {\n self.set_morph(\"smile\", 1)\n self.set_morph(\"Open\", 0.8, 0.5) }\n\
+             on update(dt) {\n n += 1\n\
+             if n == 15 { self.set_morph(\"Smile\", nil) }\n\
+             hud(str(len(self.morphs())) + \" \" + self.morphs()[0] + \" \" + round(self.morph(\"Open\") * 100) + \" \" + self.morph(\"Smile\")) }\n}",
+        );
+        a_face(&dir, &mut scene, cube);
+        let (mut logs, input) = (vec![], InputState::default());
+        let mut rt = Runtime::start(&mut scene, &dir, &mut logs);
+        let mut frames = |scene: &mut Scene, n: usize, logs: &mut Vec<LogLine>| {
+            (0..n).for_each(|_| rt.update(scene, &input, 0.05, logs));
+            rt.hud.clone()
+        };
+        assert_eq!(frames(&mut scene, 1, &mut logs), "8 Open 0 1", "a name that is not written quite like it is found too");
+        assert_eq!(frames(&mut scene, 5, &mut logs), "8 Open 40 1", "half of the time, half of the way");
+        assert_eq!(frames(&mut scene, 8, &mut logs), "8 Open 80 1");
+        assert_eq!(frames(&mut scene, 1, &mut logs), "8 Open 80 0", "the clip has no smile");
+        // the clip that plays goes on blinking
+        let blinks = (0..60).any(|_| {
+            frames(&mut scene, 1, &mut logs);
+            let sk = crate::skel::of_file(&dir.join("face.gltf")).unwrap();
+            crate::pose::morphs(&sk, scene.get(cube).unwrap().mesh.as_ref().unwrap())[5] > 0.4
+        });
+        assert!(blinks);
+        assert_eq!(errors(&logs), Vec::<String>::new());
+        std::fs::remove_dir_all(dir).ok();
+
+        // what there is not, says what there is
+        for (call, model, wanted) in [
+            ("self.set_morph(\"Smlie\", 1)", true, "the model has no morph `Smlie` (did you mean `Smile`?). It has \"Open\", \"Wide\", \"Round\""),
+            ("self.morph(\"Smile\")", false, "this object has no model with morphs"),
+            ("self.set_morph(\"Smile\", \"much\")", true, "`set_morph` expects (name: text, weight: num|nil, seconds?: num), not (text, text)"),
+        ] {
+            let (dir, mut scene, cube) = one_script("morphs_wrong", &format!("script T {{\n on start() {{ {call} }}\n}}"));
+            if model {
+                a_face(&dir, &mut scene, cube);
+            }
+            let mut logs = vec![];
+            Runtime::start(&mut scene, &dir, &mut logs).update(&mut scene, &InputState::default(), 0.05, &mut logs);
+            assert!(errors(&logs).iter().any(|e| e.contains(wanted)), "{call}: {:?}", errors(&logs));
+            std::fs::remove_dir_all(dir).ok();
+        }
+    }
+
+    #[test]
+    fn the_example_face_speaks_when_the_player_comes_near() {
+        let (dir, mut scene, cube) = one_script("face_speech", crate::project::TALKING_FACE);
+        a_face(&dir, &mut scene, cube);
+        std::fs::create_dir_all(dir.join("sounds")).unwrap();
+        std::fs::write(dir.join("sounds/Speech.wav"), crate::puppet::speech().wav()).unwrap();
+        scene.animations.push(crate::puppet::speaking("Speech", cube, "sounds/Speech.wav"));
+        let player = scene.add_empty("Someone");
+        let e = scene.get_mut(player).unwrap();
+        (e.tag, e.position) = ("player".into(), Vec3::new(3.0, 0.0, -20.0));
+        let (mut logs, input) = (vec![], InputState::default());
+        let mut rt = Runtime::start(&mut scene, &dir, &mut logs);
+        let sk = crate::skel::of_file(&dir.join("face.gltf")).unwrap();
+        let open = |scene: &Scene| crate::pose::morphs(&sk, scene.get(cube).unwrap().mesh.as_ref().unwrap())[0];
+        for _ in 0..40 {
+            rt.update(&mut scene, &input, 0.05, &mut logs);
+            assert!(open(&scene) == 0.0 && rt.playing.is_empty(), "too far to say anything");
+        }
+        assert!(scene.get(cube).unwrap().mesh.as_ref().unwrap().anim.look.is_some(), "but it looks");
+        scene.get_mut(player).unwrap().position.z = -6.0;
+        let (mut most, mut subtitles) = (0.0f32, vec![]);
+        let length = scene.animations.last().unwrap().duration;
+        for _ in 0..(length / 0.05) as usize + 20 {
+            rt.update(&mut scene, &input, 0.05, &mut logs);
+            most = most.max(open(&scene));
+            if let Some(line) = rt.subtitle().map(String::from).filter(|line| subtitles.last() != Some(line)) {
+                subtitles.push(line);
+            }
+        }
+        assert!(most > 0.8 && subtitles.len() == 3 && rt.audio.played == 1, "{most} {subtitles:?} {}", rt.audio.played);
+        assert!(rt.playing.is_empty() && scene.get(cube).unwrap().mesh.as_ref().unwrap().morphs.is_empty(), "the clips have it again");
+        assert_eq!(errors(&logs), Vec::<String>::new());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn impulses_throw_characters_too() {
+        use crate::scene::PhysicsEngine;
+        // how high an impulse of 6 takes it: for Rapier someone tall weighs 0.7 and one as wide as tall
+        // 0.79 (their volume), and the classic physics knows no weight
+        for (engine, tall, most) in [(PhysicsEngine::Rapier, 1.8, 3.7), (PhysicsEngine::Rapier, 1.0, 2.98), (PhysicsEngine::Classic, 1.8, 1.83)] {
+            let (dir, mut scene, cube) = one_script(
+                &format!("impulse_{engine:?}_{tall}"),
+                "script T {\n var n = 0\n on update(dt) {\n n += 1\n if n == 20 { self.add_impulse(vec3(4, 6, 0)) } }\n}",
+            );
+            a_walker(&dir, &mut scene, cube, engine);
+            if tall < 1.5 {
+                scene.get_mut(cube).unwrap().mesh.as_mut().unwrap().model_bounds = Some(([0.0, 0.5, 0.0], [0.5; 3]));
+            }
+            let mut logs = vec![];
+            let mut rt = Runtime::start(&mut scene, &dir, &mut logs);
+            let mut high = 0f32;
+            for _ in 0..80 {
+                rt.update(&mut scene, &InputState::default(), 1.0 / 60.0, &mut logs);
+                high = high.max(scene.get(cube).unwrap().position.y);
+            }
+            assert_eq!(errors(&logs), Vec::<String>::new());
+            let far = scene.get(cube).unwrap().position.x;
+            assert!((high - most).abs() < 0.15 && (3.0..6.0).contains(&far), "{engine:?} {tall}: {high} m up, {far} m away");
+            std::fs::remove_dir_all(dir).ok();
+        }
+    }
+
+    #[test]
+    fn prefabs_start_before_they_hear_anything_and_know_the_time() {
+        let (dir, mut scene, _) = one_script(
+            "spawn_order",
+            "script T {\n var t = 0\n on update(dt) {\n t += dt\n if t > 0.5 and t < 0.55 {\n\
+             let b = scene.spawn_prefab(\"prefabs/B.cryoprefab\", vec3(0, 5, 0))\n b.send(\"aim\", 7)\n } } }",
+        );
+        std::fs::write(
+            dir.join("scripts/B.cryo"),
+            "script B {\n var born = -1\n var log = \"\"\n var made = time.total\n\
+             on start() { born = time.total \n log += \"start \" }\n\
+             on aim(n) { log += \"aim\" + n \n hud(log + \" \" + (made > 0.4)) } }",
+        )
+        .unwrap();
+        let mut p = Scene::empty();
+        let b = p.add_empty("B");
+        p.get_mut(b).unwrap().script = Some(ScriptRef { path: "scripts/B.cryo".into(), ..Default::default() });
+        std::fs::write(dir.join("prefabs/B.cryoprefab"), p.prefab_json(b).unwrap()).unwrap();
+        let mut logs = vec![];
+        let mut rt = Runtime::start(&mut scene, &dir, &mut logs);
+        for _ in 0..14 {
+            rt.update(&mut scene, &InputState::default(), 0.05, &mut logs);
+        }
+        assert_eq!(errors(&logs), Vec::<String>::new());
+        assert_eq!(rt.hud, "start aim7 true");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn long_conversations_go_on_in_the_next_frame_and_endless_ones_are_cut() {
+        let (dir, mut scene, _) = one_script(
+            "talk",
+            "script T {\n on start() { self.send(\"count\", 20) }\n\
+             on count(n) { if n > 0 { self.send(\"count\", n - 1) } else { hud(\"done\") } }\n\
+             on boom() { self.send(\"boom\") \n self.send(\"boom\") \n self.send(\"boom\") \n self.send(\"boom\") } }",
+        );
+        let mut logs = vec![];
+        let mut rt = Runtime::start(&mut scene, &dir, &mut logs);
+        for _ in 0..4 {
+            rt.update(&mut scene, &InputState::default(), 0.05, &mut logs);
+        }
+        assert_eq!(rt.hud, "done", "no message is lost");
+        rt.emit("boom", vec![]);
+        for _ in 0..4 {
+            rt.update(&mut scene, &InputState::default(), 0.05, &mut logs);
+        }
+        assert!(errors(&logs).iter().any(|e| e.contains("without end")), "{logs:?}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn distances_and_look_at_work_for_entities_inside_others() {
+        let (dir, mut scene, cube) = one_script(
+            "nested_look",
+            "script T {\n on start() {\n let g = scene.find(\"Goal\")\n self.look_at(vec3(10, 1, -10))\n hud(self.distance_to(g)) } }",
+        );
+        let holder = scene.add_empty("Holder");
+        {
+            let h = scene.get_mut(holder).unwrap();
+            h.position = Vec3::new(10.0, 1.0, 0.0);
+            h.rotation = Vec3::new(0.0, 90.0, 0.0);
+            let c = scene.get_mut(cube).unwrap();
+            c.parent = Some(holder);
+            c.position = Vec3::ZERO;
+            let goal = scene.add_empty("Goal");
+            scene.get_mut(goal).unwrap().position = Vec3::new(10.0, 1.0, -6.0);
+        }
+        let mut logs = vec![];
+        let rt = Runtime::start(&mut scene, &dir, &mut logs);
+        assert_eq!(errors(&logs), Vec::<String>::new());
+        assert_eq!(rt.hud, "6");
+        let f = scene.world_matrix(cube).transform_vector3(Vec3::NEG_Z);
+        assert!((f - Vec3::NEG_Z).length() < 1e-3, "looks along the world's -Z: {f}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn bad_numbers_and_endless_lists_are_errors_not_disasters() {
+        for (line, says) in [
+            ("let z = 0\n self.position = vec3(sqrt(-1), 0, 0)", ""),
+            ("var l = [1]\n l.push(l)\n save.set(\"l\", l)", "too deep"),
+        ] {
+            let (dir, mut scene, cube) = one_script("bad_numbers", &format!("script T {{\n on start() {{\n {line}\n }} }}"));
+            let mut logs = vec![];
+            let mut rt = Runtime::start(&mut scene, &dir, &mut logs);
+            rt.update(&mut scene, &InputState::default(), 0.05, &mut logs);
+            assert!(scene.get(cube).unwrap().position.is_finite());
+            assert!(errors(&logs).iter().any(|e| e.contains(says)), "{line}: {logs:?}");
+            std::fs::remove_dir_all(dir).ok();
+        }
+    }
+
+    #[test]
+    fn a_damaged_save_file_is_kept_aside() {
+        let dir = std::env::temp_dir().join(format!("cryo_badsave_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("save.json");
+        std::fs::write(&file, "{ \"gold\": 12, ").unwrap();
+        let s = Saves::open(Some(file.clone()));
+        assert!(s.data.is_empty());
+        s.write().unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("save.json.broken")).unwrap(), "{ \"gold\": 12, ");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_stopped_game_touches_nothing_new() {
+        for engine in [crate::scene::PhysicsEngine::Classic, crate::scene::PhysicsEngine::Rapier] {
+            let (dir, mut scene, cube) = one_script(
+                "frozen",
+                "script T {\n var n = 0\n var ends = 0\n on collide(o, k) { n += 1 }\n on touch_end(o) { ends += 1 }\n\
+                 on key_down(k) { if k == \"space\" { time.scale = 0 } }\n on update(dt) { hud(n + \" \" + ends) } }",
+            );
+            scene.physics_engine = engine;
+            {
+                let e = scene.get_mut(cube).unwrap();
+                e.position = Vec3::new(0.0, 0.5, 0.0);
+                e.physics = Some(Physics::new(BodyKind::Dynamic, ColliderShape::Box));
+            }
+            let mut logs = vec![];
+            let mut rt = Runtime::start(&mut scene, &dir, &mut logs);
+            for _ in 0..30 {
+                rt.update(&mut scene, &InputState::default(), 1.0 / 60.0, &mut logs);
+            }
+            rt.update(&mut scene, &keys(&["space"], &[]), 1.0 / 60.0, &mut logs);
+            rt.update(&mut scene, &InputState::default(), 1.0 / 60.0, &mut logs);
+            let frozen = rt.hud.clone();
+            assert!(!frozen.starts_with("0 "), "it stands on the ground: {frozen}");
+            for _ in 0..30 {
+                rt.update(&mut scene, &InputState::default(), 1.0 / 60.0, &mut logs);
+            }
+            assert_eq!(rt.hud, frozen, "{engine:?}");
+            assert_eq!(errors(&logs), Vec::<String>::new());
+            std::fs::remove_dir_all(dir).ok();
+        }
     }
 }

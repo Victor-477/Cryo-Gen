@@ -1,49 +1,19 @@
 // The Ashen Warden. Sleeps on the throne steps until the knight enters the hall, then
 // alternates a wide sweep and an overhead slam. Below half health it gets faster.
 // At zero it kneels: a quick time event decides whether the knight finishes the fight.
+use "scripts/Foe.cryo"
+
 script Boss {
     prop max_health: num = 460
     prop damage: num = 26
     prop speed: num = 3.0
 
     var health = 460
-    var model: entity = nil
-    var hero: entity = nil
-    var home = vec3(0)
-    var yaw = 180
-    var struck = false
     var enraged = false
     var next_slam = false
 
     on start() {
-        model = self.child("Model")
-        hero = scene.find("Hero")
-        home = self.position
         health = max_health
-    }
-
-    fn to_hero() -> vec3 {
-        var d = hero.position - self.position
-        d.y = 0
-        return d
-    }
-
-    fn forward() -> vec3 {
-        let a = rad(yaw)
-        return vec3(-sin(a), 0, -cos(a))
-    }
-
-    fn face(d: vec3) {
-        if length(d) > 0.01 {
-            yaw = deg(atan2(-d.x, -d.z))
-        }
-    }
-
-    fn drive(v: vec3) {
-        var cur = self.velocity
-        cur.x = v.x
-        cur.z = v.z
-        self.velocity = cur
     }
 
     fn pace() -> num {
@@ -55,9 +25,7 @@ script Boss {
 
     on update(dt) {
         if model != nil {
-            var r = model.rotation
-            r.y += wrap(yaw - r.y, -180, 180) * min(1, dt * 7)
-            model.rotation = r
+            turn(model, dt * 7)
         }
         // the head follows the knight while the Warden is awake (inverse kinematics)
         if model != nil {
@@ -130,7 +98,7 @@ script Boss {
     state roar {
         on enter() {
             model.animate("Roar", 1, false)
-            audio.play("sounds/roar.wav", 0.9)
+            audio.play_on(self, "sounds/roar.wav", { volume: 0.9, reach: 15 })
             emit("shake", 0.6)
         }
         on update(dt) {
@@ -178,7 +146,7 @@ script Boss {
             }
             if not struck and state_time() >= 0.58 / pace() {
                 struck = true
-                audio.play("sounds/swing.wav", 0.9)
+                audio.play_on(self, "sounds/swing.wav", { volume: 0.9, reach: 15 })
                 if length(d) < 4.0 and dot(normalize(d), forward()) > -0.2 {
                     hero.send("hit", damage, self.position)
                 }
@@ -203,9 +171,10 @@ script Boss {
             }
             if not struck and state_time() >= 0.68 / pace() {
                 struck = true
-                audio.play("sounds/slam.wav", 1)
+                audio.play_on(self, "sounds/slam.wav", { volume: 1, reach: 15 })
                 fx.burst(self.position + forward() * 2 - vec3(0, 1.2, 0), "dust", 60)
                 fx.burst(self.position + forward() * 2 - vec3(0, 1.2, 0), "sparks", 20, nil, vec3(0, 1, 0))
+                fx.mark("crack", scene.raycast(self.position + forward() * 2, vec3(0, -1, 0), 4, self), 3.5)
                 emit("shake", 0.8)
                 if length(d) < 3.6 {
                     hero.send("hit", damage * 1.5, self.position)
@@ -248,7 +217,7 @@ script Boss {
             self.tag = "fallen"
             bar("!The Ashen Warden", -1)
             model.animate("Die", 0.7, false)
-            audio.play("sounds/slam.wav", 0.8)
+            audio.play_on(self, "sounds/slam.wav", { volume: 0.8, reach: 15 })
             emit("shake", 0.7)
             fx.burst(self.position, "embers", 120)
             fx.burst(self.position, "smoke", 30)

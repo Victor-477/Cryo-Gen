@@ -70,6 +70,9 @@ pub struct MeshRenderer {
     pub unlit: bool,
     #[serde(default = "yes")]
     pub cast_shadow: bool,
+    /// Whether decals are painted on it (never on what a skeleton moves).
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub decals: bool,
     /// Bounding box of the imported model (centre, half size), in local space.
     #[serde(default)]
     pub model_bounds: Option<([f32; 3], [f32; 3])>,
@@ -100,6 +103,10 @@ pub struct MeshRenderer {
     /// pose and applied to the entity (or to the first parent with a physics body).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub root_motion: bool,
+    /// Weights of its morphs (a smile, closed eyes) that do not come from the clips, by name: set in the
+    /// Inspector, by a script or by the Timeline.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub morphs: BTreeMap<String, f32>,
     /// Several clips mixed by weight, playing in step (a 2D blend of the Animator); when not
     /// empty it replaces `animation` + `blend_clip` in the pose.
     #[serde(skip)]
@@ -207,6 +214,7 @@ pub struct AnimState {
     /// The clip that was playing before, while the two are being blended.
     pub prev: String,
     pub prev_time: f32,
+    pub prev_speed: f32,
     pub prev_loop: bool,
     /// 1 right after changing clips, falling to 0 as the new one takes over.
     pub fade: f32,
@@ -220,6 +228,21 @@ pub struct AnimState {
     pub look: Option<Vec3>,
     /// World points the left and right hands reach for (scripts: `reach`).
     pub hands: [Option<Vec3>; 2],
+    /// Where the bones are while it falls like a rag doll: the clips wait.
+    pub limp: Option<crate::ragdoll::Limp>,
+    /// The pose it gets up from, instead of the clip before, until the fade is over.
+    pub lying: Option<std::sync::Arc<Vec<crate::skel::Trs>>>,
+    /// Morphs on their way to another weight.
+    pub turns: Vec<Turn>,
+}
+
+/// A morph that goes little by little from a weight to the one it should have.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Turn {
+    pub morph: String,
+    pub from: f32,
+    pub time: f32,
+    pub seconds: f32,
 }
 
 fn one() -> f32 {
@@ -241,13 +264,35 @@ impl MeshRenderer {
 
     /// Switches to another clip, cross-fading over `seconds` (0 = cut).
     pub fn play_animation_over(&mut self, clip: &str, seconds: f32) {
+        // (getting up, it goes on from the ground)
+        if seconds > 0.0 && self.anim.lying.is_some() && self.anim.fade > 0.0 {
+            self.animation = clip.to_string();
+            self.anim.time = 0.0;
+            return;
+        }
+        self.anim.lying = None;
         self.anim.prev = std::mem::replace(&mut self.animation, clip.to_string());
         self.anim.prev_blend = (self.blend_clip.clone(), self.blend);
         self.anim.prev_time = self.anim.time;
+        self.anim.prev_speed = self.anim_speed;
         self.anim.prev_loop = self.anim_loop;
         self.anim.fade = if seconds > 0.0 { 1.0 } else { 0.0 };
         self.anim.fade_len = seconds;
         self.anim.time = 0.0;
+    }
+
+    /// Gives one of its morphs this weight, in so many seconds. `None` leaves it to the clips again.
+    pub fn set_morph(&mut self, sk: &crate::skel::Skeleton, morph: usize, weight: Option<f32>, seconds: f32) {
+        let from = crate::pose::morphs(sk, self)[morph];
+        let name = &sk.morphs[morph].name;
+        self.anim.turns.retain(|t| t.morph != *name);
+        match weight.filter(|w| w.is_finite()) {
+            Some(w) => _ = self.morphs.insert(name.clone(), w.clamp(-10.0, 10.0)),
+            None => _ = self.morphs.remove(name),
+        }
+        if seconds > 0.0 {
+            self.anim.turns.push(Turn { morph: name.clone(), from, time: 0.0, seconds });
+        }
     }
 
     /// Adds a layer playing `clip`, or changes the one already playing it; the weight fades
@@ -275,6 +320,12 @@ impl MeshRenderer {
     /// Advances the animation clock (and the state machine, the layers and their fades).
     /// Returns how far root motion moved the model this step, in model space (zero without it).
     pub fn advance_animation(&mut self, dt: f32) -> Vec3 {
+        self.anim.turns.iter_mut().for_each(|t| t.time += dt);
+        self.anim.turns.retain(|t| t.time < t.seconds);
+        // the clips of who fell wait until it gets up, and its face still moves
+        if self.anim.limp.is_some() {
+            return Vec3::ZERO;
+        }
         if self.animator.is_some() {
             crate::animator::step(self, dt);
         }
@@ -291,9 +342,12 @@ impl MeshRenderer {
         }
         let t0 = self.anim.time;
         self.anim.time += dt * self.anim_speed;
-        self.anim.prev_time += dt * self.anim_speed;
+        self.anim.prev_time += dt * self.anim.prev_speed;
         let len = if self.anim.fade_len > 0.0 { self.anim.fade_len } else { 0.25 };
         self.anim.fade = (self.anim.fade - dt / len).max(0.0);
+        if self.anim.fade <= 0.0 {
+            self.anim.lying = None;
+        }
         if !self.root_motion {
             return Vec3::ZERO;
         }
@@ -321,7 +375,8 @@ impl MeshRenderer {
 
     /// Whether the pose changes over time or depends on more than one clip.
     pub fn is_animated(&self) -> bool {
-        !self.animation.is_empty() || !self.mix.is_empty() || !self.layers.is_empty() || self.animator.is_some() || self.anim.fade > 0.0
+        let clips = !self.animation.is_empty() || !self.mix.is_empty() || !self.layers.is_empty();
+        clips || self.animator.is_some() || self.anim.fade > 0.0 || !self.anim.turns.is_empty()
     }
 
     pub fn primitive(shape: Shape) -> Self {
@@ -333,6 +388,7 @@ impl MeshRenderer {
             shininess: 0.3,
             unlit: false,
             cast_shadow: true,
+            decals: true,
             model_bounds: None,
             animation: String::new(),
             anim_speed: 1.0,
@@ -343,6 +399,7 @@ impl MeshRenderer {
             animator: None,
             ik: IkSettings::default(),
             root_motion: false,
+            morphs: BTreeMap::new(),
             mix: vec![],
             anim: AnimState::default(),
         }
@@ -377,13 +434,13 @@ pub struct Light {
     /// Casts shadows (first directional light only).
     #[serde(default = "yes")]
     pub shadows: bool,
-    /// How far around the camera the shadows reach, in metres. Larger is softer.
-    #[serde(default = "default_shadow_distance")]
+    /// How far from the camera the shadows of a directional light reach, in metres.
+    #[serde(default = "shadow_reach")]
     pub shadow_distance: f32,
 }
 
-fn default_shadow_distance() -> f32 {
-    26.0
+pub fn shadow_reach() -> f32 {
+    100.0
 }
 
 fn default_angle() -> f32 {
@@ -395,6 +452,40 @@ pub struct Camera {
     pub fov: f32,
     pub near: f32,
     pub far: f32,
+    /// Whose part of the screen it fills (1 to 4), when the screen is divided. 0: all of it.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub player: u8,
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        Camera { fov: 60.0, near: 0.1, far: 500.0, player: 0 }
+    }
+}
+
+/// A part of the screen, and the camera that fills it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View {
+    pub camera: u64,
+    pub player: u8,
+    /// Left, top, width and height, from 0 to 1.
+    pub area: [f32; 4],
+}
+
+/// The parts of the screen, for some players. With three, the first one has half of it.
+fn areas(players: usize, stacked: bool) -> Vec<[f32; 4]> {
+    let halves = |[x, y, w, h]: [f32; 4], stacked: bool| {
+        if stacked { [[x, y, w, h / 2.0], [x, y + h / 2.0, w, h / 2.0]] } else { [[x, y, w / 2.0, h], [x + w / 2.0, y, w / 2.0, h]] }
+    };
+    let all = [0.0, 0.0, 1.0, 1.0];
+    let [first, second] = halves(all, stacked);
+    match players {
+        0 | 1 => vec![all],
+        2 => vec![first, second],
+        3 => [vec![first], halves(second, !stacked).to_vec()].concat(),
+        // (in the order in which one reads)
+        _ => halves(all, true).into_iter().flat_map(|half| halves(half, false)).collect(),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -433,12 +524,18 @@ pub struct Physics {
     pub angular: Vec3,
     #[serde(skip)]
     pub grounded: bool,
+    /// What it stands on.
+    #[serde(skip)]
+    pub ground: Option<crate::physics::Ground>,
     /// Triangles of a Mesh collider in local space, filled when Play starts.
     #[serde(skip)]
     pub mesh: Option<std::sync::Arc<Vec<[Vec3; 3]>>>,
     /// Filled when the model is a terrain: the Mesh collider then uses its height field.
     #[serde(skip)]
     pub terrain: Option<std::sync::Arc<crate::terrain::Heightfield>>,
+    /// Whether what stands on it goes along when it moves and turns (platforms, lifts).
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub carries: bool,
     /// Collision layer (0 to 15): bodies collide only when each one's mask has the other's layer.
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub layer: u8,
@@ -456,9 +553,12 @@ pub struct Physics {
     /// Joined to another body or to the world (Rapier physics).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub joint: Option<Joint>,
+    /// Its model fell like a rag doll: the pieces of the model are its body now.
+    #[serde(skip)]
+    pub fallen: bool,
 }
 
-fn is_zero_u8(v: &u8) -> bool {
+pub(crate) fn is_zero_u8(v: &u8) -> bool {
     *v == 0
 }
 fn all_layers() -> u32 {
@@ -547,6 +647,8 @@ impl Physics {
             is_trigger: false,
             velocity: Vec3::ZERO,
             grounded: false,
+            ground: None,
+            carries: true,
             can_rotate: false,
             angular: Vec3::ZERO,
             mesh: None,
@@ -556,6 +658,7 @@ impl Physics {
             character: false,
             ccd: false,
             joint: None,
+            fallen: false,
         }
     }
 
@@ -611,9 +714,24 @@ pub struct Entity {
     /// Particles it keeps emitting (Inspector > Particles).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emitter: Option<crate::fx::Emitter>,
+    /// A picture projected onto what is inside its box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decal: Option<crate::decal::Decal>,
+    /// A sound that it makes, wherever it goes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound: Option<crate::sound::SoundSource>,
+    /// Sounds echo inside of its box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub echo: Option<crate::sound::EchoZone>,
+    /// Another scene that comes to where it is when someone gets near (see `areas.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area: Option<crate::areas::Area>,
     /// Walks the baked navigation area by itself (scripts: `move_to`, `chase`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<crate::navmesh::NavAgent>,
+    /// Agents jump from it to another object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nav_link: Option<crate::navmesh::NavLink>,
     /// Placed from a prefab and still linked to it (see `prefab.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefab: Option<crate::prefab::PrefabLink>,
@@ -621,6 +739,10 @@ pub struct Entity {
 
 fn yes() -> bool {
     true
+}
+
+fn is_yes(on: &bool) -> bool {
+    *on
 }
 
 impl Entity {
@@ -643,6 +765,18 @@ impl Entity {
     }
     pub fn up(&self) -> Vec3 {
         self.rotation_quat() * Vec3::Y
+    }
+    /// Rewrites what the entity's components say about other entities (the body at the other end
+    /// of a joint, the end of a jump link) after ids changed. `None` forgets the reference.
+    pub fn remap_refs(&mut self, new_id: impl Fn(u64) -> Option<u64>) {
+        if let Some(l) = self.nav_link.as_mut().filter(|l| l.to != 0) {
+            l.to = new_id(l.to).unwrap_or(0);
+        }
+        if let Some(j) = self.physics.as_mut().and_then(|p| p.joint.as_mut()) {
+            if j.other != 0 {
+                j.other = new_id(j.other).unwrap_or(0);
+            }
+        }
     }
     /// Rotates the entity so its forward (-Z) points at `target`.
     pub fn look_at(&mut self, target: Vec3) {
@@ -669,6 +803,9 @@ impl PartialEq for IdIndex {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Scene {
+    /// The format of the file (see `format.rs`).
+    #[serde(default)]
+    pub version: u32,
     pub entities: Vec<Entity>,
     pub next_id: u64,
     pub ambient: [f32; 3],
@@ -701,6 +838,9 @@ pub struct Scene {
     pub navigation: crate::navmesh::NavSettings,
     #[serde(default)]
     pub physics_engine: PhysicsEngine,
+    /// The screens of two players are one above the other, and not side by side.
+    #[serde(default)]
+    pub stacked: bool,
     #[serde(skip)]
     id_index: IdIndex,
 }
@@ -709,9 +849,20 @@ fn default_gravity() -> f32 {
     -9.81
 }
 
+/// The inverse of an object's matrix, or `None` when it has none that can be used: a scale of 0
+/// in some direction. (Models in millimetres scaled by 0.001 are small but fine.)
+pub fn inverse_of(m: Mat4) -> Option<Mat4> {
+    let d = m.determinant();
+    if !d.is_finite() || d.abs() < 1e-18 {
+        return None;
+    }
+    Some(m.inverse()).filter(|i| i.is_finite())
+}
+
 impl Scene {
     pub fn empty() -> Self {
         Scene {
+            version: crate::format::current(crate::format::SCENE),
             entities: vec![],
             next_id: 1,
             ambient: [0.30, 0.33, 0.40],
@@ -727,6 +878,7 @@ impl Scene {
             animations: vec![],
             navigation: Default::default(),
             physics_engine: PhysicsEngine::Classic,
+            stacked: false,
             id_index: IdIndex::default(),
         }
     }
@@ -759,15 +911,10 @@ impl Scene {
                     return Some(idx);
                 }
             }
-            if map.len() == self.entities.len() {
-                // Fast check if cache size matches and first/last match -> genuinely absent
-                let first_ok = self.entities.first().map(|e| map.get(&e.id) == Some(&0)).unwrap_or(true);
-                let last_ok = self.entities.last().map(|e| map.get(&e.id) == Some(&(self.entities.len() - 1))).unwrap_or(true);
-                if first_ok && last_ok {
-                    return None;
-                }
-            }
         }
+        // not where the cache says: really absent (asked often for destroyed entities, so the
+        // cache is left alone), or the list changed
+        self.entities.iter().position(|e| e.id == id)?;
         let mut map = self.id_index.0.borrow_mut();
         map.clear();
         map.reserve(self.entities.len());
@@ -788,16 +935,18 @@ impl Scene {
     }
 
     fn unique_name(&self, base: &str) -> String {
-        if !self.entities.iter().any(|e| e.name == base) {
-            return base.to_string();
-        }
-        let mut i = 2;
-        loop {
-            let n = format!("{base} {i}");
-            if !self.entities.iter().any(|e| e.name == n) {
-                return n;
+        // which of "base", "base 2", "base 3"... exist: with n names, one of the first n + 1 is free
+        let mut taken = vec![false; self.entities.len() + 2];
+        for e in &self.entities {
+            let Some(rest) = e.name.strip_prefix(base) else { continue };
+            let number = rest.strip_prefix(' ').and_then(|r| r.parse().ok().filter(|n: &usize| *n > 1 && n.to_string() == r));
+            if let Some(place) = if rest.is_empty() { Some(1) } else { number }.and_then(|n| taken.get_mut(n)) {
+                *place = true;
             }
-            i += 1;
+        }
+        match taken.iter().skip(1).position(|t| !t) {
+            None | Some(0) => base.to_string(),
+            Some(i) => format!("{base} {}", i + 1),
         }
     }
 
@@ -820,7 +969,12 @@ impl Scene {
             physics: None,
             script: None,
             emitter: None,
+            decal: None,
+            sound: None,
+            echo: None,
+            area: None,
             agent: None,
+            nav_link: None,
             prefab: None,
         });
         self.id_index.0.borrow_mut().insert(id, idx);
@@ -852,14 +1006,14 @@ impl Scene {
             range: 12.0,
             angle: 35.0,
             shadows: true,
-            shadow_distance: 26.0,
+            shadow_distance: shadow_reach(),
         });
         id
     }
 
     pub fn add_camera(&mut self) -> u64 {
         let id = self.add_empty("Camera");
-        self.get_mut(id).unwrap().camera = Some(Camera { fov: 60.0, near: 0.1, far: 500.0 });
+        self.get_mut(id).unwrap().camera = Some(Camera::default());
         id
     }
 
@@ -884,24 +1038,56 @@ impl Scene {
     }
 
     /// Removes the entity and all its children.
-    pub fn remove(&mut self, id: u64) {
-        for c in self.children(Some(id)) {
-            self.remove(c);
+    /// An object and everything inside it, each one before what it holds.
+    pub fn subtree(&self, id: u64) -> Vec<u64> {
+        let mut out: Vec<u64> = self.get(id).map(|e| e.id).into_iter().collect();
+        let mut i = 0;
+        while i < out.len() {
+            let inside = self.children(Some(out[i]));
+            out.extend(inside);
+            i += 1;
         }
-        self.entities.retain(|e| e.id != id);
+        out
+    }
+
+    pub fn remove(&mut self, id: u64) {
+        let gone: std::collections::HashSet<u64> = self.subtree(id).into_iter().collect();
+        self.entities.retain(|e| !gone.contains(&e.id));
     }
 
     pub fn duplicate(&mut self, id: u64) -> Option<u64> {
-        let src = self.get(id)?.clone();
-        let new_id = self.dup_rec(&src, src.parent);
-        let name = self.unique_name(&src.name);
-        self.get_mut(new_id)?.name = name;
-        Some(new_id)
+        self.duplicate_all(&[id]).pop()
     }
 
-    fn dup_rec(&mut self, src: &Entity, parent: Option<u64>) -> u64 {
+    /// Copies several objects (none of them inside another), with what is under each. Gives the
+    /// copies, in the same order.
+    pub fn duplicate_all(&mut self, list: &[u64]) -> Vec<u64> {
+        let mut ids = std::collections::HashMap::new();
+        let mut copies = vec![];
+        for id in list {
+            let Some(src) = self.get(*id).cloned() else { continue };
+            let copy = self.dup_rec(&src, src.parent, &mut ids);
+            copies.push((copy, src.name));
+        }
+        // joints between the copied parts join the copies
+        for copy in ids.values() {
+            if let Some(e) = self.get_mut(*copy) {
+                e.remap_refs(|old| Some(ids.get(&old).copied().unwrap_or(old)));
+            }
+        }
+        for (copy, name) in &copies {
+            let name = self.unique_name(name);
+            if let Some(e) = self.get_mut(*copy) {
+                e.name = name;
+            }
+        }
+        copies.into_iter().map(|c| c.0).collect()
+    }
+
+    fn dup_rec(&mut self, src: &Entity, parent: Option<u64>, ids: &mut std::collections::HashMap<u64, u64>) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
+        ids.insert(src.id, id);
         let mut e = src.clone();
         e.id = id;
         e.parent = parent;
@@ -909,7 +1095,7 @@ impl Scene {
         let kids: Vec<Entity> =
             self.entities.iter().filter(|e| e.parent == Some(src.id)).cloned().collect();
         for k in kids {
-            self.dup_rec(&k, Some(id));
+            self.dup_rec(&k, Some(id), ids);
         }
         id
     }
@@ -937,20 +1123,47 @@ impl Scene {
         }
     }
 
+    /// From the world to the space of `id`'s parent; `None` when the parent is squashed flat
+    /// (a scale of 0), as nothing can be placed inside it.
+    pub fn parent_inverse(&self, id: u64) -> Option<Mat4> {
+        inverse_of(self.parent_matrix(id))
+    }
+
     /// Sets world position and rotation (converting to the parent's space).
     pub fn set_world_pose(&mut self, id: u64, pos: Vec3, rot: Quat) {
         let parent = self.parent_matrix(id);
-        if parent.determinant().abs() < 1e-9 {
-            return;
+        let Some(inv) = inverse_of(parent) else { return };
+        if !pos.is_finite() || !rot.is_finite() {
+            return; // better to stay than to vanish
         }
         let (_, prot, _) = parent.to_scale_rotation_translation();
-        let local_pos = parent.inverse().transform_point3(pos);
+        let local_pos = inv.transform_point3(pos);
         let local_rot = prot.inverse() * rot;
         let (y, x, z) = local_rot.to_euler(EulerRot::YXZ);
         if let Some(e) = self.get_mut(id) {
             e.position = local_pos;
             e.rotation = Vec3::new(x.to_degrees(), y.to_degrees(), z.to_degrees());
         }
+    }
+
+    /// Turns an entity so its forward (-Z) points at a place in the world.
+    pub fn look_at(&mut self, id: u64, target: Vec3) {
+        let parent = self.parent_matrix(id);
+        let Some(e) = self.get_mut(id) else { return };
+        if e.parent.is_none() {
+            e.look_at(target);
+            return;
+        }
+        let d = target - parent.transform_point3(e.position);
+        if d.length_squared() < 1e-10 || inverse_of(parent).is_none() {
+            return;
+        }
+        let mut free = e.clone();
+        free.position = Vec3::ZERO;
+        free.look_at(d);
+        let (_, turned, _) = parent.to_scale_rotation_translation();
+        let (y, x, z) = (turned.inverse() * free.rotation_quat()).to_euler(EulerRot::YXZ);
+        e.rotation = Vec3::new(x.to_degrees(), y.to_degrees(), z.to_degrees());
     }
 
     pub fn is_visible(&self, id: u64) -> bool {
@@ -970,8 +1183,66 @@ impl Scene {
         true
     }
 
+    /// The scene without its entities: light, sky, physics, animations... (`next_id` is left out:
+    /// undoing something never gives an id again).
+    pub fn settings(&self) -> Scene {
+        Scene {
+            version: self.version,
+            entities: vec![],
+            next_id: 0,
+            ambient: self.ambient,
+            sky_top: self.sky_top,
+            sky_horizon: self.sky_horizon,
+            gravity: self.gravity,
+            fog: self.fog,
+            relief: self.relief,
+            bloom: self.bloom,
+            ssao: self.ssao,
+            reflections: self.reflections,
+            indirect: self.indirect,
+            animations: self.animations.clone(),
+            navigation: self.navigation.clone(),
+            physics_engine: self.physics_engine,
+            stacked: self.stacked,
+            id_index: Default::default(),
+        }
+    }
+
+    pub fn set_settings(&mut self, from: &Scene) {
+        let (entities, next_id) = (std::mem::take(&mut self.entities), self.next_id);
+        *self = Scene { entities, next_id, ..from.settings() };
+    }
+
     pub fn main_camera(&self) -> Option<u64> {
         self.entities.iter().find(|e| e.camera.is_some() && e.visible).map(|e| e.id)
+    }
+
+    /// What fills the screen: the camera that a cutscene or a script chose, or the first one. If it
+    /// belongs to a player, the screen is divided among the visible cameras of all the players.
+    pub fn views(&self, chosen: Option<u64>) -> Vec<View> {
+        let camera = |id: u64| self.get(id).and_then(|e| e.camera.as_ref());
+        let Some(one) = chosen.filter(|id| camera(*id).is_some()).or(self.main_camera()) else { return vec![] };
+        let mut players: Vec<(u8, u64)> = self.entities.iter().filter_map(|e| Some((e.camera.as_ref()?.player, e.id))).filter(|(n, id)| *n > 0 && self.is_visible(*id)).collect();
+        // (one camera for each: the chosen one, or the first)
+        players.sort_by_key(|(n, id)| (*n, *id != one));
+        players.dedup_by_key(|(n, _)| *n);
+        if !players.iter().any(|(_, id)| *id == one) {
+            players = vec![(0, one)];
+        }
+        let areas = areas(players.len(), self.stacked);
+        players.into_iter().zip(areas).map(|((player, camera), area)| View { camera, player, area }).collect()
+    }
+
+    /// The same, for a screen that has only one of the players (`seat`).
+    pub fn views_for(&self, chosen: Option<u64>, seat: Option<u8>) -> Vec<View> {
+        let views = self.views(chosen);
+        match seat {
+            Some(seat) if views.len() > 1 => {
+                let own = views.iter().find(|v| v.player == seat).unwrap_or(&views[0]);
+                vec![View { area: [0.0, 0.0, 1.0, 1.0], ..*own }]
+            }
+            _ => views,
+        }
     }
 
     pub fn to_json(&self) -> String {
@@ -1000,6 +1271,7 @@ impl Scene {
             let key = e.id;
             e.id = map[&e.id];
             e.parent = if i == 0 { parent } else { e.parent.and_then(|p| map.get(&p).copied()) };
+            e.remap_refs(|old| map.get(&old).copied());
             if i == 0 {
                 if let Some(p) = position {
                     e.position = p;
@@ -1041,7 +1313,10 @@ impl Scene {
             match get(&file) {
                 Ok(src) => {
                     let mut next = self.next_id;
-                    crate::prefab::sync(&mut self.entities, root, &src, &mut next);
+                    crate::prefab::sync(&mut self.entities, root, &src, &mut |_| {
+                        next += 1;
+                        next - 1
+                    });
                     self.next_id = next;
                 }
                 Err(e) => {
@@ -1055,7 +1330,41 @@ impl Scene {
     }
 
     pub fn from_json(s: &str) -> Result<Scene, String> {
-        serde_json::from_str(s).map_err(|e| format!("invalid scene: {e}"))
+        let mut scene: Scene = crate::format::read(s, "version", crate::format::SCENE).map_err(|e| tr!("invalid scene: {e}", "cena inválida: {e}"))?;
+        scene.heal();
+        Ok(scene)
+    }
+
+    /// Puts right what a file changed outside the editor may bring (two versions of a level
+    /// joined by git, for one): two objects with the same id, parents that do not exist or are
+    /// inside their own children.
+    fn heal(&mut self) {
+        let mut top = self.entities.iter().map(|e| e.id).max().unwrap_or(0);
+        self.next_id = self.next_id.max(top + 1);
+        let mut seen = std::collections::HashSet::new();
+        for e in &mut self.entities {
+            if !seen.insert(e.id) {
+                top = self.next_id;
+                self.next_id += 1;
+                e.id = top;
+                seen.insert(top);
+            }
+        }
+        let mut parents: std::collections::HashMap<u64, Option<u64>> = self.entities.iter().map(|e| (e.id, e.parent)).collect();
+        for e in &mut self.entities {
+            let mut up = e.parent;
+            for step in 0..=parents.len() {
+                let Some(p) = up else { break };
+                let above = parents.get(&p).copied();
+                if p == e.id || (step == 0 && above.is_none()) {
+                    // (one cut opens the circle: the others in it keep their parents)
+                    e.parent = None;
+                    parents.insert(e.id, None);
+                    break;
+                }
+                up = above.flatten();
+            }
+        }
     }
 }
 
@@ -1064,6 +1373,27 @@ pub const PREFAB_EXT: &str = "cryoprefab";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_objects_get_names_of_their_own_quickly() {
+        let mut s = Scene::empty();
+        let name = |s: &Scene, id| s.get(id).unwrap().name.clone();
+        let ids: Vec<u64> = (0..5).map(|_| s.add_empty("Box")).collect();
+        assert_eq!(ids.iter().map(|i| name(&s, *i)).collect::<Vec<_>>(), ["Box", "Box 2", "Box 3", "Box 4", "Box 5"]);
+        // the first free number, and only names written like that count
+        s.remove(ids[1]);
+        s.get_mut(ids[3]).unwrap().name = "Box 04".into();
+        s.get_mut(ids[4]).unwrap().name = "Box +5".into();
+        assert_eq!(s.unique_name("Box"), "Box 2");
+        s.add_empty("Box");
+        assert_eq!(s.unique_name("Box"), "Box 4");
+        s.remove(ids[0]);
+        assert_eq!((s.unique_name("Box"), s.unique_name("Box 3"), s.unique_name("Bo")), ("Box".into(), "Box 3 2".into(), "Bo".into()));
+        let t = std::time::Instant::now();
+        (0..3000).for_each(|_| _ = s.add_empty("Tree"));
+        assert_eq!(s.unique_name("Tree"), "Tree 3001");
+        assert!(t.elapsed().as_secs_f32() < 3.0, "{:?}", t.elapsed());
+    }
 
     #[test]
     fn id_index_stays_consistent_across_mutations_and_serde() {
@@ -1093,5 +1423,130 @@ mod tests {
         assert_eq!(back, s);
         assert_eq!(back.get(c).unwrap().name, "MovedC");
         assert_eq!(back.get(d).unwrap().id, d);
+    }
+
+    #[test]
+    fn scenes_of_before_open_and_say_their_version_when_saved() {
+        // a level of the first version (no materials, animations, layers, choice of physics...)
+        let old = r#"{
+          "entities": [
+            { "id": 1, "name": "Ground", "parent": null, "position": [0.0, -0.25, 0.0], "rotation": [0.0, 0.0, 0.0], "scale": [20.0, 0.5, 20.0],
+              "mesh": { "shape": "Cube", "color": [0.35, 0.42, 0.36], "shininess": 0.2 }, "light": null, "camera": null,
+              "physics": { "kind": "Static", "collider": "Box", "use_gravity": true, "bounciness": 0.0, "friction": 0.5, "is_trigger": false }, "script": null }
+          ],
+          "next_id": 2, "ambient": [0.3, 0.33, 0.4], "sky_top": [0.16, 0.32, 0.58], "sky_horizon": [0.66, 0.78, 0.9]
+        }"#;
+        let s = Scene::from_json(old).unwrap();
+        let version = crate::format::current(crate::format::SCENE);
+        assert_eq!((s.version, s.entities.len(), s.physics_engine), (version, 1, PhysicsEngine::Classic));
+        let json = s.to_json();
+        assert!(json.contains(&format!("\"version\": {version}")));
+        assert_eq!(Scene::from_json(&json).unwrap(), s);
+        let newer = json.replace(&format!("\"version\": {version}"), "\"version\": 99");
+        assert!(Scene::from_json(&newer).unwrap_err().contains("newer version"));
+        // one of version 0.25, with every kind of component
+        let s = Scene::from_json(include_str!("../testdata/scene-0.25.cryoscene")).unwrap();
+        assert_eq!((s.version, s.next_id, s.physics_engine), (version, 302, PhysicsEngine::Rapier));
+        let named = |n: &str| s.get(s.find_by_name(n).unwrap()).unwrap();
+        assert!(named("Setting Sun").light.is_some() && named("Camera").camera.is_some() && named("Flame").emitter.is_some());
+        assert!(named("Hills").mesh.as_ref().unwrap().model.is_some() && named("HeroModel").mesh.as_ref().unwrap().ik.feet);
+        assert!(!named("Bailey Gate").script.as_ref().unwrap().props.is_empty());
+        let joint = named("Hanging lamp").physics.as_ref().unwrap().joint.clone().unwrap();
+        assert_eq!((joint.kind, joint.other, joint.limits), (JointKind::Hinge, named("Setting Sun").id, [-45.0, 45.0]));
+        assert_eq!((named("Guard").agent.as_ref().unwrap().speed, named("Guard").prefab.as_ref().unwrap().overrides.len()), (2.5, 1));
+        assert_eq!((s.animations[0].name.as_str(), s.animations[0].markers.len()), ("Intro", 2));
+        assert_eq!(Scene::from_json(&s.to_json()).unwrap(), s);
+        // the reach of the shadows that nobody had chosen follows the new one
+        assert_eq!(named("Setting Sun").light.as_ref().unwrap().shadow_distance, 46.0);
+        let reach = |version: u32, metres: f32| {
+            let mut s = Scene::empty();
+            let id = s.add_light(LightKind::Directional);
+            s.get_mut(id).unwrap().light.as_mut().unwrap().shadow_distance = metres;
+            s.version = version;
+            Scene::from_json(&s.to_json()).unwrap().get(id).unwrap().light.as_ref().unwrap().shadow_distance
+        };
+        assert_eq!((reach(1, 26.0), reach(1, 27.0), reach(2, 26.0)), (shadow_reach(), 27.0, 26.0));
+        let parts = crate::prefab::parse(include_str!("../testdata/prefab-0.25.cryoprefab")).unwrap();
+        assert_eq!((parts.len(), parts[1].parent), (2, Some(1)));
+    }
+
+    #[test]
+    fn a_scene_joined_by_hand_is_put_right() {
+        let mut s = Scene::empty();
+        let ids: Vec<u64> = (0..7).map(|i| s.add_empty(&format!("E{i}"))).collect();
+        // two people added an object with the same number; a parent was deleted; a circle
+        s.entities[1].id = ids[0];
+        s.entities[2].parent = Some(999);
+        s.entities[3].parent = Some(ids[4]);
+        s.entities[4].parent = Some(ids[3]);
+        s.entities[5].parent = Some(ids[4]);
+        s.entities[6].parent = Some(ids[6]);
+        s.next_id = 2;
+        let s = Scene::from_json(&s.to_json()).unwrap();
+        let unique: std::collections::HashSet<u64> = s.entities.iter().map(|e| e.id).collect();
+        assert_eq!(unique.len(), 7);
+        assert!(s.entities.iter().all(|e| e.id < s.next_id));
+        let parent = |i: usize| s.entities[i].parent;
+        assert_eq!((parent(2), parent(3), parent(4), parent(5), parent(6)), (None, None, Some(ids[3]), Some(ids[4]), None));
+    }
+
+    #[test]
+    fn entities_are_found_after_the_list_is_shuffled() {
+        let mut s = Scene::empty();
+        let ids: Vec<u64> = (0..6).map(|i| s.add_empty(&format!("E{i}"))).collect();
+        assert!(ids.iter().all(|id| s.get(*id).is_some()));
+        // same length and same ends, but the middle moved
+        s.entities.swap(1, 4);
+        s.entities.swap(2, 3);
+        for id in &ids {
+            assert_eq!(s.get(*id).map(|e| e.id), Some(*id));
+        }
+        // one replaced by another in the middle
+        s.entities[2].id = 77;
+        assert_eq!(s.get(77).map(|e| e.id), Some(77));
+        assert!(s.get(999).is_none());
+    }
+
+    #[test]
+    fn the_screen_is_divided_among_the_cameras_of_the_players() {
+        let mut s = Scene::empty();
+        assert!(s.views(None).is_empty());
+        let wide = s.add_camera();
+        let whole = |camera: u64| vec![View { camera, player: 0, area: [0.0, 0.0, 1.0, 1.0] }];
+        assert_eq!(s.views(None), whole(wide));
+        let mut of = |player: u8| {
+            let id = s.add_camera();
+            s.get_mut(id).unwrap().camera.as_mut().unwrap().player = player;
+            id
+        };
+        let (two, one) = (of(2), of(1));
+        // the first camera of the scene is of nobody: it fills the screen until one of a player is chosen
+        assert_eq!(s.views(None), whole(wide));
+        let split = |s: &Scene, chosen: u64| s.views(Some(chosen)).iter().map(|v| (v.camera, v.player, v.area)).collect::<Vec<_>>();
+        assert_eq!(split(&s, two), [(one, 1, [0.0, 0.0, 0.5, 1.0]), (two, 2, [0.5, 0.0, 0.5, 1.0])]);
+        s.stacked = true;
+        assert_eq!(split(&s, one), [(one, 1, [0.0, 0.0, 1.0, 0.5]), (two, 2, [0.0, 0.5, 1.0, 0.5])]);
+        // someone leaves: the other one gets all of it
+        s.get_mut(two).unwrap().visible = false;
+        assert_eq!(split(&s, one), [(one, 1, [0.0, 0.0, 1.0, 1.0])]);
+        s.get_mut(two).unwrap().visible = true;
+        // a second camera of the same player takes the place of the first one when it is chosen
+        let mut of = |player: u8| {
+            let id = s.add_camera();
+            s.get_mut(id).unwrap().camera.as_mut().unwrap().player = player;
+            id
+        };
+        let (again, three) = (of(1), of(3));
+        s.stacked = false;
+        assert_eq!(split(&s, again), [(again, 1, [0.0, 0.0, 0.5, 1.0]), (two, 2, [0.5, 0.0, 0.5, 0.5]), (three, 3, [0.5, 0.5, 0.5, 0.5])]);
+        assert_eq!(split(&s, one)[0].0, one);
+        // four, in the order in which one reads, and all of the screen is used
+        s.get_mut(wide).unwrap().camera.as_mut().unwrap().player = 4;
+        let four = split(&s, one);
+        assert_eq!(four.iter().map(|v| (v.1, v.2[0], v.2[1])).collect::<Vec<_>>(), [(1, 0.0, 0.0), (2, 0.5, 0.0), (3, 0.0, 0.5), (4, 0.5, 0.5)]);
+        // kept in the file, and nothing is written for a camera of nobody
+        let again = Scene::from_json(&s.to_json()).unwrap();
+        assert_eq!(split(&again, one), four);
+        assert_eq!(s.to_json().matches("\"player\"").count(), 5);
     }
 }

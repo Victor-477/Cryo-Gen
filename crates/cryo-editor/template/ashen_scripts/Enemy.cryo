@@ -1,6 +1,8 @@
 // A foe that walks up to the knight and strikes, or shoots from afar when `ranged`.
 // Idle -> chase -> windup -> rest, with stagger and death on the way. The same script
 // drives the skeleton soldiers, the archers and the brute: only the numbers change.
+use "scripts/Foe.cryo"
+
 script Enemy {
     prop max_health: num = 60
     prop damage: num = 12
@@ -15,20 +17,13 @@ script Enemy {
     prop loot: text = ""          // an item it always drops
 
     var health = 60
-    var model: entity = nil
-    var hero: entity = nil
-    var home = vec3(0)
-    var yaw = 180
-    var struck = false
     var arrows = []
     var route = []
     var repath = 0
     var stunned_for = 0
+    var growls_at = 0
 
     on start() {
-        model = self.child("Model")
-        hero = scene.find("Hero")
-        home = self.position
         // Options > Difficulty (File > Game menus > Options)
         let level = option("difficulty", "Normal")
         if level == "Easy" {
@@ -42,35 +37,9 @@ script Enemy {
         emit("enemy_spawned", area)
     }
 
-    fn to_hero() -> vec3 {
-        var d = hero.position - self.position
-        d.y = 0
-        return d
-    }
-
-    fn forward() -> vec3 {
-        let a = rad(yaw)
-        return vec3(-sin(a), 0, -cos(a))
-    }
-
-    fn face(d: vec3) {
-        if length(d) > 0.01 {
-            yaw = deg(atan2(-d.x, -d.z))
-        }
-    }
-
-    fn drive(v: vec3) {
-        var cur = self.velocity
-        cur.x = v.x
-        cur.z = v.z
-        self.velocity = cur
-    }
-
     on update(dt) {
         if model != nil {
-            var r = model.rotation
-            r.y += wrap(yaw - r.y, -180, 180) * min(1, dt * 10)
-            model.rotation = r
+            turn(model, dt * 10)
         }
         // arrows in flight
         var keep = []
@@ -91,15 +60,29 @@ script Enemy {
         arrows = keep
     }
 
+    // now and then, while it is after the knight: heard from where it is, wherever it goes
+    fn growl() {
+        if time.total > growls_at {
+            growls_at = time.total + random(4, 8)
+            audio.play_on(self, "sounds/growl.wav", { volume: 0.8, pitch: random(0.8, 1.2), channel: "voices" })
+        }
+    }
+
+    // the dead open their mouths to strike, and when they fall
+    fn jaw(open: num) {
+        if model.morphs().contains("Jaw") {
+            model.set_morph("Jaw", open, 0.2)
+        }
+    }
+
     on hit(amount, from) {
         if current_state() == "dead" {
             return
         }
         health -= amount
-        var away = self.position - from
-        away.y = 0
-        if length(away) > 0.01 {
-            self.velocity = normalize(away) * 5 + vec3(0, 2, 0)
+        let back = towards(from) * -1
+        if length(back) > 0.01 {
+            self.velocity = normalize(back) * 5 + vec3(0, 2, 0)
         }
         if health <= 0 {
             goto dead
@@ -138,8 +121,10 @@ script Enemy {
     state chase {
         on enter() {
             model.animate("Walk", speed / 2.4, true)
+            jaw(0)
         }
         on update(dt) {
+            growl()
             let d = to_hero()
             let dist = length(d)
             if global.hero_alive != true or dist > sight * 1.7 {
@@ -164,8 +149,7 @@ script Enemy {
                     }
                 }
                 if len(route) > 0 {
-                    var step = route[0] - self.position
-                    step.y = 0
+                    let step = towards(route[0])
                     if length(step) < 0.6 {
                         route.remove(0)
                     } else {
@@ -187,13 +171,14 @@ script Enemy {
             face(to_hero())
             // the clip strikes at 45% of its length: stretch it so the blow lands at `windup`
             model.animate("Attack1", 0.225 / windup, false)
+            jaw(1)
         }
         on update(dt) {
             drive(vec3(0))
             let d = to_hero()
             if not struck and state_time() >= windup {
                 struck = true
-                audio.play_at("sounds/swing.wav", self.position, 0.6)
+                audio.play_on(self, "sounds/swing.wav", 0.6)
                 if length(d) < reach + 0.5 and (length(d) < 0.6 or dot(normalize(d), forward()) > 0.25) {
                     hero.send("hit", damage, self.position)
                 }
@@ -235,6 +220,7 @@ script Enemy {
     state recover {
         on enter() {
             model.animate("Idle", 1, true)
+            jaw(0)
         }
         on update(dt) {
             drive(vec3(0))
@@ -248,6 +234,7 @@ script Enemy {
     state stagger {
         on enter() {
             model.animate("Hit", 1, false)
+            jaw(0.4)
         }
         on update(dt) {
             if state_time() >= 0.4 {
@@ -280,20 +267,27 @@ script Enemy {
             } else if random() < 0.2 {
                 inventory.add("potion")
             }
-            model.animate("Die", 1, false)
+            // it falls like a rag doll, thrown by the blow (with the simple physics, its clip plays)
+            if not model.ragdoll(true) {
+                model.animate("Die", 1, false)
+            }
+            jaw(0.8)
             audio.play_at("sounds/bones.wav", self.position, 0.8)
             fx.burst(self.position, "dust", 30)
             emit("enemy_down", area)
-            after(2.6, "vanish")
+            after(5, "vanish")
         }
         on update(dt) {
             drive(vec3(0))
         }
         on vanish() {
-            for a in arrows {
-                a.shaft.destroy()
-            }
             self.destroy()
+        }
+    }
+
+    on destroy() {
+        for a in arrows {
+            a.shaft.destroy()
         }
     }
 }

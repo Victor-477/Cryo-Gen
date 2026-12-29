@@ -1,0 +1,21 @@
+// What the knight's enemies have in common, on top of being fighters: who they are after and
+// where they came from. Used by Enemy.cryo and Boss.cryo; this `on start` runs before theirs.
+use "scripts/Fighter.cryo"
+
+script Foe {
+    var model: entity = nil
+    var hero: entity = nil
+    var home = vec3(0)
+    var struck = false       // the blow of this attack was already given
+
+    on start() {
+        model = self.child("Model")
+        hero = scene.find("Hero")
+        home = self.position
+        yaw = 180
+    }
+
+    fn to_hero() -> vec3 {
+        return towards(hero.position)
+    }
+}

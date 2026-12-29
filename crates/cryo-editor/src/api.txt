@@ -1,0 +1,421 @@
+# What scripts can use, in one table: the script editor completes and explains names with it, and
+# checks them; wrong calls in the game are explained with it. The game itself is in runtime.rs
+# (tests in api.rs compare the two).
+#
+#   name: type, read-only          | English | Português
+#   name(param: type, optional?: type, ...): result | English | Português
+#
+# Types: num bool text vec3 list map entity any. `text<key>` says which texts are expected there
+# (the editor suggests them); `list<entity>` what is in the list; `entity|vec3` either.
+
+[entity]
+position: vec3 | Where it is, measured from its parent | Onde está, medido a partir do pai
+world_position: vec3 | Where it is in the world, also when it is inside another object | Onde está no mundo, mesmo dentro de outro objeto
+rotation: vec3 | Rotation in degrees, measured from its parent | Rotação em graus, medida a partir do pai
+scale: vec3 | Size on each axis (1 is the original) | Tamanho em cada eixo (1 é o original)
+velocity: vec3 | Speed in metres per second (needs Physics) | Velocidade em metros por segundo (precisa de Física)
+forward: vec3, read-only | The direction it faces, measured from its parent (its own -Z) | A direção para onde olha, medida a partir do pai (o -Z dele)
+right: vec3, read-only | Its right, measured from its parent | A direita dele, medida a partir do pai
+up: vec3, read-only | Its up, measured from its parent | O cima dele, medido a partir do pai
+world_forward: vec3, read-only | The direction it faces in the world | A direção para onde olha no mundo
+world_right: vec3, read-only | Its right in the world | A direita dele no mundo
+world_up: vec3, read-only | Its up in the world | O cima dele no mundo
+name: text | Its name in the Hierarchy | O nome dele na Hierarquia
+tag: text<tag> | Its tag, to tell kinds of object apart | A etiqueta dele, para separar tipos de objeto
+parent: entity, read-only | The object it is inside of (`nil` at the top) | O objeto em que ele está dentro (`nil` se nenhum)
+visible: bool | Whether it is drawn. Hidden objects do not collide | Se é desenhado. Objetos escondidos não colidem
+color: vec3 | Colour of the mesh, or of the decal, each channel from 0 to 1 | Cor da malha, ou do decalque, cada canal de 0 a 1
+grounded: bool, read-only | Standing on something (needs Physics) | Apoiado em algo (precisa de Física)
+ground: entity, read-only | What it stands on, or `nil` in the air (needs Physics) | Em que está apoiado, ou `nil` no ar (precisa de Física)
+trigger: bool | Whether its body is a trigger: it notices touches and stops nobody | Se o corpo é um gatilho: percebe toques e não barra ninguém
+layer: num | Collision layer of its body, 0 to 15 | Camada de colisão do corpo, de 0 a 15
+mask: num | The layers its body collides with, as bits | As camadas com que o corpo colide, em bits
+fov: num | Field of view of a camera, in degrees | Campo de visão de uma câmera, em graus
+sounding: bool | Whether its Sound is playing | Se o Som dele está tocando
+sound_volume: num | Volume of its Sound, 1 is normal | Volume do Som dele, 1 é o normal
+sound_pitch: num | Pitch of its Sound: 2 is an octave higher | Tom do Som dele: 2 é uma oitava acima
+emitting: bool | Whether its particles are coming out | Se as partículas dele estão saindo
+moving: bool, read-only | Walking to a goal (Nav Agent) | Andando até um destino (Agente de Navegação)
+nav_blocked: bool, read-only | No way to the goal was found | Não foi encontrado caminho até o destino
+animation: text, read-only | The clip a rigged model is playing | A animação que um modelo com esqueleto está tocando
+animation_time: num, read-only | Seconds into that clip | Segundos passados dessa animação
+anim_state: text, read-only | The state of the model's Animator | O estado do Animator do modelo
+translate(offset: vec3) | Adds to the position | Soma à posição
+rotate(degrees: vec3) | Adds to the rotation, in degrees | Soma à rotação, em graus
+look_at(point: vec3) | Turns to face a point of the world | Vira para um ponto do mundo
+distance_to(other: entity): num | Distance to another object, in the world | Distância até outro objeto, no mundo
+send(event: text<event>, ...) | Runs `on event(...)` in the script of that object, right after this event | Executa `on event(...)` no script daquele objeto, logo depois deste evento
+destroy() | Removes it at the end of the frame, with everything inside. Its script gets `on destroy()` | Remove no fim do quadro, com tudo que há dentro. O script dele recebe `on destroy()`
+exists(): bool | Whether it is still in the scene | Se ainda está na cena
+child(name: text<name>): entity | The object with this name directly inside it, or `nil` | O objeto com esse nome diretamente dentro dele, ou `nil`
+children(): list<entity> | The objects directly inside it | Os objetos diretamente dentro dele
+add_impulse(impulse: vec3) | A push at once: a jump, a hit (needs Physics) | Um empurrão de uma vez: um pulo, um golpe (precisa de Física)
+add_force(force: vec3) | A push for as long as it is called every frame: wind, a rocket (needs Physics) | Um empurrão enquanto for chamado a cada quadro: vento, foguete (precisa de Física)
+add_torque(torque: vec3) | Makes it spin (needs Physics) | Faz girar (precisa de Física)
+add_physics(kind: text<body>, shape: text<collider>) | Gives it a body, "dynamic" or "static", in the shape of a "box" or a "sphere" | Dá um corpo a ele, "dynamic" ou "static", na forma de "box" ou "sphere"
+animate(clip: text<rig>, speed?: num, loop?: bool) | Plays a clip of a rigged model, blending from the current pose; "" goes back to the rest pose | Toca uma animação de um modelo com esqueleto, a partir da pose atual; "" volta à pose de descanso
+blend_with(clip: text<rig>, amount: num) | Mixes a second clip into the one playing, from 0 to 1 | Mistura uma segunda animação na que está tocando, de 0 a 1
+layer(clip: text<rig>, weight: num, bone?: text) | Plays a clip over the main one, on the whole body or from a bone down; weight 0 removes it | Toca uma animação sobre a principal, no corpo todo ou de um osso para baixo; peso 0 remove
+set_morph(name: text<morph>, weight: num|nil, seconds?: num) | How much of one of its model's morphs there is, from 0 to 1: a smile, a blink. With seconds, it gets there little by little; `nil` leaves it to the clips again | Quanto há de um dos morphs do modelo, de 0 a 1: um sorriso, uma piscada. Com segundos, chega lá aos poucos; `nil` o devolve às animações
+morph(name: text<morph>): num | How much of that morph there is now, also from the clip that is playing | Quanto há desse morph agora, também pela animação que está tocando
+morphs(): list<text> | The names of the morphs that its model has | Os nomes dos morphs que o modelo tem
+set_param(name: text, value: num|bool) | Sets a parameter of the model's Animator | Define um parâmetro do Animator do modelo
+trigger(name: text) | Fires a trigger of the model's Animator | Dispara um gatilho do Animator do modelo
+param(name: text): num | Reads a parameter of the model's Animator | Lê um parâmetro do Animator do modelo
+ik_look(target: entity|vec3|nil) | Turns the head towards an object or a point; `nil` stops | Vira a cabeça para um objeto ou ponto; `nil` para
+ik_reach(hand: text<side>, target: entity|vec3|nil) | Takes the "left" or "right" hand to an object or a point; `nil` stops | Leva a mão "left" ou "right" até um objeto ou ponto; `nil` para
+ragdoll(on: bool, throw?: vec3): bool | Falls like a rag doll from the pose it is in, thrown at a speed if you like; `false` gets it up. Says whether it is falling (needs the Rapier physics) | Cai como um boneco de pano a partir da pose em que está, arremessado a uma velocidade se quiser; `false` o levanta. Diz se está caindo (precisa da física Rapier)
+foot_ik(on: bool) | Keeps the feet on the ground on slopes and steps | Mantém os pés no chão em rampas e degraus
+move_to(goal: entity|vec3) | Walks to a point over the walkable area; `on arrived()` when it gets there | Anda até um ponto pela área caminhável; `on arrived()` quando chega
+chase(target: entity) | Keeps walking after another object | Segue andando atrás de outro objeto
+stop_moving() | Stops walking | Para de andar
+
+[input]
+down(key: text<key>): bool | The key or button is held down | A tecla ou botão está pressionado
+pressed(key: text<key>): bool | It was pressed in this frame | Foi pressionado neste quadro
+released(key: text<key>): bool | It was let go in this frame | Foi solto neste quadro
+axis(name: text<axis>): num | From -1 to 1: "horizontal" and "vertical" are WASD, arrows and the left stick | De -1 a 1: "horizontal" e "vertical" são WASD, setas e o analógico esquerdo
+lock_mouse(on: bool) | Hides the mouse and keeps it in the window, for turning the camera | Esconde o mouse e o prende na janela, para girar a câmera
+mouse_dx: num, read-only | How far the mouse moved to the right in this frame | Quanto o mouse andou para a direita neste quadro
+mouse_dy: num, read-only | How far the mouse moved down in this frame | Quanto o mouse andou para baixo neste quadro
+scroll: num, read-only | How far the wheel turned in this frame | Quanto a rodinha girou neste quadro
+mouse_locked: bool, read-only | Whether the mouse is locked | Se o mouse está preso
+player(number: num): input | What one player does, from 1 to 4, with all that `input` has. The first one is `input` itself, with the keyboard and the mouse; the others have a gamepad each | O que um jogador faz, de 1 a 4, com tudo o que `input` tem. O primeiro é o próprio `input`, com o teclado e o mouse; os outros têm um controle cada
+connected: bool, read-only | Whether this player has a gamepad (the first one always has the keyboard) | Se este jogador tem um controle (o primeiro sempre tem o teclado)
+gamepads: num, read-only | How many gamepads are connected | Quantos controles estão conectados
+players: num | How many people play. Without a script that says so, as many as `input.player` was asked for | Quantas pessoas jogam. Sem um script que diga, quantas foram pedidas a `input.player`
+
+[scene]
+find(name: text<name>): entity | The first object with this name, or `nil` | O primeiro objeto com esse nome, ou `nil`
+tagged(tag: text<tag>): list<entity> | Every object with this tag | Todos os objetos com essa etiqueta
+all(): list<entity> | Every object of the scene | Todos os objetos da cena
+spawn(shape: text<shape>, position: vec3): entity | Creates a "cube", "sphere", "plane", "cylinder", "cone" or "capsule" | Cria um "cube", "sphere", "plane", "cylinder", "cone" ou "capsule"
+spawn_prefab(file: text<prefab>, position?: vec3): entity | Places a copy of a prefab, with its scripts | Coloca uma cópia de um prefab, com os scripts dele
+add(scene: text<scene>, position?: vec3): entity | Brings another scene to this one, without a loading screen: another thread reads it, and `on scene_added(file)` tells when it is here. Destroying the object it returns takes everything away | Traz outra cena para esta, sem tela de carregamento: outra thread a lê, e `on scene_added(file)` avisa quando ela chegou. Destruir o objeto devolvido leva tudo embora
+added(scene: text<scene>|entity): bool | Whether the objects of an area are here: its scene, or the object that brought it | Se os objetos de uma área estão aqui: a cena dela, ou o objeto que a trouxe
+destroy(object: entity) | Removes an object at the end of the frame | Remove um objeto no fim do quadro
+load(scene: text<scene>) | Goes to another scene at the end of the frame | Vai para outra cena no fim do quadro
+set_camera(camera: entity) | Looks through another camera | Passa a ver por outra câmera
+raycast(from: vec3, direction: vec3, distance: num, ignore?: entity|nil, mask?: num): hit | The first solid thing in that direction, or `nil` | A primeira coisa sólida nessa direção, ou `nil`
+raycast_all(from: vec3, direction: vec3, distance: num, ignore?: entity|nil, mask?: num): list<hit> | Everything solid in that direction, nearest first | Tudo que é sólido nessa direção, do mais perto ao mais longe
+overlap_sphere(center: vec3, radius: num, ignore?: entity|nil, mask?: num): list<entity> | The solid objects that touch a sphere: explosions, who is near | Os objetos sólidos que tocam uma esfera: explosões, quem está perto
+path(from: vec3, to: vec3, radius?: num): list<vec3> | The corners of a way around obstacles, or `nil` | Os cantos de um caminho que contorna os obstáculos, ou `nil`
+
+[hit]
+entity: entity, read-only | What was hit | O que foi atingido
+point: vec3, read-only | Where, in the world | Onde, no mundo
+normal: vec3, read-only | The direction the surface faces | A direção para onde a superfície aponta
+direction: vec3, read-only | The direction the ray was going | A direção em que o raio ia
+distance: num, read-only | How far from the start | A que distância do início
+
+[time]
+dt: num, read-only | Seconds since the previous frame | Segundos desde o quadro anterior
+total: num, read-only | Seconds since the game started | Segundos desde o começo do jogo
+scale: num | Speed of the game: 1 is normal, 0.3 is slow motion, 0 stops it | Velocidade do jogo: 1 é normal, 0.3 é câmera lenta, 0 para tudo
+
+[audio]
+play(file: text<sound>, how?: num|map): num | Plays a sound once. `how` is its volume, or a map: `{volume: 0.8, pitch: 1.2, loop: true, channel: "voices"}`. Gives a number for `audio.set`, `audio.playing` and `audio.stop` | Toca um som uma vez. `how` é o volume, ou um mapa: `{volume: 0.8, pitch: 1.2, loop: true, channel: "voices"}`. Devolve um número para `audio.set`, `audio.playing` e `audio.stop`
+play_at(file: text<sound>, position: vec3, how?: num|map): num | Plays a sound from a place: quieter far away, to the side it is on. The map may also say its `reach`, in metres: how far it is half as loud | Toca um som em um lugar: mais baixo de longe, do lado em que está. O mapa também pode dizer o `reach`, em metros: a que distância ele tem metade do volume
+play_on(object: entity, file: text<sound>, how?: num|map): num | Plays a sound that goes along with an object | Toca um som que acompanha um objeto
+set(sound: num|nil, how: num|map) | Changes a sound that is playing: a volume, or a map like the one of `audio.play` | Muda um som que está tocando: um volume, ou um mapa como o de `audio.play`
+playing(sound: num|nil): bool | Whether a sound is still playing | Se um som ainda está tocando
+music(file: text<sound>, volume?: num) | Plays a music that starts again when it ends | Toca uma música que recomeça ao terminar
+stop_music() | Stops the music | Para a música
+stop(sound?: num|nil) | Stops a sound, or all of them | Para um som, ou todos eles
+set_channel(channel: text<channel>, volume: num, seconds?: num) | Changes the volume of `effects`, `music`, `voices` or `ambience`; with seconds, little by little | Muda o volume de `effects`, `music`, `voices` ou `ambience`; com segundos, aos poucos
+volume: num | Volume of everything, 1 is normal | Volume de tudo, 1 é o normal
+
+[anim]
+play(clip: text<clip>) | Plays an animation of the Timeline | Toca uma animação da Linha do tempo
+stop(clip: text<clip>) | Stops it | Para a animação
+playing(clip: text<clip>): bool | Whether it is playing | Se está tocando
+
+[fx]
+burst(position: vec3, effect: text<burst>, count?: num, color?: vec3|nil, direction?: vec3) | Particles that burst out at once | Partículas que saem de uma vez
+play(effect: text<effect>, position: vec3, seconds?: num) | Plays a ready effect, or a .cryofx file, at a place | Toca um efeito pronto, ou um arquivo .cryofx, em um lugar
+clear() | Removes every particle | Remove todas as partículas
+mark(picture: text<mark>, hit: hit|map|nil, size?: num|nil, seconds?: num|nil, color?: vec3|nil, turn?: num|nil) | Leaves a picture on what `scene.raycast` found: a bullet hole, blood, burns | Deixa uma imagem no que `scene.raycast` achou: um buraco de tiro, sangue, queimado
+clear_marks() | Removes every mark | Remove todas as marcas
+
+[video]
+play(file: text<video>) | Shows a video over the game, which waits; `on video_end(file)` when it ends | Mostra um vídeo sobre o jogo, que espera; `on video_end(file)` quando termina
+stop() | Stops the video | Para o vídeo
+playing: bool, read-only | Whether a video is on screen | Se há um vídeo na tela
+
+[save]
+set(key: text<saved>, value: any) | Keeps a value, also after the game is closed | Guarda um valor, mesmo depois de fechar o jogo
+get(key: text<saved>, default: any): any | A value kept before, or the default | Um valor guardado antes, ou o padrão
+has(key: text<saved>): bool | Whether there is a value with this name | Se existe um valor com esse nome
+remove(key: text<saved>) | Forgets a value | Esquece um valor
+clear() | Forgets everything | Esquece tudo
+
+[menu]
+open(screen: text<screen>) | Opens a menu: "main", "pause", "options", "credits" or a screen of the game | Abre um menu: "main", "pause", "options", "credits" ou uma tela do jogo
+close() | Closes the menus | Fecha os menus
+is_open: bool, read-only | Whether a menu is open | Se há um menu aberto
+
+[language]
+current: text, read-only | The code of the language the player reads: "en", "pt" | O código do idioma que o jogador lê: "en", "pt"
+list(): list<text> | The languages of the game (File > Texts and languages) | Os idiomas do jogo (Arquivo > Textos e idiomas)
+set(code: text<language>) | Changes the language of the game, and keeps it as the player's choice | Muda o idioma do jogo, e o guarda como escolha do jogador
+
+[hud]
+set(key: text, value: num, max?: num) | A value shown by the Game HUD: `{key}` in a text, or a bar | Um valor mostrado pelo HUD do jogo: `{key}` em um texto, ou uma barra
+get(key: text): num | A value set before, or `nil` | Um valor definido antes, ou `nil`
+message(text: any) | A line in the HUD's messages for a few seconds | Uma linha nas mensagens do HUD por alguns segundos
+show(element: text<hud>, on: bool) | Shows or hides an element of the Game HUD | Mostra ou esconde um elemento do HUD do jogo
+
+[qte]
+press(key: text<key>, seconds: num, name?: text) | The player must press a key in time | O jogador precisa apertar uma tecla a tempo
+mash(key: text<key>, times: num, seconds: num, name?: text) | The player must press it that many times | O jogador precisa apertar essa quantidade de vezes
+hold(key: text<key>, hold: num, seconds: num, name?: text) | The player must keep it down for `hold` seconds | O jogador precisa segurar por `hold` segundos
+sequence(keys: list<text<key>>, seconds: num, name?: text) | The player must press the keys in order | O jogador precisa apertar as teclas em ordem
+cancel() | Takes it off the screen, with no answer | Tira da tela, sem resposta
+active: bool, read-only | Whether one is on screen | Se há um na tela
+progress: num, read-only | How far it is, from 0 to 1 | Quanto já foi, de 0 a 1
+
+[inventory]
+add(item: text<item>, count?: num): num | Puts items in the bag; says how many fit | Põe itens na bolsa; diz quantos couberam
+remove(item: text<item>, count?: num): num | Takes items out; says how many there were | Tira itens; diz quantos havia
+count(item: text<item>): num | How many the player has | Quantos o jogador tem
+has(item: text<item>): bool | Whether the player has one | Se o jogador tem um
+use(item: text<item>): bool | Uses one, with `on item_used(id)` | Usa um, com `on item_used(id)`
+equip(item: text<item>): bool | Wears a weapon, armour or trinket | Veste uma arma, armadura ou amuleto
+unequip(slot: text<slot>): bool | Takes off what is in "weapon", "armor" or "trinket" | Tira o que está em "weapon", "armor" ou "trinket"
+equipped(slot: text<slot>): text<item> | What is worn there, or `nil` | O que está vestido ali, ou `nil`
+open() | Opens the inventory | Abre o inventário
+items: list<item>, read-only | What is in the bag | O que há na bolsa
+
+[item]
+id: text, read-only | Its identifier | O identificador dele
+name: text, read-only | Its name | O nome dele
+count: num, read-only | How many in that slot | Quantos naquele espaço
+
+[level]
+value: num, read-only | The player's level | O nível do jogador
+xp: num, read-only | Experience in this level | Experiência neste nível
+next: num, read-only | Experience needed for the next one | Experiência necessária para o próximo
+points: num, read-only | Talent points to spend | Pontos de talento para gastar
+add_xp(amount: num): num | Gives experience; says how many levels went up | Dá experiência; diz quantos níveis subiram
+give_points(amount: num) | Gives talent points | Dá pontos de talento
+stat(name: text<stat>): num | What the level, talents and worn items add to it | O que o nível, os talentos e os itens vestidos somam
+save() | Keeps the player's progress in the save file | Guarda o progresso do jogador no arquivo salvo
+load(): bool | Brings it back; `false` when there is none | Traz de volta; `false` quando não há
+
+[skills]
+use(skill: text<skill>): bool | Starts it when it is ready (and its cooldown) | Começa se estiver pronta (e a recarga dela)
+ready(skill: text<skill>): bool | Whether it can be used now | Se pode ser usada agora
+knows(skill: text<skill>): bool | Whether the player has learned it | Se o jogador já aprendeu
+learn(skill: text<skill>) | Teaches it to the player | Ensina ao jogador
+cooldown(skill: text<skill>): num | Seconds left until it is ready | Segundos que faltam para ficar pronta
+reset(skill: text<skill>) | Makes it ready again | Deixa pronta de novo
+bar: list<text>, read-only | The skills on the bar | As habilidades na barra
+
+[talents]
+rank(talent: text<talent>): num | How many ranks the player has | Quantos graus o jogador tem
+learn(talent: text<talent>): bool | Spends a point on it | Gasta um ponto nele
+open() | Opens the talent tree | Abre a árvore de talentos
+
+[global]
+
+[vec3]
+x: num | Left (-) and right (+) | Esquerda (-) e direita (+)
+y: num | Down (-) and up (+) | Baixo (-) e cima (+)
+z: num | Forward (-) and back (+) | Frente (-) e trás (+)
+length(): num | Its length | O comprimento
+length_sq(): num | Its length squared, faster for comparing | O comprimento ao quadrado, mais rápido para comparar
+normalized(): vec3 | The same direction with length 1 | A mesma direção com comprimento 1
+distance(to: vec3): num | Distance to another point | Distância até outro ponto
+dot(other: vec3): num | Scalar product: 1 same direction, 0 across, -1 opposite (lengths 1) | Produto escalar: 1 mesma direção, 0 de lado, -1 contrária (comprimentos 1)
+cross(other: vec3): vec3 | A direction at right angles to both | Uma direção perpendicular às duas
+lerp(to: vec3, amount: num): vec3 | A point between the two, 0 to 1 | Um ponto entre os dois, de 0 a 1
+reflect(normal: vec3): vec3 | Bounces off a surface | Rebate em uma superfície
+project(onto: vec3): vec3 | The part that goes in another direction | A parte que vai em outra direção
+clamp_length(max: num): vec3 | The same, no longer than this | O mesmo, com no máximo esse comprimento
+abs(): vec3 | Each number without its sign | Cada número sem o sinal
+xz(): vec3 | The same with y = 0, on the ground | O mesmo com y = 0, no chão
+
+[list]
+push(item: any) | Puts an item at the end | Põe um item no fim
+pop(): any | Takes the last item out, or `nil` | Tira o último item, ou `nil`
+insert(index: num, item: any) | Puts an item in a position | Põe um item em uma posição
+remove(index: num): any | Takes out the item of a position | Tira o item de uma posição
+extend(other: list) | Puts every item of another list at the end | Põe no fim todos os itens de outra lista
+len(): num | How many items | Quantos itens
+is_empty(): bool | Whether it has no items | Se não tem itens
+contains(item: any): bool | Whether the item is in it | Se o item está nela
+index_of(item: any): num | Where the item is, or -1 | Onde o item está, ou -1
+first(): any | The first item, or `nil` | O primeiro item, ou `nil`
+last(): any | The last item, or `nil` | O último item, ou `nil`
+slice(from: num, to: num): list | The items from a position to before another | Os itens de uma posição até antes de outra
+sort() | Puts numbers or texts in order | Põe números ou textos em ordem
+reverse() | Turns the order around | Inverte a ordem
+join(separator: text): text | One text with every item | Um texto com todos os itens
+copy(): list | Another list with the same items | Outra lista com os mesmos itens
+clear() | Takes everything out | Tira tudo
+
+[map]
+has(key: any): bool | Whether the key is in it | Se a chave está nele
+get(key: any, default: any): any | The value of a key, or the default | O valor de uma chave, ou o padrão
+remove(key: any): any | Takes a key out; gives its value | Tira uma chave; devolve o valor dela
+keys(): list<text> | Every key, in order | Todas as chaves, em ordem
+values(): list | Every value, in the order of the keys | Todos os valores, na ordem das chaves
+merge(other: map) | Puts in every pair of another map | Põe nele todos os pares de outro mapa
+len(): num | How many keys | Quantas chaves
+is_empty(): bool | Whether it has nothing | Se não tem nada
+copy(): map | Another map with the same values | Outro mapa com os mesmos valores
+clear() | Takes everything out | Tira tudo
+
+[text]
+len(): num | How many characters | Quantos caracteres
+is_empty(): bool | Whether it is "" | Se é ""
+upper(): text | In capitals | Em maiúsculas
+lower(): text | In small letters | Em minúsculas
+trim(): text | Without spaces at the ends | Sem espaços nas pontas
+contains(part: text): bool | Whether it has this part | Se tem essa parte
+starts_with(part: text): bool | Whether it starts with it | Se começa com isso
+ends_with(part: text): bool | Whether it ends with it | Se termina com isso
+find(part: text): num | Where the part starts, or -1 | Onde a parte começa, ou -1
+sub(from: num, count: num): text | A piece of it | Um pedaço dele
+replace(old: text, new: text): text | With one part changed for another | Com uma parte trocada por outra
+split(separator: text): list<text> | Its pieces between separators | Os pedaços entre os separadores
+
+[functions]
+log(...) | Writes in the Console | Escreve no Console
+hud(...) | Writes on the game screen (the "Script text" of the Game HUD) | Escreve na tela do jogo (o "Texto dos scripts" do HUD)
+bar(name: text, value: num, color?: vec3) | A bar on the game screen, from 0 to 1; a negative value removes it | Uma barra na tela do jogo, de 0 a 1; um valor negativo a remove
+banner(text: text, seconds: num) | Large text in the middle of the screen | Texto grande no meio da tela
+subtitle(text: text, seconds: num) | A line of dialogue at the bottom of the screen | Uma linha de diálogo no pé da tela
+translate(text: text, ...): text | A text of the game in the player's language; `{1}`, `{2}` in it become the values. What `hud`, `bar`, `banner` and `subtitle` show is translated without it | Um texto do jogo no idioma do jogador; `{1}`, `{2}` nele viram os valores. O que `hud`, `bar`, `banner` e `subtitle` mostram é traduzido sem ela
+crosshair(on: bool) | Draws an aiming mark in the middle of the screen | Desenha uma mira no meio da tela
+fade(amount: num, seconds: num) | `fade(1, 0.5)` goes to black in half a second, `fade(0, 1)` comes back | `fade(1, 0.5)` escurece em meio segundo, `fade(0, 1)` volta
+option(id: text<option>, if_not_set?: any): any | What the player chose for an option of the game | O que o jogador escolheu em uma opção do jogo
+emit(event: text<event>, ...) | Runs `on event(...)` in every script of the scene that has it | Executa `on event(...)` em todos os scripts da cena que o tiverem
+after(seconds: num, event: text<event>, ...) | Runs `on event(...)` of this script once, later | Executa `on event(...)` deste script uma vez, depois
+every(seconds: num, event: text<event>, ...) | Runs `on event(...)` of this script again and again | Executa `on event(...)` deste script de novo e de novo
+cancel(event: text<event>) | Cancels this script's `after` and `every` for an event | Cancela os `after` e `every` deste script para um evento
+vec3(x?: num, y?: num, z?: num): vec3 | Three numbers: a place, a direction, a colour. `vec3(2)` is 2 in all | Três números: um lugar, uma direção, uma cor. `vec3(2)` é 2 em todos
+abs(x: num): num | Without the sign | Sem o sinal
+sign(x: num): num | -1, 0 or 1 | -1, 0 ou 1
+floor(x: num): num | Rounded down | Arredondado para baixo
+ceil(x: num): num | Rounded up | Arredondado para cima
+round(x: num): num | Rounded to the nearest | Arredondado para o mais próximo
+fract(x: num): num | What is left after the point | O que sobra depois da vírgula
+min(a: num, b: num): num | The smaller | O menor
+max(a: num, b: num): num | The larger | O maior
+clamp(x: num, low: num, high: num): num | Kept between two limits | Mantido entre dois limites
+lerp(a: num|vec3, b: num|vec3, amount: num): num|vec3 | A value between two, 0 to 1 | Um valor entre dois, de 0 a 1
+lerp_angle(a: num, b: num, amount: num): num | The same for degrees, the short way round | O mesmo para graus, pelo lado mais curto
+damp(a: num|vec3, b: num|vec3, speed: num, dt: num): num|vec3 | Comes near smoothly, the same at any frame rate | Aproxima com suavidade, igual em qualquer taxa de quadros
+move_toward(a: num|vec3, b: num|vec3, step: num): num|vec3 | Goes to `b` by at most `step` | Vai até `b` andando no máximo `step`
+smoothstep(a: num, b?: num, x?: num): num | From 0 to 1 with a soft start and end: `smoothstep(t)` or `smoothstep(from, to, x)` | De 0 a 1 com começo e fim suaves: `smoothstep(t)` ou `smoothstep(de, até, x)`
+remap(x: num, from_low: num, from_high: num, to_low: num, to_high: num): num | From one range to another | De um intervalo para outro
+wrap(x: num, low: num, high: num): num | Goes round: past the end, starts again | Dá a volta: passou do fim, recomeça
+sqrt(x: num): num | Square root | Raiz quadrada
+pow(x: num, power: num): num | `x` to a power | `x` elevado a uma potência
+exp(x: num): num | e to the power of `x` | e elevado a `x`
+ln(x: num): num | Natural logarithm | Logaritmo natural
+sin(radians: num): num | Sine | Seno
+cos(radians: num): num | Cosine | Cosseno
+tan(radians: num): num | Tangent | Tangente
+asin(x: num): num | Angle, in radians, of a sine | Ângulo, em radianos, de um seno
+acos(x: num): num | Angle, in radians, of a cosine | Ângulo, em radianos, de um cosseno
+atan(x: num): num | Angle, in radians, of a tangent | Ângulo, em radianos, de uma tangente
+atan2(y: num, x: num): num | Angle, in radians, of a direction | Ângulo, em radianos, de uma direção
+deg(radians: num): num | From radians to degrees | De radianos para graus
+rad(degrees: num): num | From degrees to radians | De graus para radianos
+random(low?: num, high?: num): num | A number at random: from 0 to 1, or between the two | Um número ao acaso: de 0 a 1, ou entre os dois
+random_int(low: num, high: num): num | A whole number at random, both ends included | Um número inteiro ao acaso, incluindo as duas pontas
+seed_random(seed: num) | The random numbers after this are always the same | Os números ao acaso depois disto são sempre os mesmos
+choose(from: list): any | One of the items, at random | Um dos itens, ao acaso
+length(v: vec3): num | Length of a vector | Comprimento de um vetor
+normalize(v: vec3): vec3 | The same direction with length 1 | A mesma direção com comprimento 1
+dot(a: vec3, b: vec3): num | Scalar product | Produto escalar
+cross(a: vec3, b: vec3): vec3 | A direction at right angles to both | Uma direção perpendicular às duas
+distance(a: vec3, b: vec3): num | Distance between two points | Distância entre dois pontos
+str(value: any): text | As text | Como texto
+num(value: text|num): num | A text as a number, or `nil` | Um texto como número, ou `nil`
+len(of: list|map|text): num | How many items, keys or characters | Quantos itens, chaves ou caracteres
+type(value: any): text | The name of its type | O nome do tipo dele
+format(pattern: text, ...): text | A text with each `{}` changed for a value | Um texto com cada `{}` trocado por um valor
+range(count: num): list<num> | The numbers from 0 to count - 1 | Os números de 0 a count - 1
+map(): map | An empty map | Um mapa vazio
+current_state(): text<state> | The name of the state this script is in | O nome do estado em que o script está
+state_time(): num | Seconds since that state began | Segundos desde que esse estado começou
+
+[events]
+start() | Once, when the game starts or the object appears | Uma vez, quando o jogo começa ou o objeto aparece
+update(dt: num) | Every frame; `dt` is the seconds since the previous one | A cada quadro; `dt` são os segundos desde o anterior
+destroy() | When the object is destroyed, before it goes (not when the scene ends) | Quando o objeto é destruído, antes de sumir (não quando a cena termina)
+collide(other: entity, normal: vec3) | Every frame two bodies touch; `normal.y` near 1 is standing on it | A cada quadro em que dois corpos se tocam; `normal.y` perto de 1 é estar em cima
+touch_start(other: entity) | Once, when two bodies begin to touch | Uma vez, quando dois corpos começam a se tocar
+touch_end(other: entity) | Once, when they stop touching | Uma vez, quando deixam de se tocar
+key_down(key: text<key>) | A key or button was pressed | Uma tecla ou botão foi pressionado
+key_up(key: text<key>) | A key or button was let go | Uma tecla ou botão foi solto
+scene_added(scene: text<scene>) | The objects of an area came: of `scene.add`, or of an object with an Area | Os objetos de uma área chegaram: de `scene.add`, ou de um objeto com uma Área
+scene_removed(scene: text<scene>) | The objects of an area went away | Os objetos de uma área foram embora
+arrived() | A walk begun with `move_to` got there | Uma caminhada começada com `move_to` chegou
+jump(to: vec3, time: num) | A Nav Agent leaps to go on its way, and is in the air for `time` seconds | Um agente de navegação salta para seguir caminho, e fica `time` segundos no ar
+animation_end(name: text<clip>) | An animation of the Timeline ended | Uma animação da Linha do tempo terminou
+video_end(file: text<video>) | A video ended or was skipped | Um vídeo terminou ou foi pulado
+qte_success(name: text) | The player answered a quick time event | O jogador acertou um evento de reação
+qte_fail(name: text) | The player missed it | O jogador errou
+menu(arg: text) | A menu button with the action "Send event to scripts" | Um botão de menu com a ação "Enviar evento aos scripts"
+option_changed(id: text<option>, value: any) | The player changed an option of the game | O jogador mudou uma opção do jogo
+language_changed(code: text) | The player chose another language | O jogador escolheu outro idioma
+level_up(level: num) | The player reached a level | O jogador chegou a um nível
+item_added(id: text<item>, count: num) | Items went into the bag | Itens entraram na bolsa
+item_used(id: text<item>) | An item was used | Um item foi usado
+equipped(slot: text<slot>, id: text<item>) | An item was put on | Um item foi vestido
+unequipped(slot: text<slot>, id: text<item>) | An item was taken off | Um item foi tirado
+talent_learned(id: text<talent>, rank: num) | A talent went up | Um talento subiu
+skill_learned(id: text<skill>) | A skill was learned | Uma habilidade foi aprendida
+skill(id: text<skill>) | A skill of the bar was pressed and was ready | Uma habilidade da barra foi pressionada e estava pronta
+enter() | In a `state`: it began | Em um `state`: ele começou
+exit() | In a `state`: it is ending | Em um `state`: ele está terminando
+
+[words]
+script | Starts the script: `script Name { ... }` | Começa o script: `script Nome { ... }`
+use | The functions, fields and events of another file, before `script`: `use "scripts/util.cryo"` | As funções, campos e eventos de outro arquivo, antes de `script`: `use "scripts/util.cryo"`
+prop | A field of the script that shows in the Inspector: `prop speed: num = 5` | Um campo do script que aparece no Inspetor: `prop speed: num = 5`
+var | A field, or a variable that can change: `var points = 0` | Um campo, ou uma variável que pode mudar: `var points = 0`
+let | A name for a value that does not change: `let dir = self.forward` | Um nome para um valor que não muda: `let dir = self.forward`
+fn | A function of the script: `fn heal(amount) { ... }` | Uma função do script: `fn heal(amount) { ... }`
+on | What to do in an event: `on update(dt) { ... }` | O que fazer em um evento: `on update(dt) { ... }`
+state | A state of the script, with its own events: `state chase { ... }` | Um estado do script, com seus eventos: `state chase { ... }`
+goto | Changes the state: `goto chase` | Muda de estado: `goto chase`
+if | `if a > b { ... } else { ... }` | `if a > b { ... } else { ... }`
+else | What to do otherwise | O que fazer senão
+while | Repeats while it is true: `while i < 3 { ... }` | Repete enquanto for verdade: `while i < 3 { ... }`
+for | `for i in 0..10 { ... }` or `for e in list { ... }` | `for i in 0..10 { ... }` ou `for e in list { ... }`
+in | `for e in list { ... }` | `for e in list { ... }`
+match | Chooses by value: `match n { 1, 2 => ... else => ... }` | Escolhe pelo valor: `match n { 1, 2 => ... else => ... }`
+return | Ends the function, giving a value or not | Termina a função, devolvendo um valor ou não
+break | Leaves the loop | Sai da repetição
+continue | Goes to the next turn of the loop | Vai para a próxima volta da repetição
+and | True when both are | Verdade quando os dois são
+or | True when one of them is | Verdade quando um dos dois é
+not | The contrary | O contrário
+true | Yes | Sim
+false | No | Não
+nil | Nothing: an object that is not there, a key that was not set | Nada: um objeto que não existe, uma chave não definida
+self | The object this script is on | O objeto em que este script está
+input | Keyboard, mouse and gamepad | Teclado, mouse e controle
+scene | The scene: find, create and destroy objects, rays | A cena: achar, criar e destruir objetos, raios
+time | The clock of the game | O relógio do jogo
+audio | Sounds and music | Sons e música
+anim | The animations of the Timeline | As animações da Linha do tempo
+fx | Particles | Partículas
+global | Values shared by every script: `global.score = 1` | Valores de todos os scripts: `global.score = 1`
+save | Values kept after the game is closed | Valores guardados depois de fechar o jogo
+video | Videos over the game | Vídeos sobre o jogo
+menu | The menus of the game | Os menus do jogo
+hud | The Game HUD | O HUD do jogo
+qte | Quick time events | Eventos de reação
+inventory | The player's bag (RPG) | A bolsa do jogador (RPG)
+level | The player's level and experience (RPG) | O nível e a experiência do jogador (RPG)
+skills | The player's skills (RPG) | As habilidades do jogador (RPG)
+talents | The player's talents (RPG) | Os talentos do jogador (RPG)
+PI | 3.14159..., half a turn in radians | 3,14159..., meia volta em radianos
+TAU | 6.28318..., a whole turn in radians | 6,28318..., uma volta inteira em radianos
+E | 2.71828..., the base of `ln` and `exp` | 2,71828..., a base de `ln` e `exp`

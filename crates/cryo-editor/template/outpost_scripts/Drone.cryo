@@ -34,6 +34,14 @@ script Drone {
         return hero.position + vec3(0, 0.5, 0)
     }
 
+    // its rotors turn faster: the hum of the Sound component goes up
+    fn wake() {
+        if not awake {
+            self.sound_pitch = self.sound_pitch * 1.35
+        }
+        awake = true
+    }
+
     fn sees() -> bool {
         let to = target() - self.position
         if length(to) > sight {
@@ -63,6 +71,8 @@ script Drone {
             if hit != nil {
                 if hit.entity == hero {
                     hero.send("hit", damage, b.shot.position)
+                } else {
+                    fx.mark("scorch", hit, 0.6)
                 }
                 b.life = 0
             }
@@ -87,8 +97,8 @@ script Drone {
         if not awake {
             self.rotate(vec3(0, 25 * dt, 0))
             if global.hero_alive == true and sees() {
-                awake = true
-                audio.play_at("sounds/alert.wav", self.position, 0.6)
+                wake()
+                audio.play_on(self, "sounds/alert.wav", 0.6)
                 emit("alarm", area)
             }
             return
@@ -136,12 +146,13 @@ script Drone {
             return
         }
         health -= amount
-        awake = true
+        wake()
         if health <= 0 {
             dead = true
             self.tag = "wreck"
             self.visible = false
             fx.burst(self.position, "explosion", 40)
+            fx.mark("scorch", scene.raycast(self.position, vec3(0, -1, 0), 6, self), 2.5)   // on the floor under it
             audio.play_at("sounds/boom.wav", self.position, 1)
             emit("enemy_down", area)
             after(0.3, "vanish")
@@ -150,7 +161,7 @@ script Drone {
 
     on alarm(where) {
         if where == area {
-            awake = true
+            wake()
         }
     }
 

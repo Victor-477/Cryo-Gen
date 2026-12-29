@@ -1,0 +1,61 @@
+script Control {
+    var calls = []
+
+    fn note(n: num) -> num {
+        calls.push(n)
+        return n
+    }
+
+    fn twice(x: num) -> num { return x * 2 }
+
+    fn first_big(list: list, over: num) -> any {
+        for x in list {
+            if x > over { return x }
+        }
+    }
+
+    fn fact(n: num) -> num { return n <= 1 ? 1 : n * fact(n - 1) }
+
+    fn kind(v: any) -> text {
+        match v {
+            1, 2 => return "small"
+            "a" => { return "letter" }
+            nil => return "nothing"
+            else => return "other"
+        }
+    }
+
+    on start() {
+        for i in 0..5 {
+            if i == 1 { continue }
+            if i == 4 { break }
+            log(i)
+        }
+        for i in 3..0 { log("never", i) }
+        var n = 0
+        while n < 3 { n += 1 }
+        log(n)
+        if n == 1 { log("one") } else if n == 3 { log("three") } else { log("else") }
+        for item in ["a", "b"] { log(item) }
+        log(twice(4), first_big([1, 5, 9], 4), first_big([1], 4), fact(5))
+        log(kind(1), kind(2), kind("a"), kind(nil), kind(true))
+        // what is not needed is not evaluated
+        log(false and note(1) == 1, true or note(2) == 2, nil ?? note(3), 4 ?? note(5), calls)
+        // and the rest goes from left to right, once
+        let l = [0, 0, 0]
+        l[note(1)] += note(10)
+        log(l, calls, note(6) - note(7) * note(8), calls)
+        // a block has its own names
+        let x = 1
+        if true {
+            let x = 2
+            log(x)
+        }
+        log(x)
+        match "b" {
+            "a", "b" => log("matched")
+            else => log("not")
+        }
+        log("end")
+    }
+}

@@ -1,0 +1,7 @@
+script Error {
+    on start() {
+        log("before")
+        let fixed = 1 fixed = 2
+        log("after")
+    }
+}

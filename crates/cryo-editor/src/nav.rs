@@ -26,6 +26,34 @@ impl Grid {
     fn free(&self, c: (i32, i32)) -> bool {
         c.0 >= 0 && c.1 >= 0 && c.0 < self.w && c.1 < self.h && !self.blocked[(c.1 * self.w + c.0) as usize]
     }
+    /// Blocks the cells near the part of a triangle that is at the height of the body. Floors and
+    /// gentle slopes do not block.
+    fn block_triangle(&mut self, [a, b, c]: [Vec3; 3], lo: f32, hi: f32, radius: f32) {
+        let n = (b - a).cross(c - a).normalize_or_zero();
+        let (min, max) = (a.min(b).min(c), a.max(b).max(c));
+        let (w, h) = (self.w as f32 * CELL, self.h as f32 * CELL);
+        let outside = max.x < self.origin.x || min.x > self.origin.x + w || max.z < self.origin.y || min.z > self.origin.y + h;
+        if n == Vec3::ZERO || n.y.abs() > 0.6 || max.y < lo || min.y > hi || outside {
+            return;
+        }
+        // points spread over it, closer together than the cells
+        let long = (b - a).length().max((c - a).length()).max((c - b).length());
+        let steps = ((long / (CELL * 0.5)).ceil() as i32).clamp(1, 400);
+        for i in 0..=steps {
+            for j in 0..=steps - i {
+                let q = a + (b - a) * (i as f32 / steps as f32) + (c - a) * (j as f32 / steps as f32);
+                if q.y < lo || q.y > hi {
+                    continue;
+                }
+                let (p0, p1) = (self.cell(q - Vec3::splat(radius)), self.cell(q + Vec3::splat(radius)));
+                for z in p0.1.max(0)..=p1.1.min(self.h - 1) {
+                    for x in p0.0.max(0)..=p1.0.min(self.w - 1) {
+                        self.blocked[(z * self.w + x) as usize] = true;
+                    }
+                }
+            }
+        }
+    }
     /// A straight walk between two cells crosses no blocked cell.
     fn clear_line(&self, a: (i32, i32), b: (i32, i32)) -> bool {
         let steps = (b.0 - a.0).abs().max((b.1 - a.1).abs()) * 2;
@@ -56,10 +84,13 @@ fn build(scene: &Scene, from: Vec3, to: Vec3, radius: f32, ignore: &[u64]) -> Gr
         if p.kind != BodyKind::Static || p.is_trigger || ignore.contains(&e.id) || !scene.is_visible(e.id) {
             continue;
         }
+        let world = scene.world_matrix(e.id);
         if p.collider == ColliderShape::Mesh {
+            for t in p.mesh.iter().flat_map(|m| m.iter()) {
+                g.block_triangle(t.map(|v| world.transform_point3(v)), band_lo, band_hi, radius);
+            }
             continue;
         }
-        let world = scene.world_matrix(e.id);
         let (c, half) = match &e.mesh {
             Some(m) => m.local_bounds(),
             None => (Vec3::ZERO, Vec3::splat(0.5)),
@@ -208,5 +239,22 @@ mod tests {
             e.physics = Some(Physics::new(BodyKind::Static, ColliderShape::Box));
         }
         assert!(find_path(&s, from, Vec3::new(0.0, 0.9, -11.0), 0.3, &[]).is_none());
+    }
+
+    #[test]
+    fn walls_made_of_triangles_block_too() {
+        let mut s = Scene::default_scene();
+        let wall = s.add_mesh(Shape::Cube);
+        let e = s.get_mut(wall).unwrap();
+        let mut p = Physics::new(BodyKind::Static, ColliderShape::Mesh);
+        let (a, b, c, d) = (Vec3::new(-5.0, 0.0, 0.0), Vec3::new(5.0, 0.0, 0.0), Vec3::new(5.0, 3.0, 0.0), Vec3::new(-5.0, 3.0, 0.0));
+        // and a floor of triangles, which does not block
+        let (f, g, h) = (Vec3::new(-20.0, 0.0, -20.0), Vec3::new(20.0, 0.0, -20.0), Vec3::new(0.0, 0.0, 40.0));
+        p.mesh = Some(std::sync::Arc::new(vec![[a, b, c], [a, c, d], [f, g, h]]));
+        e.physics = Some(p);
+        e.position = Vec3::ZERO;
+        let path = find_path(&s, Vec3::new(0.0, 0.9, 6.0), Vec3::new(0.0, 0.9, -6.0), 0.4, &[]).expect("a path around the wall");
+        let widest = path.iter().map(|p| p.x.abs()).fold(0.0f32, f32::max);
+        assert!(widest > 5.0, "{path:?}");
     }
 }

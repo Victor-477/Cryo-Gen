@@ -1,0 +1,2 @@
+5 false (1, 2, 3) nil [a] {hp: 3} changes type nil 3
+stopped at line 15

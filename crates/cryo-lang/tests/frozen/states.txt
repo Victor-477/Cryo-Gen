@@ -1,0 +1,6 @@
+start in 
+enter walk 0
+exit walk walk 3
+enter rest rest 0
+enter rest rest 0
+end

@@ -24,9 +24,9 @@ pub const SCENE: &str = "scenes/OutpostKestrel.cryoscene";
 
 /// Writes the whole game into `dir` (which must not already hold a project) and returns the scene path.
 pub fn create(dir: &Path) -> Result<String, String> {
-    let err = |e: std::io::Error| format!("could not create the example at {}: {e}", dir.display());
+    let err = |e: std::io::Error| tr!("could not create the example at {}: {e}", "não consegui criar o exemplo em {}: {e}", dir.display());
     if !crate::project::list_files(dir, crate::project::SCENE_EXT).is_empty() {
-        return Err(format!("{} already holds a project; choose an empty folder for Outpost Kestrel", dir.display()));
+        return Err(tr!("{} already holds a project; choose an empty folder for Outpost Kestrel", "{} já tem um projeto; escolha uma pasta vazia para o Outpost Kestrel", dir.display()));
     }
     for sub in ["scripts", "scenes", "models", "sounds", "textures"] {
         std::fs::create_dir_all(dir.join(sub)).map_err(err)?;
@@ -42,6 +42,7 @@ pub fn create(dir: &Path) -> Result<String, String> {
     }
     std::fs::write(dir.join(SCENE), build_scene(dir).to_json()).map_err(err)?;
     menus().save(dir)?;
+    std::fs::write(dir.join(crate::texts::FILE), include_str!("../template/outpost_texts.csv")).map_err(|e| e.to_string())?;
     // free fonts and sounds (OFL / CC0) and the HUD
     crate::free_assets::write(dir)?;
     hud().save(dir)?;
@@ -141,6 +142,8 @@ fn sounds() -> Vec<(&'static str, Vec<u8>)> {
     let fade = |t: f32, d: f32| (1.0 - t / d).max(0.0);
     vec![
         ("shot", synth_wav(0.16, move |t| (hiss(t) * 0.8 + tone(140.0 - t * 500.0, t) * 0.6) * (-t * 34.0).exp())),
+        // (every note of it ends where it began: it repeats without a seam)
+        ("hum", synth_wav(1.0, move |t| (tone(92.0, t) * 0.35 + tone(94.0, t) * 0.3 + tone(276.0, t) * 0.12 + tone(551.0, t) * 0.05) * (0.8 + tone(7.0, t) * 0.2))),
         ("bolt", synth_wav(0.3, move |t| tone(900.0 - t * 2200.0, t) * fade(t, 0.3) * 0.4 + hiss(t) * (-t * 30.0).exp() * 0.2)),
         ("boom", synth_wav(0.9, move |t| (hiss(t) * 0.7 + tone(55.0, t) * 0.8) * (-t * 5.0).exp())),
         ("reload", synth_wav(0.5, move |t| hiss(t) * (((t - 0.08).abs() < 0.02) as i32 + ((t - 0.36).abs() < 0.03) as i32) as f32 * 0.6)),
@@ -174,6 +177,7 @@ pub fn build_scene(dir: &Path) -> Scene {
     s.ssao = 1.0;
     s.reflections = 1.0;
     s.indirect = 0.8;
+    s.physics_engine = crate::scene::PhysicsEngine::Rapier;
     s.gravity = -24.0;
 
     let mut bounds: HashMap<String, ([f32; 3], [f32; 3])> = HashMap::new();
@@ -247,7 +251,6 @@ pub fn build_scene(dir: &Path) -> Scene {
         let l = e.light.as_mut().unwrap();
         l.color = [0.55, 0.68, 1.0];
         l.intensity = 0.55;
-        l.shadow_distance = 40.0;
     }
 
     // ------------------------------------------------------------ floors, roofs, walls
@@ -372,6 +375,14 @@ pub fn build_scene(dir: &Path) -> Scene {
         e.script = script("Pickup", &[("kind", PropValue::Text(kind.into()))]);
     }
 
+    // bare walls and metal: shots ring inside
+    for (name, z, size) in [("Warehouse Echo", -14.0, Vec3::new(33.0, 8.0, 33.0)), ("Reactor Echo", -44.0, Vec3::new(29.0, 8.0, 29.0))] {
+        let id = s.add_empty(name);
+        let e = s.get_mut(id).unwrap();
+        (e.position, e.scale) = (v(0.0, 3.5, z), size);
+        e.echo = Some(crate::sound::EchoZone { echoes: crate::sound::Echoes { amount: 0.35, seconds: 1.4, soft: 0.15 }, edge: 1.5 });
+    }
+
     // ------------------------------------------------------------ drones
     let drones = s.add_empty("Drones");
     let num = PropValue::Num;
@@ -386,6 +397,7 @@ pub fn build_scene(dir: &Path) -> Scene {
         e.parent = Some(drones);
         e.physics = Some(Physics::new(BodyKind::Static, ColliderShape::Sphere));
         e.script = script("Drone", &props);
+        e.sound = Some(crate::sound::SoundSource { file: "sounds/hum.wav".into(), volume: 0.5, pitch: if heavy { 0.7 } else { 1.0 }, reach: 4.0, ..Default::default() });
     };
     for (x, z) in [(-7.0, 22.0), (8.0, 19.0), (0.0, 12.0), (-17.0, 8.0), (16.0, 22.0)] {
         drone(&mut s, false, x, z, "yard");
@@ -406,6 +418,7 @@ pub fn build_scene(dir: &Path) -> Scene {
         e.tag = "player".into();
         let mut p = Physics::new(BodyKind::Dynamic, ColliderShape::Box);
         p.friction = 0.0;
+        p.character = true;
         e.physics = Some(p);
         e.script = script("Trooper", &[]);
     }
@@ -452,6 +465,7 @@ pub fn build_scene(dir: &Path) -> Scene {
 mod tests {
     use super::*;
     use crate::runtime::{InputState, LogLevel, LogLine, Runtime};
+    use crate::scene::PhysicsEngine;
     use cryo_lang::Value;
 
     struct Game {
@@ -463,10 +477,15 @@ mod tests {
 
     impl Game {
         fn start(tag: &str) -> Game {
+            Game::start_in(tag, PhysicsEngine::Rapier)
+        }
+        fn start_in(tag: &str, engine: PhysicsEngine) -> Game {
             let dir = std::env::temp_dir().join(format!("cryo_outpost_{tag}_{}", std::process::id()));
             std::fs::remove_dir_all(&dir).ok();
             let rel = create(&dir).unwrap();
             let mut scene = Scene::from_json(&std::fs::read_to_string(dir.join(rel)).unwrap()).unwrap();
+            assert_eq!(scene.physics_engine, PhysicsEngine::Rapier, "what new projects get");
+            scene.physics_engine = engine;
             let mut logs = vec![];
             let rt = Runtime::start(&mut scene, &dir, &mut logs);
             let mut g = Game { scene, rt, logs, dir };
@@ -586,7 +605,15 @@ mod tests {
 
     #[test]
     fn clearing_sectors_opens_doors_and_the_nodes_end_the_mission() {
-        let mut g = Game::start("mission");
+        the_mission(Game::start("mission"));
+    }
+
+    #[test]
+    fn the_mission_in_the_classic_physics_of_older_projects() {
+        the_mission(Game::start_in("mission_classic", PhysicsEngine::Classic));
+    }
+
+    fn the_mission(mut g: Game) {
         let kill = |g: &mut Game, ids: Vec<u64>| {
             for id in ids {
                 g.rt.send_for_test(id, "hit", vec![Value::Num(999.0), Value::Vec3([0.0; 3])]);

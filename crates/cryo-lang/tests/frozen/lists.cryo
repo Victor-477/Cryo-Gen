@@ -1,0 +1,35 @@
+script Lists {
+    on start() {
+        var l = [3, 1, 2]
+        l.push(5)
+        log(l, l.len(), len(l), l[0], l.first(), l.last(), l.pop(), l)
+        l.sort()
+        log(l, l.contains(2), l.index_of(2), l.index_of(9))
+        l.reverse()
+        l.insert(1, "x")
+        log(l, l.join("-"), l.remove(1), l)
+        // a list is shared, and a copy is not
+        let same = l
+        let other = l.copy()
+        same.push(9)
+        other.push(8)
+        log(l, same, other)
+        l[0] = 100
+        l[1] += 1
+        log(l, same[0])
+        log([1, [2, 3]] == [1, [2, 3]], [1] == [2], [], [nil, true, "t"])
+        log(range(4), [].first(), [].last())
+        var m = { coins: 3, "red key": true, nested: { list: [1] } }
+        m.coins += 2
+        m["new"] = 1
+        log(m, m.coins, m["red key"], m.nested.list[0], m.missing, m.has("coins"), m.has("no"), m.get("no", 4))
+        log(m.keys(), m.values(), m.len(), m.remove("coins"), m.keys())
+        for key in m { log(key, m[key]) }
+        let copy = m.copy()
+        copy.clear()
+        log(copy, m.len(), map())
+        l.clear()
+        log(l, same)
+        log(choose([7]), type(choose([1, 2])))
+    }
+}

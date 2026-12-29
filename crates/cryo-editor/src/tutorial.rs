@@ -439,6 +439,14 @@ pub fn all() -> Vec<Tutorial> {
                     Focus::Tab(Tab::Scene),
                 ),
                 step(
+                    tr!("Paint it", "Pinte"),
+                    tr!(
+                        "UV window, on the same bar, shows the faces over their picture. Unfold opens the mesh like cardboard, cut at the seams: choose edges and press K to mark them. Save outline makes a picture in textures/ to paint over in any image editor, and the model changes as soon as you save it.",
+                        "Janela de UV, na mesma barra, mostra as faces sobre a imagem delas. Desdobrar abre a malha como papelão, cortando nas costuras: escolha arestas e aperte K para marcá-las. Salvar contorno cria uma imagem em textures/ para pintar por cima em qualquer editor de imagens, e o modelo muda assim que você salva."
+                    ),
+                    Focus::Tab(Tab::Scene),
+                ),
+                step(
                     tr!("Finish", "Conclua"),
                     tr!(
                         "Ctrl+Z undoes modelling steps. Done saves the model as an .obj in models/ (every object using that file updates); Cancel goes back to how it was. The box collider and textures follow the new shape.",
@@ -525,6 +533,14 @@ pub fn all() -> Vec<Tutorial> {
                     Focus::Tab(Tab::Inspector),
                 ),
                 step(
+                    tr!("Faces that speak", "Rostos que falam"),
+                    tr!(
+                        "Models can also have morphs: other shapes of the mesh, like a smile or shut eyes. Try + Create > Talking face (example): Mesh > Morphs in the Inspector has a slider for each one, and ▶ Preview in the Timeline makes it speak. For a voice of your own, put it in the Timeline as a Sound event and use ☺ Mouth… to make a mouth follow it.",
+                        "Modelos também podem ter morphs: outras formas da malha, como um sorriso ou os olhos fechados. Experimente + Criar > Rosto que fala (exemplo): Malha > Morphs, no Inspetor, tem um controle para cada um, e ▶ Prévia, na Linha do tempo, o faz falar. Para uma voz sua, coloque-a na Linha do tempo como evento de Som e use ☺ Boca… para uma boca acompanhá-la."
+                    ),
+                    Focus::Tab(Tab::Timeline),
+                ),
+                step(
                     tr!("Levels as colliders, bodies that tumble", "Fases como colisor, corpos que tombam"),
                     tr!(
                         "In Physics, the Mesh collider makes a static imported model solid triangle by triangle, so the player walks on the real shape of a level. Can rotate lets a dynamic body spin, roll and tip over when hit.",
@@ -589,8 +605,8 @@ pub fn all() -> Vec<Tutorial> {
                 step(
                     tr!("Check the game camera", "Confira a câmera do jogo"),
                     tr!(
-                        "The Game tab shows what players will see: the first Camera in the scene. The scene that is open when you export is the one the game starts in.",
-                        "A aba Jogo mostra o que os jogadores vão ver: a primeira Câmera da cena. A cena aberta no momento da exportação é a que o jogo inicia."
+                        "The Game tab shows what players will see: the first Camera in the scene. File > Project settings… says which scene the game starts in, with its title, version and icon.",
+                        "A aba Jogo mostra o que os jogadores vão ver: a primeira Câmera da cena. Arquivo > Configurações do projeto… diz em qual cena o jogo começa, com o título, a versão e o ícone."
                     ),
                     Focus::Tab(Tab::Game),
                 ),
@@ -605,8 +621,8 @@ pub fn all() -> Vec<Tutorial> {
                 step(
                     tr!("Share it", "Compartilhe"),
                     tr!(
-                        "Zip that folder and send it. The export is for the system you are using now: export on Windows for Windows players, on macOS for Mac players, and so on.",
-                        "Compacte essa pasta e envie. A exportação vale para o sistema que você está usando: exporte no Windows para quem joga no Windows, no macOS para quem usa Mac, e assim por diante."
+                        "Zip that folder and send it. The export is for the system you are using now; File > Export for another system… makes one for Windows, macOS or Linux from here.",
+                        "Compacte essa pasta e envie. A exportação vale para o sistema que você está usando; Arquivo > Exportar para outro sistema… gera para Windows, macOS ou Linux a partir daqui."
                     ),
                     Focus::None,
                 ),

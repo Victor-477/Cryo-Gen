@@ -4,13 +4,198 @@ Cryo Engine is a native 3D game engine with a visual editor, scripted in the Cry
 
 | System | File |
 |---|---|
-| Windows 10/11 (64-bit) | `CryoEngine-v0.25.0-beta-windows-x86_64.zip` |
-| macOS 11+ (Apple Silicon and Intel) | `CryoEngine-v0.25.0-beta-macos-universal.zip` |
-| Linux (x86_64) | `CryoEngine-v0.25.0-beta-linux-x86_64.zip` |
+| Windows 10/11 (64-bit) | `CryoEngine-v1.0.0-beta-windows-x86_64-setup.exe` (installer) or `CryoEngine-v1.0.0-beta-windows-x86_64.zip` |
+| macOS 11+ (Apple Silicon and Intel) | `CryoEngine-v1.0.0-beta-macos-universal.zip` |
+| Linux (x86_64) | `CryoEngine-v1.0.0-beta-linux-x86_64.AppImage` (one file) or `CryoEngine-v1.0.0-beta-linux-x86_64.zip` |
 
-Unzip and run. On first launch the editor creates the example game in `~/CryoProjects/FrostpeakIsles` and starts a welcome tour.
+Install, or unzip and run. On first launch the editor creates the example game in `~/CryoProjects/FrostpeakIsles` and starts a welcome tour.
+
+**Windows:** the installer is not signed. If Windows says that it does not know it, choose **More info > Run anyway**.
+
+**Linux:** the AppImage has to be marked as a program once: `chmod +x CryoEngine-*.AppImage`.
 
 **macOS:** the app is not signed. Right-click **Cryo Engine.app** and choose **Open** the first time. If macOS still refuses, run `xattr -dr com.apple.quarantine "Cryo Engine.app"` in a terminal.
+
+## New in 1.0.0-beta
+
+**Publishing**
+- **Games in several languages**: **File > Texts and languages…** gathers the texts of the menus, the HUD, the RPG lists, the scenes and the scripts in a table (`texts.csv`, that any spreadsheet program opens), and the game shows the translation without any change in the scripts. It starts in the language of the player's computer, and Options has the choice. Scripts have `translate(...)`, `language` and `on language_changed(code)`. The three examples come in English and Portuguese.
+- **Projects of 1.0 open in every 1.x**: the files, the language and everything that scripts use are compared with the lists of 1.0 by the tests, that also open and play the examples as 0.3, 0.16, 0.21 and 0.28 made them. Menus, HUD, RPG lists, controls, effects and animators now say the version of their format, as scenes did. The options of a player are kept when a game with an older engine saves over them.
+- **An installer for Windows and an AppImage for Linux**: the installer asks for no administrator, puts the engine in the Start menu, replaces the version that was there and leaves the projects alone when it is removed. The AppImage is one file that runs in any distribution. The zips are still there.
+- **Notice of new versions**: once a day the editor reads the list of versions on GitHub and shows the new one, with what is in it, at the top right. Nothing is sent; **Help > Look for updates** turns it off. Games never do it.
+- **A game on several computers** (an experiment): what was made for two players on one screen is played by up to four people of the same network, each with their own screen, without any change in the scripts: `cryo MyGame --host`, and `cryo MyGame --join address` on the others. See `docs/multijogador.md` (in Portuguese) for how it works, what was measured and what is missing.
+- `cryo --version`. The program for Windows and the app for macOS have the snowflake as their icon.
+
+**Corrected**
+- **The menus of exported games did not answer to the mouse** (since 0.17), only to the keyboard and to gamepads: the main menu, the pause, the options, the inventory and the talents.
+- **`input.json` with a mistake** was left aside without a word: the Console says what is wrong.
+- **Long titles and buttons** of menus shrink to fit, and the heading of the inventory does not cover the line below it.
+- **Exporting for another system** with a file that is not the engine's program (an installer, for example) is refused, instead of making a game that does not start.
+
+476 tests of the engine and 47 of the language, the code of the manual included.
+
+## New in 0.30.0-beta
+
+**Large worlds**
+- **Terrain brush**: **✏ Edit terrain**, in the Inspector, sculpts the ground with the mouse (raise, lower, smooth, flatten), paints up to 8 layers over it (six ready grounds, pictures of the project or only a colour) and plants grass, bushes, trees or any model. Plants are drawn many at a time and go away little by little with the distance; trunks stop characters, objects, rays and paths, in both physics engines. Undo by strokes, Ctrl+S, and the automatic saving keeps what was not saved.
+- **Large worlds without loading screens**: an Area (**+ Create > Area**) brings another scene when a camera of the game gets near, and lets it go when everybody is far. It is read, prepared and sent to the graphics card in the background: in a test with two areas of a hundred objects and a terrain each, no part of the work of a frame took more than 3 ms. The Scene tab shows what areas bring, to be placed. From scripts: `scene.add(file, position)`, `scene.added(file)`, `on scene_added(file)`, `on scene_removed(file)`.
+- **Navigation that follows the game**: a door that opens, a bridge that comes down or an area that arrives becomes a way at once, and agents without a way go on when there is one. Only the pieces of ground around what changed are worked out, in the background (about 3 ms for a gate of Ashen Keep; the whole level took 860 ms before and takes 65 ms now, in our tests). The Scene tab shows the walkable area live, also while the game runs.
+- **Agents that jump**: they let themselves fall from ledges and jump over gaps, up to the sizes in **Scene settings > Navigation**, and take **jump links** (**+ Create > Jump link**) made by hand. Scripts hear `on jump(to, time)`.
+
+**Modelling**
+- **UV window**: in Edit Mesh, the faces lie on the picture of their material, to be unfolded, moved, turned and scaled by hand. **Unfold** opens a shape like cardboard, cut at the seams (**K** on edges); boxes, cylinders and cones are not stretched at all. **Save outline** gives a picture to paint over, and **Test pattern** shows where the texture is stretched.
+- **Booleans keep the texture**: a door or a window in a painted wall leaves the bricks and the letters where they were. Faces that are not touched stay whole, the pieces of the others are joined, and no thin slivers or open edges are left (36,000 cuts between solids placed at random, all closed). They are fast with many faces too: 0.3 s for two balls of 4,224 faces each.
+- **Modelling keeps the texture**: loop cuts, bevels, insets, subdivisions and extrusions left the faces they touched without their texture coordinates. An `.obj` with a texture made in another program also lost its coordinates when it was edited here; it keeps them now.
+
+**Files**
+- **Pictures and models changed by another program** are read again by the editor as soon as they are saved.
+- **Terrain files changed by another program** (height map, painted layers, textures, the `.terrain` itself) are read again by the editor. The manual said so, but it did not happen.
+- **`CRYO_LOG=1`** also writes what the Console says to the terminal, for exported games, that have no Console.
+
+**Corrected**
+- **Height maps of 513 × 513** are used whole. They were read with half of their places, 257.
+- **Faces that go inwards**, such as an L, were drawn and clicked beyond their edges.
+- **An agent without a way** looked for one in every frame; now it does when something changes or a few times a second.
+- **Static models with many triangles start faster** with the Rapier engine: their weight, that nothing uses, was being worked out (up to 20 ms for a scene).
+
+445 tests of the engine and 45 of the language, the code of the manual included.
+
+## New in 0.29.0-beta
+
+**Characters and physics**
+- **Moving platforms carry who is on them**, sideways, up, down and turning, in both physics, and who jumps from one lands on the same spot. `self.ground` tells what one stands on. Platforms whose scripts carried the player themselves go on working.
+- **Rag dolls**: `self.ragdoll(true, speed)` lets any model with bones fall from the pose it is in, thrown by the blow, and `self.ragdoll(false)` gets it up. The pieces, their weights and how far each joint turns come from the model and its clips. The dead of Ashen Keep fall down the stairs now.
+- **The three examples run on Rapier**, with a character controller of the engine's own: a run, a stop and a jump measure the same in both physics, up to 3 cm apart. It climbs and goes down stairs with the feet on the ground, pushes light things at their own pace and heavy ones slowly.
+
+**Animation**
+- **Morphs**: the expressions of a model's face are read from `.gltf`, `.glb` and `.fbx`, shown as sliders in the Inspector, animated in the Timeline and set by scripts (`self.set_morph("Smile", 0.8)`). The *Mouth…* button of a sound in the Timeline makes a mouth follow the recording. *Create > Talking face* is an example.
+- **Clips of other files on any body**: a walk downloaded alone goes on another skeleton, with other proportions and names of bones. Mixamo, Biped and Rigify names are known.
+- **The Timeline previews without changing anything**: ▶ shows the clip in the Scene, and ⏹ puts everything back.
+
+**Sound**
+- **Sounds go along with objects**: an enemy that passes changes side while it growls. The Sound component keeps a fire crackling or a machine humming, and `audio.play` returns a sound that can be changed, asked about and stopped.
+- **Echo zones**: a hall and a tunnel sound like what they are.
+- **Four channels** (effects, music, voices, ambience), each with its volume in the options of the game and from scripts.
+
+**Several players**
+- **Up to four people on one computer**: `input.player(2)` reads what the second one does, and gamepads are shared out. The screen is divided among the cameras of the players, with a HUD for each. *Create > Two players* makes a scene ready to play.
+
+**Fixed**
+- FBX files whose Z points the other way, and parts with a negative scale, were lit from the wrong side.
+- Rigid parts hung from bones did not follow them, and models with animated parts but no skeleton did not play their clips.
+- Skipping a cutscene played all of its remaining sounds and subtitles at once.
+- In Rapier, characters floated 2 cm above the ground, walked in jerks (15% slower), climbed loose boxes instead of pushing them, jumped higher or lower with the frame rate, and `on collide` gave the normal of a wall the wrong way round. `self.add_impulse` did nothing to them.
+- Sounds played as the game starts are heard from the camera, and not from the middle of the scene.
+
+397 tests of the engine and 45 of the language, the code of the manual included.
+
+## New in 0.28.0-beta
+
+**The picture**
+- **Shadows of the sun are sharp at your feet and still there at 100 m** (up to 300 m, in the Light): four maps instead of one. Leaves and fences cast shadows with their holes, and glass a lighter one.
+- **Up to 256 lamps light a view** (they were the 16 nearest): torches no longer go out as you walk. Each lamp's shadow gets as much detail as it takes of the picture.
+- **Temporal anti-aliasing**: edges, far fences, leaves and small bright things stop flickering, for less than MSAA costs. Graphics settings > Smooth edges has Auto, TAA and MSAA.
+- **Decals**: stains, cracks, puddles, signs and bullet holes projected onto what is already there, with its lights and relief. Create > Decal, or a picture dropped with Shift. Scripts leave marks with `fx.mark("hole", hit)`: the walls of Outpost Kestrel keep the bullet holes, and the Warden of Ashen Keep cracks the floor.
+- **Glass, water, smoke and flames are drawn in the right order**, closed glass shows its inside, and particles fade little by little where they meet a wall instead of being cut in a line.
+- **Every map of a model's materials**: roughness, metal, occlusion and glow of `.gltf`, `.glb`, `.fbx` and `.mtl` files, materials without shading, and pictures moved, turned or scaled over the model. The manual has a section on them.
+- The grid of the Scene is endless, with smooth lines at every 1, 10 and 100 m.
+
+**Faster**
+- **Copies of a mesh are drawn together**, whatever their places, colours and poses: 5,000 copies of a tree take 2 draw calls.
+- Shadows are drawn again only when something in them moves. A picture where nothing moves is only shown again: an editor where nothing moves uses almost no processor. The particles of the scene, which the editor plays, wait while you are in another program.
+- With everything drawn by software, on the same scenes: Outpost Kestrel went from 1.34 to 0.43 seconds a picture and Ashen Keep from 0.74 to 0.55. (A graphics card is hundreds of times faster; what it gains was not measured.)
+
+**Fixed**
+- **The relief of models made in Blender, and of glTF in general, was upside down**: bumps looked like dents lit from below. Relief maps of the DirectX kind are known by their names (`_DX`, `DirectX`). Projects started from the examples keep their look.
+- A mirrored object (negative scale) was black. The outline of what is selected vanished in front of anything farther.
+- Skeletons of more than 64 joints were moved by the processor; now up to 1,024 are moved by the graphics card.
+- The program did not open on computers whose window cannot have several samples in each pixel (some virtual machines and remote desktops), unless `CRYO_MSAA=0` was set. It no longer asks the window for them.
+- Materials without shading that let things show through were invisible with effects on, and solid without them.
+- Far fences vanished and far leaves got dark, also in the `.dds` files made by the editor: compress those textures again.
+
+For who works on the engine: the renderer is in `render/`, and tests draw real pictures without a window (`CRYO_TEST_GL=1` makes a missing OpenGL a failure).
+
+308 tests of the engine and 45 of the language, the code of the manual included.
+
+## New in 0.27.0-beta
+
+**The script editor**
+- **Suggestions while you type**, each with its help: functions, what `self`, `scene`, `input` and every other thing has, your own fields, functions and states, and inside quotes the objects, tags, keys, sounds and files of the project. Inside parentheses it shows what the function expects.
+- **Find and replace** in the script (Ctrl+F, Ctrl+H) and in every script of the project (Ctrl+Shift+F); go to a line (Ctrl+G); **go to where something was declared** (F12 or Ctrl + click) and back (Alt+←).
+- Several scripts open, each in its tab. Enter and Tab keep the indentation, brackets close by themselves, Ctrl+/ comments. Rest the pointer on a name to read what it is.
+- **Breakpoints stay with their lines** when you write above them, and can have a **condition** (right-click the number): `health < 20`.
+- A script changed by another program is taken by the editor, or asked about when there is work here that was not saved.
+
+**The Cryo language**
+- **From 2.5 to 8 times faster** in four small measurements.
+- **`use "scripts/Name.cryo"`** brings the fields, functions and events of another file, so scripts stop repeating the same functions. Ashen Keep's fighters do it now.
+- **Saving a script during Play changes the running game**: objects go on from where they were, with the values they had.
+- `on destroy()`, `world_position`, `world_forward`, `world_right`, `world_up`.
+- Mistakes that are certain (a name, a member or a function that does not exist, a wrong number of values) are told while you type and when the game starts, not only when the game gets there; they say what you may have meant.
+- **Errors in Portuguese** when the editor is in Portuguese, in scripts and everywhere else, `cryo --help` included.
+
+**Fixed**
+- A double click on a folder in Content also opened, or placed in the scene, whatever was under the pointer inside of it.
+- The trooper of Outpost Kestrel stopped working with "Invert look" on.
+- Some symbols of the interface were drawn as an empty square.
+
+244 tests of the engine and 45 of the language, the code of the manual included.
+
+## New in 0.26.0-beta
+
+- **Several objects at once**: Ctrl or Shift + click, or a box dragged in the Scene. Move, rotate, scale, duplicate, delete, parent and group (Ctrl+G) work on all of them; the Inspector changes on all only what you change. Edit > Align, Distribute and Drop to the floor (End).
+- **Snap** (toolbar): objects move by 0.5 m, 15° and 0.1 of scale; the steps can be changed, and Ctrl while dragging does the opposite.
+- **Unsaved work is kept**: a copy every two minutes, and when Play starts. After a crash or a power cut the editor offers it back: scene, prefabs, script and the mesh being modelled.
+- **Undo** keeps only what each step changed (500 steps instead of 200, in a fraction of the memory), says what it will undo ("Undo: Move Crate"), and goes back several steps at once in Edit > History.
+- **Prefabs open by themselves**: double-click one in Content, or Edit prefab in the Inspector. Saving updates every copy. Now a prefab is placed by dragging it to the Scene, as models can be; pictures and scripts are dragged onto an object.
+- **Project settings** (File menu, kept in `project.json`): title, version, author, icon and the scene the game starts with, whatever scene is open when you export.
+- Exported programs have **the game's icon** and version on Windows and macOS.
+- **Command line**: `cryo MyGame --export folder [--runtime program]` exports without a window; `cryo MyGame --check` plays the game by itself and fails on an error or a black screen.
+- Scenes, prefabs and saved games say the version of their format. Those of 0.25 and before open as always; files of a newer Cryo are refused with a message instead of losing what this one does not know. Scenes merged by hand (repeated ids, missing parents) are put right when opened.
+- Shortcuts are no longer lost when the computer is slow and Ctrl is let go within the same frame.
+- For who works on the engine: the CI plays and exports the three examples in a window, starts an exported game on Windows and macOS, and walks at random through the editor every night (`scripts/check-examples.sh`, `scripts/random-walks.sh`).
+
+191 tests of the engine and 33 of the language.
+
+## Fixed after 0.25.0-beta (part of 0.26)
+
+The whole engine was read and tested. What changes for you:
+
+**Your files**
+- Exporting to a folder next to the project could delete the project: it cannot any more. Only an earlier export of a game is replaced.
+- Closing the editor, or opening something else, asks about unsaved scenes and scripts.
+- A scene that cannot be read is reported and never overwritten; damaged settings, saves, menus and HUD files are kept as `<file>.broken`. Files are written whole or not at all.
+- Exported games keep saves, controls and options under their own title. Saves of games exported before this are not picked up.
+
+**Cryo language**
+- `goto` inside a function ends the event at once, also in the middle of an expression.
+- Deep nesting and recursion give an error with a line number instead of closing the program, on Windows too. Texts and lists have limits in every function.
+- `-2 ** 2` is -4 and `not a == b` is `not (a == b)`: check scripts that relied on the old reading.
+- `1e5`, keywords as member names (`doors.in`), events with more parameters than are sent (`nil`), and messages for `!`, `&&`, `||`, `++` that say what to write.
+- `a[i()].x += 1` calls `i()` once. An event that fails after a breakpoint still shows its steps.
+- Between 7% and 43% faster in four small measurements.
+
+**Scripts in the game**
+- `look_at` and `distance_to` use world positions for entities with a parent.
+- `start` always runs before messages sent to a new entity; messages sent while others are delivered go on in the next frame instead of being lost.
+- Something destroyed takes part in no more contacts: a coin touched by two objects at once counts once.
+- `nan` and infinite numbers are refused with an error. `time.scale = 0` stops physics and contacts.
+- `shift`, `ctrl` and `alt` have press and release events; losing the window releases every key.
+
+**Physics, navigation, animation**
+- Rapier: bodies no longer freeze (or the game stop) when scripts cast rays; characters fall after hitting a ceiling; off-centre bodies turn about their middle; joined bodies do not push each other.
+- Classic: static models are placed once instead of for every ray and step.
+- Agents sent to a floor right above or below walk there by the ramp instead of stopping under it; mesh colliders block navigation. A mix whose range is upside down works. Renaming an Animator parameter keeps its conditions.
+- The first-person player walks where the camera looks when its body was turned in the editor (new projects; copy `FirstPerson.cryo` into older ones).
+
+**Editor**
+- Joints in copies and prefabs hold the copy's own parts; parts gained by a nested prefab are neither lost nor doubled.
+- Number fields accept `1,5`; the Inspector and the Timeline fit a 1280-pixel window; lists in the menu and RPG editors keep commas and spaces while typing.
+- `.mtl` names with spaces, `bump`/`norm` maps and other encodings; 16-bit textures and the transparency rules of glTF; upper-case extensions.
+- Opening a folder that has files but no scene adds a blank scene, not the example game. Colours and materials changed in Edit Mesh can be undone.
+- Black specks, small objects missing in orthographic views, and the game's music staying silent after the main menu.
+
+169 tests of the engine (120 before) and 33 of the language (20 before). The whole interface now runs in tests without a window, with random clicks and keys.
 
 ## New in 0.25.0-beta
 
@@ -277,4 +462,4 @@ Quick time events, global events and tags, maps, `match` and state machines in t
 
 ## Known limits
 
-Skeletal animation runs on the CPU, mesh colliders are for static bodies, shadows come from one directional light, and there are no loop cuts or bevels in the modeller yet. Script error messages are in English only.
+They are listed in the [documentation](https://victor-477.github.io/Cryo-Gen/#limits).

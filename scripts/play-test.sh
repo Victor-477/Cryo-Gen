@@ -13,7 +13,7 @@ OUT=target/play-test; rm -rf "$OUT"; mkdir -p "$OUT"
 cargo build --release || exit 1
 RUN="./target/release/cryo $OUT/$GAME --$GAME --game"
 [ -z "$DISPLAY" ] && command -v xvfb-run >/dev/null && RUN="xvfb-run -a -s '-screen 0 1280x800x24' $RUN"
-CRYO_FAKE_PAD=scripts/pad-tour.txt CRYO_AUDIO_CAPTURE=$OUT/sound.wav CRYO_MSAA=0 bash -c "$RUN" > $OUT/log.txt 2>&1 &
+CRYO_FAKE_PAD=scripts/pad-tour.txt CRYO_AUDIO_CAPTURE=$OUT/sound.wav bash -c "$RUN" > $OUT/log.txt 2>&1 &
 P=$!
 for i in $(seq 1 $((SECS / 30))); do
   sleep 30

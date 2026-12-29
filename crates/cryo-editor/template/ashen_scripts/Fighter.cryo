@@ -1,0 +1,39 @@
+// What everyone who fights knows: where they face, how they turn and how they walk.
+// Another script gets all of it, as if it were written there, with
+//   use "scripts/Fighter.cryo"
+script Fighter {
+    var yaw = 0              // where they want to face
+
+    fn forward() -> vec3 {
+        let a = rad(yaw)
+        return vec3(-sin(a), 0, -cos(a))
+    }
+
+    // The way to a place along the ground
+    fn towards(place: vec3) -> vec3 {
+        var d = place - self.position
+        d.y = 0
+        return d
+    }
+
+    fn face(d: vec3) {
+        if length(d) > 0.01 {
+            yaw = deg(atan2(-d.x, -d.z))
+        }
+    }
+
+    // The model follows `yaw` smoothly; `step` is how much of the way it turns now
+    fn turn(who: entity, step: num) {
+        var r = who.rotation
+        r.y += wrap(yaw - r.y, -180, 180) * min(1, step)
+        who.rotation = r
+    }
+
+    // Walks; falling is left to the physics
+    fn drive(v: vec3) {
+        var cur = self.velocity
+        cur.x = v.x
+        cur.z = v.z
+        self.velocity = cur
+    }
+}

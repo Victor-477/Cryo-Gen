@@ -1,0 +1,66 @@
+{
+  "cryo_prefab": 2,
+  "entities": [
+    {
+      "tag": "",
+      "parent": null,
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": {
+        "path": "scripts/Guard.cryo",
+        "props": {
+          "health": {
+            "Num": 50.0
+          }
+        }
+      },
+      "id": 1,
+      "name": "Guard",
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "tag": "",
+      "parent": 1,
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null,
+      "id": 2,
+      "name": "Sword",
+      "position": [
+        0.4,
+        1.0,
+        0.2
+      ]
+    }
+  ]
+}

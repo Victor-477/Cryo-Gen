@@ -1,13 +1,11 @@
 //! Editor panels: Hierarchy, Inspector, Content, Console and Script Editor.
 
 use crate::app::{PropCache, State, ACCENT};
-use crate::highlight::highlight;
 use crate::project::{self, SCENE_EXT, SCRIPT_EXT};
 use crate::runtime::{value_to_prop, LogLevel};
 use crate::scene::*;
-use eframe::egui::{self, Color32, DragValue, RichText, ScrollArea, Sense};
+use eframe::egui::{self, Color32, RichText, ScrollArea, Sense};
 use glam::Vec3;
-use std::rc::Rc;
 use std::time::Instant;
 
 fn entity_icon(e: &Entity) -> &'static str {
@@ -17,11 +15,34 @@ fn entity_icon(e: &Entity) -> &'static str {
         "☀"
     } else if e.emitter.is_some() {
         "✨"
+    } else if e.decal.is_some() {
+        "🖼"
     } else if e.mesh.is_some() {
         "■"
+    } else if e.sound.is_some() {
+        "🔊"
+    } else if e.echo.is_some() {
+        "📣"
+    } else if e.area.is_some() {
+        "🗺"
+    } else if e.nav_link.is_some() {
+        "↷"
     } else {
         "○"
     }
+}
+
+/// A field for a number. What is typed must be a real number: egui alone takes `nan`, and
+/// `1e999` as infinity, and an object placed there is lost.
+pub fn num<N: egui::emath::Numeric>(value: &mut N) -> egui::DragValue<'_> {
+    egui::DragValue::new(value).custom_parser(typed_number)
+}
+
+fn typed_number(text: &str) -> Option<f64> {
+    let text: String = text.chars().filter(|c| !c.is_whitespace()).map(|c| if c == '−' { '-' } else { c }).collect();
+    // a comma is the decimal point in Portuguese (`1,5`)
+    let text = if text.contains('.') { text } else { text.replacen(',', ".", 1) };
+    text.parse::<f64>().ok().filter(|n| n.is_finite()).map(|n| n.clamp(-1e9, 1e9))
 }
 
 fn vec3_row(ui: &mut egui::Ui, label: impl AsRef<str>, v: &mut Vec3, speed: f32) -> bool {
@@ -37,7 +58,7 @@ fn vec3_row(ui: &mut egui::Ui, label: impl AsRef<str>, v: &mut Vec3, speed: f32)
         for (i, name) in ["X", "Y", "Z"].iter().enumerate() {
             ui.label(RichText::new(*name).color(colors[i]).strong());
             let mut f = v[i];
-            if ui.add_sized([w, 18.0], DragValue::new(&mut f).speed(speed).max_decimals(3)).changed() {
+            if ui.add_sized([w, 18.0], num(&mut f).speed(speed).max_decimals(3)).changed() {
                 v[i] = f;
                 changed = true;
             }
@@ -48,7 +69,7 @@ fn vec3_row(ui: &mut egui::Ui, label: impl AsRef<str>, v: &mut Vec3, speed: f32)
 
 /// Colour button that only writes back when the user actually changes it
 /// (egui's internal colour conversion introduces small rounding differences).
-fn color_edit(ui: &mut egui::Ui, color: &mut [f32; 3]) -> egui::Response {
+pub fn color_edit(ui: &mut egui::Ui, color: &mut [f32; 3]) -> egui::Response {
     let mut tmp = *color;
     let resp = ui.color_edit_button_rgb(&mut tmp);
     if resp.changed() {
@@ -57,9 +78,12 @@ fn color_edit(ui: &mut egui::Ui, color: &mut [f32; 3]) -> egui::Response {
     resp
 }
 
-fn row<R>(ui: &mut egui::Ui, label: impl AsRef<str>, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    ui.horizontal(|ui| {
-        ui.add_sized([110.0, 18.0], egui::Label::new(label.as_ref()).truncate());
+pub fn row<R>(ui: &mut egui::Ui, label: impl AsRef<str>, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    // in a narrow panel the name and the slider give way, and buttons go on in the next line
+    let name = (ui.available_width() * 0.36).clamp(60.0, 110.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.add_sized([name, 18.0], egui::Label::new(label.as_ref()).truncate());
+        ui.spacing_mut().slider_width = (ui.available_width() - 72.0).clamp(40.0, 100.0);
         add(ui)
     })
     .inner
@@ -88,6 +112,15 @@ fn component(ui: &mut egui::Ui, id_key: &str, title: impl AsRef<str>, body: impl
                 .body(|ui| body(ui));
         });
     remove
+}
+
+/// A file of the project being dragged from Content.
+pub struct ContentFile(pub String);
+
+impl ContentFile {
+    pub fn is_image(&self) -> bool {
+        crate::assets::IMAGE_EXTS.contains(&crate::assets::ext_of(&self.0).as_str())
+    }
 }
 
 impl State {
@@ -146,11 +179,15 @@ impl State {
         let mut child_map: std::collections::HashMap<Option<u64>, Vec<u64>> =
             std::collections::HashMap::with_capacity(self.scene.entities.len());
         for e in &self.scene.entities {
-            child_map.entry(e.parent).or_default().push(e.id);
+            // (one whose parent is not there, in a scene edited by hand, is shown at the top)
+            child_map.entry(e.parent.filter(|p| self.scene.get(*p).is_some())).or_default().push(e.id);
         }
 
         let mut reparent: Option<(u64, Option<u64>)> = None;
         let mut action: Option<(u64, &'static str)> = None;
+        let mut clicked: Option<u64> = None;
+        // the objects in the order they are listed, for Shift+click
+        let mut listed: Vec<u64> = vec![];
 
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             let mut stack: Vec<(u64, usize)> = child_map
@@ -169,7 +206,8 @@ impl State {
                     }
                 }
                 let Some(e) = self.scene.get(id) else { continue };
-                let selected = self.selected == Some(id);
+                listed.push(id);
+                let selected = self.is_selected(id);
                 let mut text = RichText::new(format!("{} {}", entity_icon(e), e.name));
                 if !self.scene.is_visible(id) {
                     text = text.weak().italics();
@@ -195,7 +233,7 @@ impl State {
                     .inner;
                 let resp = resp.interact(Sense::click_and_drag());
                 if resp.clicked() {
-                    self.selected = Some(id);
+                    clicked = Some(id);
                 }
                 resp.dnd_set_drag_payload(id);
                 if let Some(dragged) = resp.dnd_release_payload::<u64>() {
@@ -221,6 +259,7 @@ impl State {
                     }
                     for (label, act) in [
                         (tr!("Duplicate", "Duplicar"), "dup"),
+                        (tr!("Group", "Agrupar"), "group"),
                         (tr!("Save as prefab", "Salvar como prefab"), "prefab"),
                         (tr!("Create empty child", "Criar filho vazio"), "child"),
                         (tr!("Unparent", "Soltar do pai"), "unparent"),
@@ -243,11 +282,46 @@ impl State {
             }
         });
 
+        if let Some(id) = clicked {
+            let held = crate::input::click_modifiers(ui.ctx());
+            let (add, range) = (held.command, held.shift);
+            let place = |id: u64| listed.iter().position(|x| *x == id);
+            match (self.selected.and_then(place), place(id)) {
+                (Some(a), Some(b)) if range => {
+                    // everything between the main one, which stays so, and this
+                    let mut ids: Vec<u64> = listed[a.min(b)..=a.max(b)].to_vec();
+                    ids.retain(|x| Some(*x) != self.selected);
+                    ids.extend(self.selected);
+                    self.select_all(ids);
+                }
+                _ if add => self.select_toggle(id),
+                _ => self.select_all(vec![id]),
+            }
+        }
         if let Some((child, parent)) = reparent {
-            self.set_parent(child, parent);
+            // dragging one of the selected objects takes them all
+            let all = if self.is_selected(child) { self.selection_tops() } else { vec![child] };
+            for id in all {
+                self.set_parent(id, parent);
+            }
         }
         if let Some((id, act)) = action {
+            // what can be done to several is done to all that are selected
+            let several = self.is_selected(id) && self.selection().len() > 1;
             match act {
+                "dup" if several => self.duplicate_selected(),
+                "del" if several => self.delete_selected(),
+                "unparent" if several => {
+                    for id in self.selection_tops() {
+                        self.set_parent(id, None);
+                    }
+                }
+                "group" => {
+                    if !several {
+                        self.select_all(vec![id]);
+                    }
+                    self.group_selected();
+                }
                 "dup" => self.selected = self.scene.duplicate(id),
                 "prefab" => {
                     self.selected = Some(id);
@@ -274,7 +348,11 @@ impl State {
     }
 
     /// Changes the parent while keeping the object's world position.
-    fn set_parent(&mut self, child: u64, parent: Option<u64>) {
+    pub fn set_parent(&mut self, child: u64, parent: Option<u64>) {
+        self.at_rest(|st| st.put_under(child, parent));
+    }
+
+    fn put_under(&mut self, child: u64, parent: Option<u64>) {
         if Some(child) == parent || self.scene.get(child).map(|e| e.parent) == Some(parent) {
             return;
         }
@@ -285,10 +363,17 @@ impl State {
         }
         let world = self.scene.world_matrix(child);
         let parent_world = parent.map(|p| self.scene.world_matrix(p)).unwrap_or(glam::Mat4::IDENTITY);
-        if parent_world.determinant().abs() < 1e-9 {
+        let Some(inv) = inverse_of(parent_world) else { return };
+        if inverse_of(world).is_none() {
+            // squashed flat: it has no turn to keep, only a place
+            let at = inv.transform_point3(world.w_axis.truncate());
+            if let Some(e) = self.scene.get_mut(child) {
+                e.parent = parent;
+                e.position = at;
+            }
             return;
         }
-        let local = parent_world.inverse() * world;
+        let local = inv * world;
         let (scale, rot, pos) = local.to_scale_rotation_translation();
         let (y, x, z) = rot.to_euler(glam::EulerRot::YXZ);
         if let Some(e) = self.scene.get_mut(child) {
@@ -305,16 +390,27 @@ impl State {
     fn script_props(&mut self, rel: &str) -> Result<Vec<(String, Option<cryo_lang::Type>, cryo_lang::Value)>, String> {
         let fresh = self.prop_cache.get(rel).map(|c| c.at.elapsed().as_secs_f32() < 1.0).unwrap_or(false);
         if !fresh {
-            let props = std::fs::read_to_string(self.project_dir.join(rel))
-                .map_err(|e| tr!("file not found ({e})", "arquivo não encontrado ({e})"))
-                .and_then(|src| cryo_lang::parse(&src).map_err(|e| e.to_string()))
-                .map(|s| cryo_lang::default_props(&Rc::new(s)));
+            let props = crate::runtime::read_script(&self.project_dir, rel).map(|s| cryo_lang::default_props(&s)).map_err(|e| e.to_string());
             self.prop_cache.insert(rel.to_string(), PropCache { at: Instant::now(), props });
         }
         self.prop_cache[rel].props.clone()
     }
 
     pub fn inspector(&mut self, ui: &mut egui::Ui) {
+        let count = self.selection().len();
+        if count < 2 {
+            return self.inspector_of_main(ui);
+        }
+        let before = self.selected.and_then(|id| self.scene.get(id)).cloned();
+        ui.label(RichText::new(tr!("{count} objects selected", "{count} objetos selecionados")).strong())
+            .on_hover_text(tr!("Shows the main one, the last clicked. What you change here changes in all of them.", "Mostra o principal, o último clicado. O que você mudar aqui muda em todos."));
+        self.inspector_of_main(ui);
+        if let Some(b) = before {
+            self.spread_changes(&b);
+        }
+    }
+
+    fn inspector_of_main(&mut self, ui: &mut egui::Ui) {
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             let Some(id) = self.selected.filter(|id| self.scene.get(*id).is_some()) else {
                 self.scene_settings(ui);
@@ -337,7 +433,8 @@ impl State {
                 v.sort();
                 v
             };
-            let models = list_any(crate::assets::MODEL_EXTS);
+            let mut models = list_any(crate::assets::MODEL_EXTS);
+            models.retain(|m| !crate::clips::is_clip(&self.project_dir, m));
             let images = list_any(crate::assets::IMAGE_EXTS);
             let model_info = self
                 .scene
@@ -348,11 +445,22 @@ impl State {
             let mut fit_size = false;
             let mut fx_to_save: Option<(String, crate::fx::Emitter)> = None;
             let mut edit_mesh = false;
-            let editing_mesh = self.mesh_edit.is_some();
+            let mut place_decal = false;
+            let sounds = list_any(crate::assets::SOUND_EXTS);
+            let scenes = self.other_scenes();
+            let mut open_scene = None;
+            let trying = self.trying_sound(id);
+            let mut try_sound = false;
+            let editing_mesh = self.in_mode();
+            let mut edit_terrain = false;
 
             let clips: Vec<String> = match self.scene.get(id).and_then(|e| e.mesh.as_ref()).and_then(|m| m.model.clone()) {
                 Some(path) => self.assets.clip_names(&path),
                 None => vec![],
+            };
+            let (clip_rows, mut clips_asked) = match self.scene.get(id).and_then(|e| e.mesh.as_ref()).and_then(|m| m.model.clone()) {
+                Some(path) => (crate::clips::Rows::new(self, &path), None),
+                None => (None, None),
             };
             let bones: Vec<String> = model_info
                 .as_ref()
@@ -361,6 +469,7 @@ impl State {
                 .unwrap_or_default();
             let mut open_graph = false;
             let rapier = self.scene.physics_engine == crate::scene::PhysicsEngine::Rapier;
+            let others: Vec<(u64, String)> = if self.scene.get(id).is_some_and(|e| e.nav_link.is_some()) { self.scene.entities.iter().filter(|o| o.id != id).map(|o| (o.id, o.name.clone())).collect() } else { vec![] };
             let bodies: Vec<(u64, String)> = self.scene.entities.iter().filter(|o| o.id != id && o.physics.is_some()).map(|o| (o.id, o.name.clone())).collect();
             let e = self.scene.get_mut(id).unwrap();
             ui.horizontal(|ui| {
@@ -420,7 +529,7 @@ impl State {
                         match &model_info {
                             Some(info) => {
                                 let d = info.half * 2.0;
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     ui.label(
                                         RichText::new(tr!("{} triangles · {:.2} × {:.2} × {:.2}", "{} triângulos · {:.2} × {:.2} × {:.2}",
                                             info.triangles, d.x, d.y, d.z
@@ -438,7 +547,12 @@ impl State {
                             }
                         }
                     }
-                    if !editing_mesh {
+                    if !editing_mesh && m.model.as_ref().is_some_and(|p| p.ends_with(".terrain")) {
+                        let tip = tr!("A brush in the Scene for its heights, its layers (paths, sand, snow) and its plants", "Um pincel na Cena para as alturas, as camadas (caminhos, areia, neve) e as plantas");
+                        if ui.button(tr!("✏ Edit terrain", "✏ Editar terreno")).on_hover_text(tip).clicked() {
+                            edit_terrain = true;
+                        }
+                    } else if !editing_mesh {
                         let can_edit = m.model.as_ref().map(|p| p.ends_with(".obj")).unwrap_or(true);
                         let tip = if can_edit {
                             tr!("Model this shape in the Scene: move vertices, extrude, inset, subdivide...", "Modele esta forma na Cena: mover vértices, extrudar, inserir, subdividir...")
@@ -453,6 +567,12 @@ impl State {
                     }
                     if !clips.is_empty() && crate::anim_ui::rig_rows(ui, m, &clips, &bones) {
                         open_graph = true;
+                    }
+                    if let Some(rows) = &clip_rows {
+                        clips_asked = rows.show(ui).map(|ask| (m.model.clone().unwrap_or_default(), ask));
+                    }
+                    if let Some(sk) = model_info.as_ref().and_then(|md| md.skeleton.as_ref()).filter(|sk| !sk.morphs.is_empty()) {
+                        crate::anim_ui::morph_rows(ui, m, sk);
                     }
                     row(ui, tr!("Texture", "Textura"), |ui| {
                         let shown = m.texture.as_deref().map(file_name).unwrap_or_else(|| tr!("(none)", "(nenhuma)").into());
@@ -471,6 +591,10 @@ impl State {
                     row(ui, tr!("Shininess", "Brilho"), |ui| ui.add(egui::Slider::new(&mut m.shininess, 0.0..=1.0)));
                     row(ui, tr!("Unlit", "Sem iluminação"), |ui| ui.checkbox(&mut m.unlit, ""));
                     row(ui, tr!("Casts shadow", "Projeta sombra"), |ui| ui.checkbox(&mut m.cast_shadow, ""));
+                    row(ui, tr!("Takes decals", "Recebe decalques"), |ui| ui.checkbox(&mut m.decals, "")).on_hover_text(tr!(
+                        "Bullet holes, stains and the like are painted on it. Not on characters: a picture would slide over what a skeleton moves",
+                        "Buracos de tiro, manchas e afins são pintados nele. Não em personagens: a imagem escorregaria sobre o que um esqueleto move"
+                    ));
                 });
                 if fit_size {
                     if let Some(info) = &model_info {
@@ -503,9 +627,9 @@ impl State {
                         });
                         if l.shadows {
                             row(ui, tr!("Shadow reach", "Alcance da sombra"), |ui| {
-                                ui.add(egui::Slider::new(&mut l.shadow_distance, 8.0..=150.0).suffix(" m")).on_hover_text(tr!(
-                                    "How far from the camera shadows are drawn. Larger covers more of the scene but is less sharp.",
-                                    "Até que distância da câmera as sombras aparecem. Maior cobre mais da cena, com menos nitidez."
+                                ui.add(egui::Slider::new(&mut l.shadow_distance, 8.0..=300.0).suffix(" m")).on_hover_text(tr!(
+                                    "How far from the camera shadows are drawn. Near the camera they are always sharp; a shorter reach makes them a little sharper still, and costs less.",
+                                    "Até que distância da câmera as sombras aparecem. Perto da câmera são sempre nítidas; um alcance menor as deixa um pouco mais nítidas e custa menos."
                                 ))
                             });
                         }
@@ -519,8 +643,21 @@ impl State {
             if let Some(c) = &mut e.camera {
                 let remove = component(ui, "camera", tr!("🎥 Camera", "🎥 Câmera"), |ui| {
                     row(ui, tr!("Field of view", "Campo de visão"), |ui| ui.add(egui::Slider::new(&mut c.fov, 20.0..=120.0).suffix("°")));
-                    row(ui, tr!("Near plane", "Plano próximo"), |ui| ui.add(DragValue::new(&mut c.near).speed(0.01).range(0.01..=10.0)));
-                    row(ui, tr!("Far plane", "Plano distante"), |ui| ui.add(DragValue::new(&mut c.far).speed(1.0).range(10.0..=5000.0)));
+                    row(ui, tr!("Near plane", "Plano próximo"), |ui| ui.add(num(&mut c.near).speed(0.01).range(0.01..=10.0)));
+                    row(ui, tr!("Far plane", "Plano distante"), |ui| ui.add(num(&mut c.far).speed(1.0).range(10.0..=5000.0)));
+                    row(ui, tr!("Fills", "Ocupa"), |ui| {
+                        let of = |n: u8| if n == 0 { tr!("The whole screen", "A tela inteira") } else { tr!("Player {n}", "Jogador {n}") };
+                        egui::ComboBox::from_id_salt("camera_player").selected_text(of(c.player)).show_ui(ui, |ui| {
+                            for n in 0..=crate::input::PLAYERS as u8 {
+                                ui.selectable_value(&mut c.player, n, of(n));
+                            }
+                        })
+                        .response
+                        .on_hover_text(tr!(
+                            "The screen is divided among the visible cameras of the players. How: Scene settings",
+                            "A tela é dividida entre as câmeras visíveis dos jogadores. Como: Configurações da cena"
+                        ));
+                    });
                 });
                 if remove {
                     e.camera = None;
@@ -528,10 +665,10 @@ impl State {
             }
 
             if let Some(a) = &mut e.agent {
-                let remove = component(ui, "agent", tr!("🧭 Nav Agent", "🧭 Agente de navegação"), |ui| {
-                    row(ui, tr!("Speed", "Velocidade"), |ui| ui.add(DragValue::new(&mut a.speed).speed(0.05).range(0.0..=50.0).suffix(" m/s")));
-                    row(ui, tr!("Radius", "Raio"), |ui| ui.add(DragValue::new(&mut a.radius).speed(0.01).range(0.05..=5.0).suffix(" m")));
-                    row(ui, tr!("Stops at", "Para a"), |ui| ui.add(DragValue::new(&mut a.stop_distance).speed(0.01).range(0.05..=10.0).suffix(" m")));
+                let remove = component(ui, "agent", tr!("🚶 Nav Agent", "🚶 Agente de navegação"), |ui| {
+                    row(ui, tr!("Speed", "Velocidade"), |ui| ui.add(num(&mut a.speed).speed(0.05).range(0.0..=50.0).suffix(" m/s")));
+                    row(ui, tr!("Radius", "Raio"), |ui| ui.add(num(&mut a.radius).speed(0.01).range(0.05..=5.0).suffix(" m")));
+                    row(ui, tr!("Stops at", "Para a"), |ui| ui.add(num(&mut a.stop_distance).speed(0.01).range(0.05..=10.0).suffix(" m")));
                     ui.checkbox(&mut a.avoid, tr!("Steer around other agents", "Desviar de outros agentes"));
                     ui.checkbox(&mut a.turn, tr!("Face where it walks", "Virar para onde anda"));
                     ui.label(RichText::new(tr!("Scripts: self.move_to(point), self.chase(entity), self.stop_moving(), self.moving, on arrived()", "Scripts: self.move_to(ponto), self.chase(entidade), self.stop_moving(), self.moving, on arrived()")).weak().small());
@@ -544,7 +681,7 @@ impl State {
             if let Some(em) = &mut e.emitter {
                 let mut save_as = false;
                 let remove = component(ui, "particles", tr!("✨ Particles", "✨ Partículas"), |ui| {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.checkbox(&mut em.playing, tr!("Emitting", "Emitindo")).on_hover_text(tr!("Scripts: self.emitting = false", "Scripts: self.emitting = false"));
                         egui::ComboBox::from_id_salt("fx_preset").selected_text(tr!("Start from…", "Começar de…")).show_ui(ui, |ui| {
                             for name in crate::fx::EFFECTS {
@@ -561,9 +698,9 @@ impl State {
                     });
                     egui::CollapsingHeader::new(tr!("Emission", "Emissão")).default_open(true).show(ui, |ui| {
                         row(ui, tr!("Per second", "Por segundo"), |ui| ui.add(egui::Slider::new(&mut em.rate, 0.0..=500.0).logarithmic(true)));
-                        row(ui, tr!("Burst", "Rajada"), |ui| ui.add(DragValue::new(&mut em.burst).range(0..=600)).on_hover_text(tr!("Particles at once when a cycle starts", "Partículas de uma vez quando um ciclo começa")));
+                        row(ui, tr!("Burst", "Rajada"), |ui| ui.add(num(&mut em.burst).range(0..=600)).on_hover_text(tr!("Particles at once when a cycle starts", "Partículas de uma vez quando um ciclo começa")));
                         row(ui, tr!("Cycle", "Ciclo"), |ui| {
-                            ui.add(DragValue::new(&mut em.duration).speed(0.05).range(0.05..=60.0).suffix(" s"));
+                            ui.add(num(&mut em.duration).speed(0.05).range(0.05..=60.0).suffix(" s"));
                             ui.checkbox(&mut em.looping, tr!("repeat", "repetir"));
                         });
                         row(ui, tr!("Shape", "Forma"), |ui| {
@@ -589,16 +726,16 @@ impl State {
                             }
                             _ => {}
                         }
-                        row(ui, tr!("Most alive", "Máximo vivas"), |ui| ui.add(DragValue::new(&mut em.max).range(1..=5000)));
+                        row(ui, tr!("Most alive", "Máximo vivas"), |ui| ui.add(num(&mut em.max).range(1..=5000)));
                     });
                     egui::CollapsingHeader::new(tr!("Motion", "Movimento")).default_open(true).show(ui, |ui| {
                         row(ui, tr!("Speed", "Velocidade"), |ui| {
-                            ui.add(DragValue::new(&mut em.speed[0]).speed(0.05).range(0.0..=100.0));
-                            ui.add(DragValue::new(&mut em.speed[1]).speed(0.05).range(0.0..=100.0));
+                            ui.add(num(&mut em.speed[0]).speed(0.05).range(0.0..=100.0));
+                            ui.add(num(&mut em.speed[1]).speed(0.05).range(0.0..=100.0));
                         });
                         row(ui, tr!("Life (s)", "Vida (s)"), |ui| {
-                            ui.add(DragValue::new(&mut em.life[0]).speed(0.02).range(0.05..=30.0));
-                            ui.add(DragValue::new(&mut em.life[1]).speed(0.02).range(0.05..=30.0));
+                            ui.add(num(&mut em.life[0]).speed(0.02).range(0.05..=30.0));
+                            ui.add(num(&mut em.life[1]).speed(0.02).range(0.05..=30.0));
                         });
                         row(ui, tr!("Gravity", "Gravidade"), |ui| ui.add(egui::Slider::new(&mut em.gravity, -20.0..=10.0))).on_hover_text(tr!("Negative falls, positive rises (hot air)", "Negativo cai, positivo sobe (ar quente)"));
                         row(ui, tr!("Drag", "Arrasto"), |ui| ui.add(egui::Slider::new(&mut em.drag, 0.0..=5.0)));
@@ -607,7 +744,7 @@ impl State {
                         row(ui, tr!("Bounces on the ground", "Quica no chão"), |ui| {
                             ui.checkbox(&mut em.collide, "");
                             if em.collide {
-                                ui.add(DragValue::new(&mut em.floor).speed(0.05).prefix(tr!("at ", "em ")).suffix(" m"));
+                                ui.add(num(&mut em.floor).speed(0.05).prefix(tr!("at ", "em ")).suffix(" m"));
                                 ui.add(egui::Slider::new(&mut em.bounce, 0.0..=1.0).text(tr!("bounce", "quique")));
                             }
                         });
@@ -619,8 +756,8 @@ impl State {
                             }
                         });
                         row(ui, tr!("Size: start, end", "Tamanho: início, fim"), |ui| {
-                            ui.add(DragValue::new(&mut em.size_start).speed(0.01).range(0.0..=20.0));
-                            ui.add(DragValue::new(&mut em.size_end).speed(0.01).range(0.0..=20.0));
+                            ui.add(num(&mut em.size_start).speed(0.01).range(0.0..=20.0));
+                            ui.add(num(&mut em.size_end).speed(0.01).range(0.0..=20.0));
                         });
                         row(ui, tr!("Colour: start", "Cor: início"), |ui| color_edit(ui, &mut em.color_start));
                         row(ui, tr!("Colour: end", "Cor: fim"), |ui| color_edit(ui, &mut em.color_end));
@@ -646,6 +783,46 @@ impl State {
                 }
             }
 
+            if let Some(d) = &mut e.decal {
+                let picture = d.picture.clone();
+                let remove = component(ui, "decal", tr!("🖼 Decal", "🖼 Decalque"), |ui| place_decal = crate::decal_ui::inspector(ui, d, &images));
+                if d.picture != picture {
+                    crate::decal_ui::keep_shape(&mut self.assets, &d.picture, &mut e.scale);
+                }
+                if remove {
+                    e.decal = None;
+                }
+            }
+
+            if let Some(s) = &mut e.sound {
+                if component(ui, "sound", tr!("🔊 Sound", "🔊 Som"), |ui| try_sound = crate::sound::source_rows(ui, s, &sounds, trying)) {
+                    e.sound = None;
+                }
+            }
+            if let Some(z) = &mut e.echo {
+                if component(ui, "echo", tr!("📣 Echo zone", "📣 Zona de eco"), |ui| crate::sound::zone_rows(ui, z)) {
+                    e.echo = None;
+                }
+            }
+
+            if let Some(l) = &mut e.nav_link {
+                if component(ui, "nav_link", tr!("↷ Jump link", "↷ Ligação de salto"), |ui| crate::nav_ui::link_rows(ui, l, &others)) {
+                    e.nav_link = None;
+                }
+            }
+
+            if let Some(a) = &mut e.area {
+                let view = self.area_views.get(&a.scene);
+                let mut open = false;
+                let remove = component(ui, "area", tr!("🗺 Area", "🗺 Área"), |ui| open = crate::area_ui::rows(ui, a, &scenes, view));
+                if open {
+                    open_scene = Some(a.scene.clone());
+                }
+                if remove {
+                    e.area = None;
+                }
+            }
+
             if let Some(p) = &mut e.physics {
                 let remove = component(ui, "physics", tr!("⚛ Physics", "⚛ Física"), |ui| {
                     row(ui, tr!("Body", "Corpo"), |ui| {
@@ -663,6 +840,14 @@ impl State {
                     row(ui, tr!("Trigger", "Gatilho"), |ui| {
                         ui.checkbox(&mut p.is_trigger, "").on_hover_text(tr!("Detects contact without blocking", "Detecta contato sem bloquear"))
                     });
+                    if p.kind == BodyKind::Static && !p.is_trigger {
+                        row(ui, tr!("Carries", "Carrega"), |ui| {
+                            ui.checkbox(&mut p.carries, "").on_hover_text(tr!(
+                                "When it moves or turns, who stands on it goes along: platforms, lifts, turning floors.",
+                                "Quando ele se move ou gira, quem está em cima vai junto: plataformas, elevadores, pisos que giram."
+                            ))
+                        });
+                    }
                     if p.kind == BodyKind::Dynamic {
                         row(ui, tr!("Gravity", "Gravidade"), |ui| ui.checkbox(&mut p.use_gravity, ""));
                         row(ui, tr!("Can rotate", "Pode girar"), |ui| {
@@ -726,7 +911,7 @@ impl State {
                                         c
                                     }
                                     other => row(ui, name, |ui| match other {
-                                        PropValue::Num(n) => ui.add(DragValue::new(n).speed(0.05).max_decimals(3)).changed(),
+                                        PropValue::Num(n) => ui.add(num(n).speed(0.05).max_decimals(3)).changed(),
                                         PropValue::Bool(b) => ui.checkbox(b, "").changed(),
                                         PropValue::Text(t) => ui.text_edit_singleline(t).changed(),
                                         PropValue::Vec3(_) => false,
@@ -783,27 +968,62 @@ impl State {
                             range: 10.0,
                             angle: 35.0,
                             shadows: true,
-                            shadow_distance: 26.0,
+                            shadow_distance: crate::scene::shadow_reach(),
                         });
                         ui.close();
                     }
                     if e.camera.is_none() && ui.button(tr!("🎥 Camera", "🎥 Câmera")).clicked() {
-                        e.camera = Some(Camera { fov: 60.0, near: 0.1, far: 500.0 });
+                        e.camera = Some(Camera::default());
                         ui.close();
                     }
                     if e.emitter.is_none() && ui.button(tr!("✨ Particles", "✨ Partículas")).clicked() {
                         e.emitter = crate::fx::effect("campfire");
                         ui.close();
                     }
-                    if e.agent.is_none() && ui.button(tr!("🧭 Nav Agent", "🧭 Agente de navegação")).clicked() {
+                    if e.decal.is_none() && ui.button(tr!("🖼 Decal", "🖼 Decalque")).clicked() {
+                        e.decal = Some(crate::decal::with_picture("hole").0);
+                        ui.close();
+                    }
+                    if e.sound.is_none() && ui.button(tr!("🔊 Sound", "🔊 Som")).clicked() {
+                        e.sound = Some(Default::default());
+                        ui.close();
+                    }
+                    if e.echo.is_none() && ui.button(tr!("📣 Echo zone", "📣 Zona de eco")).clicked() {
+                        e.echo = Some(Default::default());
+                        ui.close();
+                    }
+                    if e.area.is_none() && ui.button(tr!("🗺 Area", "🗺 Área")).clicked() {
+                        e.area = Some(Default::default());
+                        ui.close();
+                    }
+                    if e.agent.is_none() && ui.button(tr!("🚶 Nav Agent", "🚶 Agente de navegação")).clicked() {
                         e.agent = Some(Default::default());
+                        ui.close();
+                    }
+                    if e.nav_link.is_none() && ui.button(tr!("↷ Jump link", "↷ Ligação de salto")).clicked() {
+                        e.nav_link = Some(Default::default());
                         ui.close();
                     }
                 });
             });
 
+            if let Some(file) = open_scene {
+                self.ask(crate::app::Pending::Scene(file));
+            }
             if edit_mesh {
                 self.start_mesh_edit(id);
+            }
+            if edit_terrain {
+                self.start_terrain_edit(id);
+            }
+            if try_sound {
+                self.try_sound(id);
+            }
+            if place_decal {
+                self.start_placing(id);
+            }
+            if let Some((model, ask)) = clips_asked {
+                self.answer_clips(id, &model, ask);
             }
             if open_graph {
                 self.anim_graph = Some(crate::anim_ui::GraphUi { entity: id, ..Default::default() });
@@ -818,7 +1038,7 @@ impl State {
                     rel = format!("effects/{base}_{n}.cryofx");
                     n += 1;
                 }
-                let res = std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|_| std::fs::write(self.project_dir.join(&rel), serde_json::to_string_pretty(&em).unwrap_or_default()).map_err(|e| e.to_string()));
+                let res = std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|_| std::fs::write(self.project_dir.join(&rel), crate::format::write(&em, crate::format::EFFECT)?).map_err(|e| e.to_string()));
                 match res {
                     Ok(()) => self.info(tr!("Effect saved: {rel}", "Efeito salvo: {rel}")),
                     Err(e) => self.error(e),
@@ -844,6 +1064,9 @@ impl State {
     }
 
     fn scene_settings(&mut self, ui: &mut egui::Ui) {
+        if self.editing_prefab() {
+            return self.prefab_note(ui);
+        }
         ui.label(RichText::new(tr!("Scene settings", "Configurações da cena")).strong());
         ui.label(RichText::new(tr!("Select an object to see its components.", "Selecione um objeto para ver os componentes.")).weak().small());
         ui.add_space(6.0);
@@ -882,7 +1105,7 @@ impl State {
                 "Objetos distantes somem na cor do horizonte. 0 desliga."
             ))
         });
-        row(ui, tr!("Gravity", "Gravidade"), |ui| ui.add(DragValue::new(&mut self.scene.gravity).speed(0.05).suffix(" m/s²")));
+        row(ui, tr!("Gravity", "Gravidade"), |ui| ui.add(num(&mut self.scene.gravity).speed(0.05).suffix(" m/s²")));
 
         row(ui, tr!("Physics", "Física"), |ui| {
             use crate::scene::PhysicsEngine;
@@ -894,36 +1117,19 @@ impl State {
             ));
         });
 
-        ui.add_space(8.0);
-        egui::CollapsingHeader::new(tr!("🧭 Navigation", "🧭 Navegação")).id_salt("nav_settings").default_open(self.show_nav).show(ui, |ui| {
-            ui.label(RichText::new(tr!(
-                "Where Nav Agents can walk, baked from the static colliders. Scripts: self.move_to(point), self.chase(entity), scene.path(a, b).",
-                "Onde os Nav Agents podem andar, calculado dos colisores estáticos. Scripts: self.move_to(ponto), self.chase(entidade), scene.path(a, b)."
-            )).weak().small());
-            let n = &mut self.scene.navigation;
-            let before = n.clone();
-            row(ui, tr!("Agent radius", "Raio do agente"), |ui| ui.add(DragValue::new(&mut n.agent_radius).speed(0.01).range(0.0..=3.0).suffix(" m")));
-            row(ui, tr!("Agent height", "Altura do agente"), |ui| ui.add(DragValue::new(&mut n.agent_height).speed(0.02).range(0.2..=10.0).suffix(" m")));
-            row(ui, tr!("Steepest slope", "Rampa máxima"), |ui| ui.add(DragValue::new(&mut n.max_slope).speed(0.5).range(0.0..=89.0).suffix("°")));
-            row(ui, tr!("Highest step", "Degrau máximo"), |ui| ui.add(DragValue::new(&mut n.step).speed(0.01).range(0.0..=3.0).suffix(" m")));
-            row(ui, tr!("Detail", "Detalhe"), |ui| ui.add(DragValue::new(&mut n.cell).speed(0.01).range(0.1..=2.0).suffix(" m")))
-                .on_hover_text(tr!("Size of a column of the grid: smaller follows walls more closely but bakes slower.", "Tamanho de uma coluna da grade: menor segue as paredes de perto, mas calcula mais devagar."));
-            let changed = *n != before;
-            ui.horizontal(|ui| {
-                if ui.button(tr!("Bake and show", "Calcular e mostrar")).clicked() || (changed && self.show_nav) {
-                    let t = std::time::Instant::now();
-                    let mut copy = self.scene.clone();
-                    crate::physics::fill_missing_colliders(&mut copy, &self.project_dir);
-                    let nav = crate::navmesh::NavMesh::bake(&copy, &copy.navigation);
-                    self.info(tr!("Navigation baked: {} walkable spots in {:.0} ms", "Navegação calculada: {} pontos de chão em {:.0} ms", nav.count(), t.elapsed().as_secs_f32() * 1000.0));
-                    self.nav_preview = Some(std::sync::Arc::new(nav));
-                    self.show_nav = true;
+        row(ui, tr!("Two players", "Dois jogadores"), |ui| {
+            let of = |stacked: bool| if stacked { tr!("One above the other", "Um sobre o outro") } else { tr!("Side by side", "Lado a lado") };
+            egui::ComboBox::from_id_salt("stacked").selected_text(of(self.scene.stacked)).show_ui(ui, |ui| {
+                for stacked in [false, true] {
+                    ui.selectable_value(&mut self.scene.stacked, stacked, of(stacked));
                 }
-                if self.nav_preview.is_some() {
-                    ui.checkbox(&mut self.show_nav, tr!("Show", "Mostrar"));
-                }
-            });
+            })
+            .response
+            .on_hover_text(tr!("How the screen is divided, when cameras of the scene belong to players", "Como a tela é dividida, quando câmeras da cena são de jogadores"));
         });
+
+        ui.add_space(8.0);
+        egui::CollapsingHeader::new(tr!("🚶 Navigation", "🚶 Navegação")).id_salt("nav_settings").default_open(self.nav.show).show(ui, |ui| self.navigation_settings(ui));
     }
 
     // ------------------------------------------------------------------
@@ -931,6 +1137,7 @@ impl State {
     // ------------------------------------------------------------------
     pub fn content_browser(&mut self, ui: &mut egui::Ui) {
         let mut go: Option<String> = None;
+        let mut place: Option<String> = None;
         ui.horizontal(|ui| {
             if ui.add_enabled(!self.browser_dir.is_empty(), egui::Button::new("⬆")).clicked() {
                 go = Some(match self.browser_dir.rsplit_once('/') {
@@ -975,7 +1182,9 @@ impl State {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
                 for entry in &entries {
-                    let ext = entry.name.rsplit('.').next().unwrap_or("");
+                    let ext = crate::assets::ext_of(&entry.name);
+                    let ext = ext.as_str();
+                    let clips = crate::clips::is_clip(&self.project_dir, &entry.rel);
                     let (icon, color) = if entry.is_dir {
                         ("📁", Color32::from_rgb(230, 190, 90))
                     } else if ext == SCRIPT_EXT {
@@ -984,6 +1193,8 @@ impl State {
                         ("🎬", Color32::from_rgb(160, 220, 140))
                     } else if ext == crate::scene::PREFAB_EXT {
                         ("🔗", crate::prefab_ui::PREFAB_BLUE)
+                    } else if clips {
+                        (crate::clips::ICON, Color32::from_rgb(150, 235, 150))
                     } else if crate::assets::MODEL_EXTS.contains(&ext) {
                         ("◆", Color32::from_rgb(120, 230, 240))
                     } else if crate::assets::IMAGE_EXTS.contains(&ext) {
@@ -995,7 +1206,7 @@ impl State {
                     };
                     let current = self.editor.path.as_deref() == Some(entry.rel.as_str())
                         || (self.scene_path == entry.rel);
-                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(92.0, 78.0), Sense::click());
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(92.0, 78.0), if entry.is_dir { Sense::click() } else { Sense::click_and_drag() });
                     let bg = if resp.hovered() {
                         Color32::from_rgb(62, 62, 68)
                     } else {
@@ -1023,29 +1234,58 @@ impl State {
                         egui::FontId::proportional(11.5),
                         Color32::from_gray(215),
                     );
-                    let tip = if crate::assets::MODEL_EXTS.contains(&ext) {
+                    let tip = if clips {
+                        tr!("{}\nDouble-click: give its clips to the selected character\nOr drag it onto a character", "{}\nDuplo clique: dar os clipes dele ao personagem selecionado\nOu arraste para cima de um personagem", entry.rel)
+                    } else if crate::assets::MODEL_EXTS.contains(&ext) {
                         tr!("{}\nDouble-click: add to the scene", "{}\nDuplo clique: adicionar à cena", entry.rel)
                     } else if ext == "dds" || ext == "ktx2" {
                         let fmt = self.assets.texture(&entry.rel).map(|t| match &t.gpu {
-                            Some(g) => format!("{} {}×{}, {} mip levels, {} KB", g.format.name(), t.width, t.height, g.levels.len(), g.bytes() / 1024),
+                            Some(g) => tr!("{} {}×{}, {} mip levels, {} KB", "{} {}×{}, {} níveis de mip, {} KB", g.format.name(), t.width, t.height, g.levels.len(), g.bytes() / 1024),
                             None => format!("{}×{}", t.width, t.height),
                         });
                         tr!("{}\n{}\nDouble-click: apply as a texture to the selected object", "{}\n{}\nDuplo clique: aplicar como textura no objeto selecionado", entry.rel, fmt.unwrap_or_default())
                     } else if crate::assets::IMAGE_EXTS.contains(&ext) {
                         tr!("{}\nDouble-click: apply as a texture to the selected object\nRight-click: compress to .dds", "{}\nDuplo clique: aplicar como textura no objeto selecionado\nBotão direito: comprimir em .dds", entry.rel)
                     } else if ext == crate::scene::PREFAB_EXT {
-                        tr!("{}\nDouble-click: place a linked copy in the scene", "{}\nDuplo clique: colocar uma cópia vinculada na cena", entry.rel)
+                        tr!("{}\nDouble-click: edit it by itself\nDrag to the Scene: place a linked copy", "{}\nDuplo clique: editar sozinho\nArraste para a Cena: colocar uma cópia vinculada", entry.rel)
                     } else {
                         entry.rel.clone()
                     };
-                    let resp = resp.on_hover_text(tip);
-                    if resp.double_clicked() || (resp.clicked() && entry.is_dir) {
-                        open = Some((entry.rel.clone(), entry.is_dir));
+                    if !entry.is_dir {
+                        resp.dnd_set_drag_payload(ContentFile(entry.rel.clone()));
+                        if resp.dragged() {
+                            if let Some(p) = ui.ctx().pointer_interact_pos() {
+                                let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("dragged_file"));
+                                ui.ctx().layer_painter(layer).text(p + egui::vec2(14.0, 0.0), egui::Align2::LEFT_CENTER, format!("{icon} {}", entry.name), egui::FontId::proportional(14.0), Color32::WHITE);
+                            }
+                        }
                     }
-                    if ["png", "jpg", "jpeg"].contains(&ext) {
+                    let resp = resp.on_hover_text(tip);
+                    if resp.clicked() {
+                        // a folder opens with one click: the second one of who gives two falls
+                        // on something that was not there
+                        let quick = resp.double_clicked() || resp.triple_clicked();
+                        let before = std::mem::replace(&mut self.browser_clicked, entry.rel.clone());
+                        if entry.is_dir && !quick || !entry.is_dir && quick && before == entry.rel {
+                            open = Some((entry.rel.clone(), entry.is_dir));
+                            self.browser_clicked.clear();
+                        }
+                    }
+                    if ext == crate::scene::PREFAB_EXT {
+                        resp.context_menu(|ui| {
+                            if ui.button(tr!("Edit by itself", "Editar sozinho")).clicked() {
+                                open = Some((entry.rel.clone(), false));
+                                ui.close();
+                            }
+                            if ui.button(tr!("Place a copy in the scene", "Colocar uma cópia na cena")).clicked() {
+                                place = Some(entry.rel.clone());
+                                ui.close();
+                            }
+                        });
+                    } else if ["png", "jpg", "jpeg"].contains(&ext) {
                         resp.context_menu(|ui| {
                             if ui.button(tr!("Compress to .dds (colour: BC1 / BC3)", "Comprimir em .dds (cor: BC1 / BC3)")).clicked() {
-                                compress = Some((entry.rel.clone(), crate::texcomp::Kind::Color));
+                                compress = Some((entry.rel.clone(), crate::texcomp::Kind::Holes));
                                 ui.close();
                             }
                             if ui.button(tr!("Compress to .dds (normal map: BC5)", "Comprimir em .dds (normal map: BC5)")).clicked() {
@@ -1058,6 +1298,13 @@ impl State {
             });
         });
 
+        if let Some(rel) = place {
+            if self.playing() {
+                self.info(tr!("Stop the game before adding objects to the scene.", "Pare o jogo antes de adicionar objetos à cena."));
+            } else {
+                self.add_prefab_to_scene(&rel);
+            }
+        }
         if let Some((rel, kind)) = compress {
             self.compress_texture_file(&rel, kind);
         }
@@ -1067,20 +1314,18 @@ impl State {
             } else if rel.ends_with(&format!(".{SCRIPT_EXT}")) {
                 self.open_script(&rel);
             } else if rel.ends_with(&format!(".{}", crate::scene::PREFAB_EXT)) {
-                if self.playing() {
-                    self.info(tr!("Stop the game before adding objects to the scene.", "Pare o jogo antes de adicionar objetos à cena."));
-                } else {
-                    self.add_prefab_to_scene(&rel);
-                }
+                self.open_prefab(&rel);
             } else if rel.ends_with(&format!(".{SCENE_EXT}")) {
                 if self.playing() {
                     self.info(tr!("Stop the game before opening another scene.", "Pare o jogo antes de abrir outra cena."));
                 } else {
-                    self.load_scene(&rel);
+                    self.ask(crate::app::Pending::Scene(rel));
                 }
             } else {
                 let ext = crate::assets::ext_of(&rel);
-                if crate::assets::MODEL_EXTS.contains(&ext.as_str()) {
+                if crate::clips::only_clips(&self.project_dir.join(&rel)) {
+                    self.use_clips(&[rel]);
+                } else if crate::assets::MODEL_EXTS.contains(&ext.as_str()) {
                     // double-click on a model: place it in the scene
                     if self.playing() {
                         self.info(tr!("Stop the game before adding objects to the scene.", "Pare o jogo antes de adicionar objetos à cena."));
@@ -1132,108 +1377,6 @@ impl State {
             }
         });
     }
-
-    // ------------------------------------------------------------------
-    // Script editor
-    // ------------------------------------------------------------------
-    pub fn script_editor(&mut self, ui: &mut egui::Ui) {
-        let Some(path) = self.editor.path.clone() else {
-            ui.centered_and_justified(|ui| {
-                ui.label(RichText::new(tr!("Open a .cryo file from the Content tab (double-click)", "Abra um arquivo .cryo na aba Conteúdo (duplo clique)")).weak());
-            });
-            return;
-        };
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(&path).strong());
-            if ui.add_enabled(self.editor.dirty(), egui::Button::new(tr!("💾 Save", "💾 Salvar"))).on_hover_text("Ctrl+S").clicked() {
-                self.save_script();
-            }
-            match &self.editor.error {
-                None => ui.colored_label(Color32::from_rgb(110, 210, 130), tr!("✔ no errors", "✔ sem erros")),
-                Some(e) => ui.colored_label(Color32::from_rgb(240, 110, 110), format!("⛔ {e}")),
-            };
-        });
-        ui.separator();
-
-        let font = egui::FontId::monospace(13.5);
-        let error_line = self.editor.error.as_ref().map(|e| e.line);
-        let mut area = ScrollArea::both().auto_shrink([false, false]);
-        if let Some(line) = self.scroll_to_line.take() {
-            // keep the debugger's line a third of the way down
-            let row = ui.fonts_mut(|f| f.row_height(&font));
-            area = area.vertical_scroll_offset((line as f32 * row - ui.available_height() / 3.0).max(0.0));
-        }
-        area.show(ui, |ui| {
-            ui.horizontal_top(|ui| {
-                // line numbers, breakpoints (click a number) and the debugger's line
-                let lines = self.editor.text.matches('\n').count() + 1;
-                let marks = self.breakpoints.get(&path).cloned().unwrap_or_default();
-                let here = self.debug_line(&path);
-                let mut toggle = None;
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.add_space(2.0);
-                    let mut job = egui::text::LayoutJob::default();
-                    for n in 1..=lines {
-                        let color = if Some(n) == here {
-                            Color32::from_rgb(250, 210, 100)
-                        } else if Some(n) == error_line {
-                            Color32::from_rgb(240, 110, 110)
-                        } else {
-                            Color32::from_gray(110)
-                        };
-                        let mark = if Some(n) == here {
-                            ("▶", Color32::from_rgb(250, 210, 100))
-                        } else if marks.contains(&n) {
-                            ("●", Color32::from_rgb(235, 70, 70))
-                        } else {
-                            (" ", color)
-                        };
-                        job.append(mark.0, 0.0, egui::TextFormat::simple(font.clone(), mark.1));
-                        job.append(&format!("{n:>4}\n"), 0.0, egui::TextFormat::simple(font.clone(), color));
-                    }
-                    let resp = ui.add(egui::Label::new(job).sense(Sense::click())).on_hover_text(tr!(
-                        "Click a line number to stop the game there (breakpoint); the debugger opens when Play reaches it",
-                        "Clique no número de uma linha para o jogo parar ali (ponto de parada); o depurador abre quando o Play chega nela"
-                    ));
-                    if resp.clicked() {
-                        if let Some(pos) = resp.interact_pointer_pos() {
-                            let row = ui.fonts_mut(|f| f.row_height(&font)).max(1.0);
-                            let n = ((pos.y - resp.rect.top()) / row).floor() as usize + 1;
-                            if (1..=lines).contains(&n) {
-                                toggle = Some(n);
-                            }
-                        }
-                    }
-                });
-                if let Some(n) = toggle {
-                    self.toggle_breakpoint(&path, n);
-                }
-
-                let f = font.clone();
-                let mut layouter = move |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap: f32| {
-                    let mut job = highlight(buf.as_str(), f.clone());
-                    job.wrap.max_width = f32::INFINITY;
-                    ui.fonts_mut(|fonts| fonts.layout_job(job))
-                };
-                let resp = ui.add(
-                    egui::TextEdit::multiline(&mut self.editor.text)
-                        .code_editor()
-                        .font(font.clone())
-                        .desired_width(f32::INFINITY)
-                        .desired_rows(24)
-                        .frame(egui::Frame::NONE)
-                        .layouter(&mut layouter),
-                );
-                if resp.changed() {
-                    self.editor.error = match cryo_lang::parse(&self.editor.text) {
-                        Ok(script) => cryo_lang::validate(&script).into_iter().next(),
-                        Err(e) => Some(e),
-                    };
-                }
-            });
-        });
-    }
 }
 
 fn shape_label(s: &str) -> String {
@@ -1263,7 +1406,7 @@ fn sprite_label(s: &str) -> String {
 fn physics_extras(ui: &mut egui::Ui, p: &mut crate::scene::Physics, rapier: bool, bodies: &[(u64, String)]) {
     use crate::scene::{BodyKind, Joint, JointKind};
     row(ui, tr!("Layer", "Camada"), |ui| {
-        ui.add(DragValue::new(&mut p.layer).range(0..=15));
+        ui.add(num(&mut p.layer).range(0..=15));
         ui.menu_button(tr!("Collides with…", "Colide com…"), |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.set_max_width(260.0);
@@ -1294,8 +1437,8 @@ fn physics_extras(ui: &mut egui::Ui, p: &mut crate::scene::Physics, rapier: bool
     if p.kind == BodyKind::Dynamic {
         ui.add_enabled_ui(rapier, |ui| {
             ui.checkbox(&mut p.character, tr!("Character controller{}", "Controlador de personagem{}", note)).on_hover_text(tr!(
-                "Climbs steps, walks up slopes, sticks to the ground going down and slides along walls. Scripts set its velocity as usual.",
-                "Sobe degraus e rampas, gruda no chão na descida e desliza nas paredes. Os scripts definem a velocidade como sempre."
+                "Climbs steps, walks up slopes, sticks to the ground going down, slides along walls and pushes loose things. Scripts set its velocity as usual.",
+                "Sobe degraus e rampas, gruda no chão na descida, desliza nas paredes e empurra o que está solto. Os scripts definem a velocidade como sempre."
             ));
             ui.checkbox(&mut p.ccd, tr!("Fast moving (CCD){}", "Rápido (CCD){}", note))
                 .on_hover_text(tr!("Bullets and thrown objects never pass through thin walls", "Balas e objetos arremessados nunca atravessam paredes finas"));
@@ -1304,7 +1447,7 @@ fn physics_extras(ui: &mut egui::Ui, p: &mut crate::scene::Physics, rapier: bool
     ui.add_enabled_ui(rapier, |ui| {
         match &mut p.joint {
             None => {
-                ui.menu_button(tr!("+ Joint{}", "+ Junta{}", note), |ui| {
+                let button = ui.menu_button(tr!("+ Joint", "+ Junta"), |ui| {
                     for k in JointKind::ALL {
                         if ui.button(joint_name(k)).clicked() {
                             p.joint = Some(Joint::new(k));
@@ -1312,6 +1455,7 @@ fn physics_extras(ui: &mut egui::Ui, p: &mut crate::scene::Physics, rapier: bool
                         }
                     }
                 });
+                button.response.on_disabled_hover_text(note.trim());
             }
             Some(j) => {
                 let mut remove = false;
@@ -1338,28 +1482,28 @@ fn physics_extras(ui: &mut egui::Ui, p: &mut crate::scene::Physics, rapier: bool
                     });
                     row(ui, tr!("Anchor", "Ponto"), |ui| {
                         for v in &mut j.anchor {
-                            ui.add(DragValue::new(v).speed(0.01).max_decimals(2));
+                            ui.add(num(v).speed(0.01).max_decimals(2));
                         }
                     });
                     match j.kind {
                         JointKind::Hinge => {
                             row(ui, tr!("Axis", "Eixo"), |ui| {
                                 for v in &mut j.axis {
-                                    ui.add(DragValue::new(v).speed(0.01).max_decimals(2));
+                                    ui.add(num(v).speed(0.01).max_decimals(2));
                                 }
                             });
                             row(ui, tr!("Limits", "Limites"), |ui| {
-                                ui.add(DragValue::new(&mut j.limits[0]).speed(1.0).suffix("°"));
-                                ui.add(DragValue::new(&mut j.limits[1]).speed(1.0).suffix("°"));
+                                ui.add(num(&mut j.limits[0]).speed(1.0).suffix("°"));
+                                ui.add(num(&mut j.limits[1]).speed(1.0).suffix("°"));
                             });
                         }
                         JointKind::Spring => {
-                            row(ui, tr!("Rest length", "Comprimento"), |ui| ui.add(DragValue::new(&mut j.length).speed(0.01).range(0.0..=100.0).suffix(" m")));
-                            row(ui, tr!("Stiffness", "Rigidez"), |ui| ui.add(DragValue::new(&mut j.stiffness).speed(0.5).range(0.0..=10000.0)));
-                            row(ui, tr!("Damping", "Amortecimento"), |ui| ui.add(DragValue::new(&mut j.damping).speed(0.05).range(0.0..=1000.0)));
+                            row(ui, tr!("Rest length", "Comprimento"), |ui| ui.add(num(&mut j.length).speed(0.01).range(0.0..=100.0).suffix(" m")));
+                            row(ui, tr!("Stiffness", "Rigidez"), |ui| ui.add(num(&mut j.stiffness).speed(0.5).range(0.0..=10000.0)));
+                            row(ui, tr!("Damping", "Amortecimento"), |ui| ui.add(num(&mut j.damping).speed(0.05).range(0.0..=1000.0)));
                         }
                         JointKind::Rope => {
-                            row(ui, tr!("Length", "Comprimento"), |ui| ui.add(DragValue::new(&mut j.length).speed(0.01).range(0.01..=100.0).suffix(" m")));
+                            row(ui, tr!("Length", "Comprimento"), |ui| ui.add(num(&mut j.length).speed(0.01).range(0.01..=100.0).suffix(" m")));
                         }
                         _ => {}
                     }

@@ -1,0 +1,38 @@
+﻿en,pt
+OUTPOST KESTREL,POSTO KESTREL
+Retake the outpost. Shut down the reactor.,Retome o posto. Desligue o reator.
+A Cryo Engine example,Um exemplo da Cryo Engine
+"Level, weapon, hands, drones, textures and sounds made from code","Cenário, arma, mãos, drones, texturas e sons feitos por código"
+with Cryo Engine and its asset tools.,com a Cryo Engine e suas ferramentas.
+Thanks for playing.,Obrigado por jogar.
+Deploying…,Entrando em campo…
+"Drones lose sight of you behind containers: use cover, then lean out to fire.",Os drones perdem você de vista atrás dos contêineres: use cobertura e saia só para atirar.
+R reloads. Count your magazine on the yellow bar.,R recarrega. Conte o pente na barra amarela.
+Medkits and ammo crates are marked on the floor near each door.,Kits médicos e caixas de munição estão marcados no chão perto de cada porta.
+Heavy drones take more hits: aim for the glowing eye.,Drones pesados aguentam mais tiros: mire no olho brilhante.
+Deploy,Iniciar missão
+"Clear the yard, the warehouse and the reactor. WASD moves, the mouse aims.","Limpe o pátio, o armazém e o reator. WASD anda, o mouse mira."
+Options,Opções
+Controls,Controles
+Credits,Créditos
+Quit,Sair
+Resume,Voltar ao jogo
+Main menu,Menu inicial
+Restart mission,Reiniciar a missão
+Mouse sensitivity,Sensibilidade do mouse
+Invert look,Inverter a mira
+HEALTH,VIDA
+MAGAZINE,PENTE
+Clear the yard,Limpe o pátio
+Door open. Sweep the warehouse,Porta aberta. Vasculhe o armazém
+SECTOR CLEAR,SETOR LIMPO
+Destroy the three coolant nodes,Destrua os três nós de refrigeração
+REACTOR ACCESS GRANTED,ACESSO AO REATOR LIBERADO
+Reactor offline. Mission complete,Reator desligado. Missão cumprida
+OUTPOST SECURED,POSTO RETOMADO
+Time: {1} s (best: {2} s),Tempo: {1} s (melhor: {2} s)
+Destroy the coolant nodes: {1} left,Destrua os nós de refrigeração: faltam {1}
+Ammo: {1},Munição: {1}
+YOU WERE KILLED,VOCÊ FOI MORTO
+Health,Vida
+Magazine,Pente

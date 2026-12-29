@@ -1,10 +1,11 @@
 //! Editor UI for skeletal animation: the Inspector rows (mix, layers, Animator, IK) and the
 //! Animator graph window.
 
+use crate::anim::Name;
 use crate::animator::{Animator, BlendPoint, Cond, Op, Param, ParamKind, State as AState, Transition};
 use crate::app::{State, ACCENT};
 use crate::scene::{AnimLayer, MeshRenderer};
-use eframe::egui::{self, Align2, Color32, DragValue, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
 /// The Animator graph being edited.
 #[derive(Default)]
@@ -45,6 +46,84 @@ fn row(ui: &mut egui::Ui, label: impl Into<String>, add: impl FnOnce(&mut egui::
     });
 }
 
+/// With more morphs than this, a field picks the ones to see.
+const MANY: usize = 12;
+
+/// The field that picks names by a piece of them. What is written lives as long as the interface.
+fn sieve(ui: &mut egui::Ui, count: usize) -> String {
+    let id = ui.id().with("sieve");
+    let mut text: String = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    if count > MANY {
+        ui.add(egui::TextEdit::singleline(&mut text).hint_text(tr!("Filter…", "Filtrar…")).desired_width(f32::INFINITY));
+        ui.data_mut(|d| d.insert_temp(id, text.clone()));
+    }
+    text.trim().to_lowercase()
+}
+
+/// The morphs of a model, each one with how much of it there is now. What is set here wins over the
+/// clips, until it is given back to them.
+pub fn morph_rows(ui: &mut egui::Ui, m: &mut MeshRenderer, sk: &crate::skel::Skeleton) {
+    let count = sk.morphs.len();
+    let tip = tr!(
+        "Shapes that the mesh turns into: a smile, a blink, a dent. Blender calls them shape keys. Scripts: self.set_morph(\"Smile\", 1, 0.3); the Timeline has them too.",
+        "Formas em que a malha se transforma: um sorriso, uma piscada, um amassado. O Blender as chama de shape keys. Scripts: self.set_morph(\"Smile\", 1, 0.3); a Linha do tempo também as tem."
+    );
+    let title = RichText::new(tr!("Morphs ({count})", "Morphs ({count})")).strong();
+    let open = egui::CollapsingHeader::new(title).id_salt("morphs").default_open(count <= MANY).show(ui, |ui| {
+        let wanted = sieve(ui, count);
+        let clips = if sk.clips.is_empty() { tr!("Back to rest", "Volta ao repouso") } else { tr!("Leaves it to the clips", "Deixa para as animações") };
+        let now = crate::pose::morphs(sk, m);
+        for (morph, now) in sk.morphs.iter().zip(now).filter(|(morph, _)| morph.name.to_lowercase().contains(&wanted)) {
+            let by_hand = m.morphs.contains_key(&morph.name);
+            ui.horizontal(|ui| {
+                let name = RichText::new(&morph.name);
+                let name = egui::Label::new(if by_hand { name.strong() } else { name.weak() }).truncate();
+                ui.add_sized([78.0, 18.0], name).on_hover_text(&morph.name);
+                // (room for the number, and for the button that comes after it)
+                ui.spacing_mut().slider_width = (ui.available_width() - 82.0).clamp(24.0, 160.0);
+                let mut weight = now;
+                let slider = egui::Slider::new(&mut weight, 0.0..=1.0).clamping(egui::SliderClamping::Never).max_decimals(2);
+                if ui.add(slider).changed() {
+                    m.anim.turns.retain(|t| t.morph != morph.name);
+                    m.morphs.insert(morph.name.clone(), weight);
+                }
+                if by_hand && ui.small_button("✖").on_hover_text(&clips).clicked() {
+                    m.morphs.remove(&morph.name);
+                }
+            });
+        }
+        // (names of another model, left from before)
+        m.morphs.retain(|name, _| sk.morph(name).is_some());
+        if m.morphs.len() > 1 && ui.small_button(tr!("✖ All", "✖ Todos")).on_hover_text(clips).clicked() {
+            m.morphs.clear();
+        }
+    });
+    open.header_response.on_hover_text(tip);
+}
+
+/// Picks morphs to record keys of: one, or all those that were set by hand and have none.
+pub fn morph_menu(ui: &mut egui::Ui, morphs: &[(Name, f32)], by_hand: &[Name]) -> Vec<Name> {
+    ui.set_min_width(170.0);
+    let mut picked = vec![];
+    if by_hand.len() > 1 && ui.button(tr!("The {} set by hand", "Os {} postos à mão", by_hand.len())).clicked() {
+        picked.extend(by_hand);
+    }
+    let wanted = sieve(ui, morphs.len());
+    egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+        for (name, weight) in morphs.iter().filter(|(name, _)| name.text().to_lowercase().contains(&wanted)) {
+            let text = RichText::new(name.text());
+            let text = if by_hand.contains(name) { text.color(ACCENT) } else { text };
+            if ui.add(egui::Button::new(text).shortcut_text(format!("{weight:.2}"))).clicked() {
+                picked.push(*name);
+            }
+        }
+    });
+    if !picked.is_empty() {
+        ui.close();
+    }
+    picked
+}
+
 /// Rows of the Mesh component for a rigged model. Returns true when "Edit graph" is clicked.
 pub fn rig_rows(ui: &mut egui::Ui, m: &mut MeshRenderer, clips: &[String], bones: &[String]) -> bool {
     let mut open_graph = false;
@@ -58,7 +137,7 @@ pub fn rig_rows(ui: &mut egui::Ui, m: &mut MeshRenderer, clips: &[String], bones
             }
         });
         row(ui, tr!("Speed", "Velocidade"), |ui| {
-            ui.add(DragValue::new(&mut m.anim_speed).speed(0.02).range(-4.0..=4.0).suffix("x"));
+            ui.add(crate::panels::num(&mut m.anim_speed).speed(0.02).range(-4.0..=4.0).suffix("x"));
             ui.checkbox(&mut m.anim_loop, tr!("Loop", "Repetir"));
         });
         row(ui, tr!("Mix with", "Misturar com"), |ui| {
@@ -106,7 +185,7 @@ pub fn rig_rows(ui: &mut egui::Ui, m: &mut MeshRenderer, clips: &[String], bones
                     "Soma o movimento da camada (respiração, recuo, inclinação) em vez de substituir a pose"
                 ));
                 ui.checkbox(&mut l.looping, tr!("Loop", "Repetir"));
-                ui.add(DragValue::new(&mut l.speed).speed(0.02).range(-4.0..=4.0).suffix("x"));
+                ui.add(crate::panels::num(&mut l.speed).speed(0.02).range(-4.0..=4.0).suffix("x"));
             });
         });
     }
@@ -156,10 +235,10 @@ pub fn rig_rows(ui: &mut egui::Ui, m: &mut MeshRenderer, clips: &[String], bones
             row(ui, tr!("Left foot", "Pé esquerdo"), |ui| combo_text(ui, "ik_lf", &mut ik.left_foot, bones, &auto));
             row(ui, tr!("Right foot", "Pé direito"), |ui| combo_text(ui, "ik_rf", &mut ik.right_foot, bones, &auto));
             row(ui, tr!("Ankle height", "Altura do tornozelo"), |ui| {
-                ui.add(DragValue::new(&mut ik.foot_height).speed(0.005).range(0.0..=0.5).suffix(" m"));
+                ui.add(crate::panels::num(&mut ik.foot_height).speed(0.005).range(0.0..=0.5).suffix(" m"));
             });
             row(ui, tr!("Largest step", "Maior degrau"), |ui| {
-                ui.add(DragValue::new(&mut ik.max_step).speed(0.01).range(0.05..=2.0).suffix(" m"));
+                ui.add(crate::panels::num(&mut ik.max_step).speed(0.01).range(0.05..=2.0).suffix(" m"));
             });
         }
         ui.checkbox(&mut ik.look, tr!("Head looks at the target", "Cabeça olha para o alvo")).on_hover_text(tr!(
@@ -169,7 +248,7 @@ pub fn rig_rows(ui: &mut egui::Ui, m: &mut MeshRenderer, clips: &[String], bones
         if ik.look {
             row(ui, tr!("Head", "Cabeça"), |ui| combo_text(ui, "ik_head", &mut ik.head, bones, &tr!("(automatic)", "(automático)")));
             row(ui, tr!("Turn limit", "Limite de giro"), |ui| {
-                ui.add(DragValue::new(&mut ik.look_limit).speed(0.5).range(0.0..=180.0).suffix("°"));
+                ui.add(crate::panels::num(&mut ik.look_limit).speed(0.5).range(0.0..=180.0).suffix("°"));
             });
         }
         row(ui, tr!("Strength", "Intensidade"), |ui| {
@@ -400,7 +479,7 @@ impl State {
                 });
             });
         if let Some(path) = load_from {
-            match std::fs::read_to_string(self.project_dir.join("animators").join(&path)).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Animator>(&t).map_err(|e| e.to_string())) {
+            match std::fs::read_to_string(self.project_dir.join("animators").join(&path)).map_err(|e| e.to_string()).and_then(|t| crate::format::read::<Animator>(&t, "format", crate::format::ANIMATOR)) {
                 Ok(loaded) => {
                     a = loaded;
                     g.selected = Sel::None;
@@ -422,7 +501,7 @@ impl State {
                 rel = format!("{base}_{n}.{}", crate::animator::EXT);
                 n += 1;
             }
-            let res = std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|_| std::fs::write(dir.join(&rel), serde_json::to_string_pretty(&copy).unwrap_or_default()).map_err(|e| e.to_string()));
+            let res = std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|_| std::fs::write(dir.join(&rel), crate::format::write(&copy, crate::format::ANIMATOR)?).map_err(|e| e.to_string()));
             match res {
                 Ok(()) => self.info(tr!("Saved animators/{}", "Salvo animators/{}", rel)),
                 Err(e) => self.error(e),
@@ -452,13 +531,26 @@ fn side_panel(ui: &mut egui::Ui, a: &mut Animator, g: &mut GraphUi, clips: &[Str
         });
     });
     let mut remove = None;
+    let mut rename = None;
+    let names: Vec<String> = a.params.iter().map(|p| p.name.clone()).collect();
     for (i, p) in a.params.iter_mut().enumerate() {
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut p.name).desired_width(90.0));
+            // the new name counts when it is finished: conditions and mixes follow it
+            let id = ui.id().with(("param_name", i));
+            let mut typed = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| p.name.clone());
+            let r = ui.add(egui::TextEdit::singleline(&mut typed).desired_width(90.0));
+            if r.has_focus() {
+                ui.data_mut(|d| d.insert_temp(id, typed));
+            } else if ui.data_mut(|d| d.remove_temp::<String>(id)).is_some() {
+                let typed = typed.trim().to_string();
+                if !typed.is_empty() && !names.contains(&typed) {
+                    rename = Some((i, typed));
+                }
+            }
             ui.label(RichText::new(param_kind_name(p.kind)).weak().small());
             match p.kind {
                 ParamKind::Float => {
-                    ui.add(DragValue::new(&mut p.value).speed(0.05));
+                    ui.add(crate::panels::num(&mut p.value).speed(0.05));
                 }
                 ParamKind::Bool => {
                     let mut b = p.value > 0.5;
@@ -474,6 +566,9 @@ fn side_panel(ui: &mut egui::Ui, a: &mut Animator, g: &mut GraphUi, clips: &[Str
                 remove = Some(i);
             }
         });
+    }
+    if let Some((i, name)) = rename {
+        a.rename_param(i, &name);
     }
     if let Some(i) = remove {
         a.params.remove(i);
@@ -496,15 +591,15 @@ fn side_panel(ui: &mut egui::Ui, a: &mut Animator, g: &mut GraphUi, clips: &[Str
                 });
                 row(ui, tr!("Clip", "Clipe"), |ui| combo_text(ui, "st_clip", &mut s.clip, clips, &tr!("(rest pose)", "(pose parada)")));
                 row(ui, tr!("Speed", "Velocidade"), |ui| {
-                    ui.add(DragValue::new(&mut s.speed).speed(0.02).range(-4.0..=4.0).suffix("x"));
+                    ui.add(crate::panels::num(&mut s.speed).speed(0.02).range(-4.0..=4.0).suffix("x"));
                     ui.checkbox(&mut s.looping, tr!("Loop", "Repetir"));
                 });
                 row(ui, tr!("Mix with", "Misturar com"), |ui| combo_text(ui, "st_blend", &mut s.blend_clip, clips, &tr!("(nothing)", "(nada)")));
                 if !s.blend_clip.is_empty() {
                     row(ui, tr!("by", "por"), |ui| combo_text(ui, "st_param", &mut s.blend_param, &floats, &tr!("(choose)", "(escolha)")));
                     row(ui, tr!("from / to", "de / até"), |ui| {
-                        ui.add(DragValue::new(&mut s.blend_min).speed(0.05));
-                        ui.add(DragValue::new(&mut s.blend_max).speed(0.05));
+                        ui.add(crate::panels::num(&mut s.blend_min).speed(0.05));
+                        ui.add(crate::panels::num(&mut s.blend_max).speed(0.05));
                     })
                 }
                 blend_2d_ui(ui, s, clips, &floats, live, &defaults);
@@ -544,14 +639,14 @@ fn side_panel(ui: &mut egui::Ui, a: &mut Animator, g: &mut GraphUi, clips: &[Str
                 ));
                 if wait {
                     let mut e = t.exit_time.unwrap_or(0.9) * 100.0;
-                    ui.add(DragValue::new(&mut e).speed(1.0).range(0.0..=400.0).suffix(" %"));
+                    ui.add(crate::panels::num(&mut e).speed(1.0).range(0.0..=400.0).suffix(" %"));
                     t.exit_time = Some(e / 100.0);
                 } else {
                     t.exit_time = None;
                 }
             });
             row(ui, tr!("Fade", "Transição"), |ui| {
-                ui.add(DragValue::new(&mut t.duration).speed(0.01).range(0.0..=3.0).suffix(" s"));
+                ui.add(crate::panels::num(&mut t.duration).speed(0.01).range(0.0..=3.0).suffix(" s"));
             });
             ui.label(tr!("When (all of):", "Quando (todas):"));
             let mut remove = None;
@@ -564,7 +659,7 @@ fn side_panel(ui: &mut egui::Ui, a: &mut Animator, g: &mut GraphUi, clips: &[Str
                         }
                     });
                     if matches!(c.op, Op::Greater | Op::Less) {
-                        ui.add(DragValue::new(&mut c.value).speed(0.05));
+                        ui.add(crate::panels::num(&mut c.value).speed(0.05));
                     }
                     if ui.small_button("🗑").clicked() {
                         remove = Some(ci);
@@ -626,8 +721,8 @@ fn blend_2d_ui(ui: &mut egui::Ui, s: &mut AState, clips: &[String], floats: &[St
     for (i, p) in s.blend2d.iter_mut().enumerate() {
         ui.horizontal(|ui| {
             combo_text(ui, ("b2_clip", i), &mut p.clip, clips, &tr!("(choose)", "(escolha)"));
-            ui.add(DragValue::new(&mut p.x).speed(0.05).prefix("x "));
-            ui.add(DragValue::new(&mut p.y).speed(0.05).prefix("y "));
+            ui.add(crate::panels::num(&mut p.x).speed(0.05).prefix("x "));
+            ui.add(crate::panels::num(&mut p.y).speed(0.05).prefix("y "));
             if ui.small_button("🗑").clicked() {
                 remove = Some(i);
             }

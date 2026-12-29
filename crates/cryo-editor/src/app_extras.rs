@@ -5,7 +5,7 @@ use crate::rpg::{Act, Page, Rpg, Steps};
 
 impl State {
     /// A picture of the project as a texture, loaded once.
-    pub(super) fn picture(&mut self, ctx: &egui::Context, rel: &str) -> Option<egui::TextureId> {
+    pub fn picture(&mut self, ctx: &egui::Context, rel: &str) -> Option<egui::TextureId> {
         if rel.is_empty() {
             return None;
         }
@@ -16,6 +16,11 @@ impl State {
             self.icon_tex.insert(rel.to_string(), tex);
         }
         self.icon_tex.get(rel).and_then(|t| t.as_ref().map(|t| t.id()))
+    }
+
+    /// Lets go of a picture, to be loaded again if it still shows.
+    pub fn forget_picture(&mut self, rel: &str) {
+        self.icon_tex.remove(rel);
     }
 
     fn pictures(&mut self, ctx: &egui::Context, list: &[String]) -> HashMap<String, egui::TextureId> {
@@ -35,7 +40,8 @@ impl State {
     }
 
     /// The HUD over the game (Game > HUD), fed by the scripts.
-    pub fn draw_hud(&mut self, ui: &egui::Ui, rect: egui::Rect) {
+    /// Draws the HUD over the game. `parts`: the part of the screen of each player.
+    pub fn draw_hud(&mut self, ui: &egui::Ui, rect: egui::Rect, parts: &[(u8, egui::Rect)]) {
         let ctx = ui.ctx().clone();
         if self.hud_for != self.project_dir {
             self.hud = crate::hud::Hud::load(&self.project_dir);
@@ -62,6 +68,7 @@ impl State {
             text_font: look.text_font.clone(),
             skin: skin.as_ref(),
             preview: false,
+            parts,
         };
         crate::hud::draw(&ui.painter_at(rect), rect, &self.hud, &d);
     }
@@ -138,7 +145,7 @@ impl State {
         };
         let Some(play) = &mut self.play else { return };
         let st = play.rt.rpg().map(|(_, s)| s.clone()).unwrap_or_default();
-        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).layer_id(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("rpg_screen"))));
+        let mut ui = super::over_the_game(ui, rect, "rpg_screen");
         ui.set_clip_rect(rect);
         let acts = match page {
             Page::Inventory => crate::rpg::inventory_screen(&mut ui, rect, &def, &st, &skin, &mut self.rpg_focus, &mut self.rpg_pick, steps),
@@ -282,6 +289,7 @@ impl State {
                     text_font: look.text_font.clone(),
                     skin: skin.as_ref(),
                     preview: true,
+                    parts: &[],
                 };
                 crate::hud::preview(ui, &mut self.hud, &mut sel, &d, bg);
                 ui.label(RichText::new(tr!("Saved in hud.json. Positions grow with the screen (designed for 900 points high).", "Salvo em hud.json. As posições crescem com a tela (pensadas para 900 pontos de altura).")).small().weak());
@@ -363,7 +371,7 @@ impl State {
                                 rename = Some((k.clone(), trimmed.to_string()));
                             }
                         }
-                        ui.add(egui::DragValue::new(v).speed(0.05));
+                        ui.add(crate::panels::num(v).speed(0.05));
                         if ui.small_button("🗑").clicked() {
                             remove = Some(k.clone());
                         }
@@ -393,16 +401,16 @@ impl State {
                     egui::Grid::new("rpg_lv").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                         let l = &mut r.levels;
                         ui.label(tr!("Highest level", "Nível máximo"));
-                        ui.add(egui::DragValue::new(&mut l.max_level).range(1..=200));
+                        ui.add(crate::panels::num(&mut l.max_level).range(1..=200));
                         ui.end_row();
                         ui.label(tr!("XP from level 1 to 2", "XP do nível 1 ao 2"));
-                        ui.add(egui::DragValue::new(&mut l.xp_first).range(1.0..=1e7));
+                        ui.add(crate::panels::num(&mut l.xp_first).range(1.0..=1e7));
                         ui.end_row();
                         ui.label(tr!("Each level needs ×", "Cada nível pede ×"));
                         ui.add(egui::Slider::new(&mut l.growth, 1.0..=3.0));
                         ui.end_row();
                         ui.label(tr!("Talent points per level", "Pontos de talento por nível"));
-                        ui.add(egui::DragValue::new(&mut l.points_per_level).range(0..=10));
+                        ui.add(crate::panels::num(&mut l.points_per_level).range(0..=10));
                         ui.end_row();
                         ui.label(tr!("Each level adds", "Cada nível adiciona"));
                         ui.vertical(|ui| stats_ui(ui, "lv", &mut l.stats_per_level));
@@ -415,13 +423,11 @@ impl State {
                         ui.add(egui::TextEdit::singleline(&mut s.talents_key).desired_width(60.0));
                         ui.end_row();
                         ui.label(tr!("Bag slots", "Espaços da bolsa"));
-                        ui.add(egui::DragValue::new(&mut s.slots).range(1..=120));
+                        ui.add(crate::panels::num(&mut s.slots).range(1..=120));
                         ui.end_row();
                         ui.label(tr!("Skill bar keys", "Teclas da barra"));
-                        let mut keys = s.bar_keys.join(" ");
-                        if ui.add(egui::TextEdit::singleline(&mut keys).desired_width(160.0).hint_text("1 2 3 4")).changed() {
-                            s.bar_keys = keys.split_whitespace().map(String::from).take(10).collect();
-                        }
+                        list_edit(ui, "bar_keys", &mut s.bar_keys, ListSep::Space, |t| t.desired_width(160.0).hint_text("1 2 3 4"));
+                        s.bar_keys.truncate(10);
                         ui.end_row();
                         for (id, name, v) in [
                             ("snd_open", tr!("Sound: open", "Som: abrir"), &mut s.sound_open),
@@ -439,7 +445,7 @@ impl State {
                             for (i, st) in r.start_items.iter_mut().enumerate() {
                                 ui.horizontal(|ui| {
                                     pick(ui, &format!("start{i}"), &mut st.id, &item_ids);
-                                    ui.add(egui::DragValue::new(&mut st.count).range(1..=999));
+                                    ui.add(crate::panels::num(&mut st.count).range(1..=999));
                                     if ui.small_button("🗑").clicked() {
                                         remove = Some(i);
                                     }
@@ -451,20 +457,14 @@ impl State {
                             if ui.small_button(tr!("+ item", "+ item")).clicked() {
                                 r.start_items.push(crate::rpg::Stack { id: item_ids.first().cloned().unwrap_or_default(), count: 1 });
                             }
-                            let mut text = r.start_skills.join(", ");
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new(tr!("skills:", "habilidades:")).small());
-                                if ui.add(egui::TextEdit::singleline(&mut text).desired_width(200.0)).changed() {
-                                    r.start_skills = text.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
-                                }
+                                list_edit(ui, "start_skills", &mut r.start_skills, ListSep::Comma, |t| t.desired_width(200.0));
                             });
                         });
                         ui.end_row();
                         ui.label(tr!("Talent columns", "Colunas de talentos"));
-                        let mut text = r.branches.join(", ");
-                        if ui.add(egui::TextEdit::singleline(&mut text).desired_width(260.0)).changed() {
-                            r.branches = text.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
-                        }
+                        list_edit(ui, "branches", &mut r.branches, ListSep::Comma, |t| t.desired_width(260.0));
                         ui.end_row();
                     });
                     ui.add_space(6.0);
@@ -541,7 +541,7 @@ impl State {
                                         ui.checkbox(&mut it.consumable, "");
                                         ui.end_row();
                                         ui.label(tr!("Per slot", "Por espaço"));
-                                        ui.add(egui::DragValue::new(&mut it.stack).range(1..=999));
+                                        ui.add(crate::panels::num(&mut it.stack).range(1..=999));
                                         ui.end_row();
                                         ui.label(tr!("Stats when worn", "Atributos vestido"));
                                         ui.vertical(|ui| stats_ui(ui, "it", &mut it.stats));
@@ -596,15 +596,15 @@ impl State {
                                         ui.end_row();
                                         ui.label(tr!("Column, row", "Coluna, linha"));
                                         ui.horizontal(|ui| {
-                                            ui.add(egui::DragValue::new(&mut t.branch).range(0..=n - 1));
-                                            ui.add(egui::DragValue::new(&mut t.tier).range(0..=12));
+                                            ui.add(crate::panels::num(&mut t.branch).range(0..=n - 1));
+                                            ui.add(crate::panels::num(&mut t.tier).range(0..=12));
                                         });
                                         ui.end_row();
                                         ui.label(tr!("Ranks", "Níveis"));
-                                        ui.add(egui::DragValue::new(&mut t.max_rank).range(1..=10));
+                                        ui.add(crate::panels::num(&mut t.max_rank).range(1..=10));
                                         ui.end_row();
                                         ui.label(tr!("Player level needed", "Nível do jogador"));
-                                        ui.add(egui::DragValue::new(&mut t.level).range(1..=200));
+                                        ui.add(crate::panels::num(&mut t.level).range(1..=200));
                                         ui.end_row();
                                         ui.label(tr!("Needs", "Requer"));
                                         ui.horizontal_wrapped(|ui| {

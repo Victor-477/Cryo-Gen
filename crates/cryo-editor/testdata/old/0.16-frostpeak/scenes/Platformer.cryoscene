@@ -1,0 +1,4921 @@
+{
+  "entities": [
+    {
+      "id": 1,
+      "name": "Camera",
+      "tag": "",
+      "parent": null,
+      "position": [
+        0.0,
+        5.0,
+        13.0
+      ],
+      "rotation": [
+        -18.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": null,
+      "camera": {
+        "fov": 62.0,
+        "near": 0.1,
+        "far": 500.0
+      },
+      "physics": null,
+      "script": {
+        "path": "scripts/OrbitCamera.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 2,
+      "name": "Sun",
+      "tag": "",
+      "parent": null,
+      "position": [
+        10.0,
+        20.0,
+        10.0
+      ],
+      "rotation": [
+        -52.0,
+        40.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": {
+        "kind": "Directional",
+        "color": [
+          1.0,
+          0.96,
+          0.9
+        ],
+        "intensity": 1.15,
+        "range": 12.0,
+        "angle": 35.0,
+        "shadows": true,
+        "shadow_distance": 26.0
+      },
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 3,
+      "name": "Player",
+      "tag": "",
+      "parent": null,
+      "position": [
+        0.0,
+        0.85,
+        4.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.8,
+        1.6,
+        0.8
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Dynamic",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.0,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Player.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 4,
+      "name": "KipModel",
+      "tag": "",
+      "parent": 3,
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.25,
+        0.625,
+        1.25
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 5,
+      "name": "KipBody",
+      "tag": "",
+      "parent": 4,
+      "position": [
+        0.0,
+        -0.25,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.72,
+        0.55,
+        0.72
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Capsule",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.22,
+          0.55,
+          0.98
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 6,
+      "name": "KipHead",
+      "tag": "",
+      "parent": 4,
+      "position": [
+        0.0,
+        0.42,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.62,
+        0.62,
+        0.62
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Sphere",
+        "model": null,
+        "texture": null,
+        "color": [
+          1.0,
+          0.86,
+          0.72
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 7,
+      "name": "KipEye",
+      "tag": "",
+      "parent": 4,
+      "position": [
+        -0.13,
+        0.47,
+        -0.27
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.11,
+        0.11,
+        0.11
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Sphere",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.08,
+          0.08,
+          0.1
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 8,
+      "name": "KipEye",
+      "tag": "",
+      "parent": 4,
+      "position": [
+        0.13,
+        0.47,
+        -0.27
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.11,
+        0.11,
+        0.11
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Sphere",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.08,
+          0.08,
+          0.1
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 9,
+      "name": "KipHat",
+      "tag": "",
+      "parent": 4,
+      "position": [
+        0.0,
+        0.7,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 10,
+      "name": "HatBrim",
+      "tag": "",
+      "parent": 9,
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.8,
+        0.06,
+        0.8
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cylinder",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.92,
+          0.22,
+          0.25
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 11,
+      "name": "HatTop",
+      "tag": "",
+      "parent": 9,
+      "position": [
+        0.0,
+        0.15,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.5,
+        0.28,
+        0.5
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cylinder",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.92,
+          0.22,
+          0.25
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 12,
+      "name": "Cap",
+      "tag": "",
+      "parent": null,
+      "position": [
+        0.0,
+        -50.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.4,
+        0.7,
+        1.4
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Dynamic",
+        "collider": "Sphere",
+        "use_gravity": false,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Cap.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 13,
+      "name": "CapBrim",
+      "tag": "",
+      "parent": 12,
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.64,
+        0.1,
+        0.64
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cylinder",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.92,
+          0.22,
+          0.25
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 14,
+      "name": "CapTop",
+      "tag": "",
+      "parent": 12,
+      "position": [
+        0.0,
+        0.25,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.4,
+        0.45,
+        0.4
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cylinder",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.92,
+          0.22,
+          0.25
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 15,
+      "name": "Coins",
+      "tag": "",
+      "parent": null,
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 16,
+      "name": "Scenery",
+      "tag": "",
+      "parent": null,
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 17,
+      "name": "Sea",
+      "tag": "",
+      "parent": null,
+      "position": [
+        0.0,
+        -7.0,
+        -45.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        500.0,
+        1.0,
+        500.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Plane",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.16,
+          0.42,
+          0.72
+        ],
+        "shininess": 1.0,
+        "unlit": false,
+        "cast_shadow": false,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 18,
+      "name": "Start Isle",
+      "tag": "",
+      "parent": null,
+      "position": [
+        0.0,
+        -1.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        22.0,
+        2.0,
+        22.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": null,
+        "texture": "textures/checker.png",
+        "color": [
+          0.42,
+          0.72,
+          0.45
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 19,
+      "name": "Checkpoint",
+      "tag": "",
+      "parent": null,
+      "position": [
+        3.0,
+        0.06,
+        6.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        2.4,
+        0.12,
+        2.4
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cylinder",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.95,
+          0.35,
+          0.35
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": false,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Checkpoint.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 20,
+      "name": "Pole",
+      "tag": "",
+      "parent": 19,
+      "position": [
+        0.4,
+        10.0,
+        0.4
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.05,
+        20.0,
+        0.05
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cylinder",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.9,
+          0.9,
+          0.95
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 21,
+      "name": "Flag",
+      "tag": "",
+      "parent": 19,
+      "position": [
+        0.26,
+        17.0,
+        0.4
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.26,
+        5.0,
+        0.02
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.3,
+          0.7,
+          1.0
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 22,
+      "name": "Coin",
+      "tag": "",
+      "parent": 15,
+      "position": [
+        0.0,
+        0.8,
+        1.0
+      ],
+      "rotation": [
+        90.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.6,
+        0.07,
+        0.6
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cylinder",
+        "model": null,
+        "texture": null,
+        "color": [
+          1.0,
+          0.82,
+          0.18
+        ],
+        "shininess": 1.0,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": false,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Coin.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 23,
+      "name": "Coin",
+      "tag": "",
+      "parent": 15,
+      "position": [
+        0.0,
+        0.8,
+        -1.0
+      ],
+      "rotation": [
+        90.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.6,
+        0.07,
+        0.6
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cylinder",
+        "model": null,
+        "texture": null,
+        "color": [
+          1.0,
+          0.82,
+          0.18
+        ],
+        "shininess": 1.0,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": false,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Coin.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 24,
+      "name": "Coin",
+      "tag": "",
+      "parent": 15,
+      "position": [
+        0.0,
+        0.8,
+        -3.0
+      ],
+      "rotation": [
+        90.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.6,
+        0.07,
+        0.6
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cylinder",
+        "model": null,
+        "texture": null,
+        "color": [
+          1.0,
+          0.82,
+          0.18
+        ],
+        "shininess": 1.0,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": false,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Coin.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 25,
+      "name": "Coin",
+      "tag": "",
+      "parent": 15,
+      "position": [
+        0.0,
+        0.8,
+        -5.0
+      ],
+      "rotation": [
+        90.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.6,
+        0.07,
+        0.6
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cylinder",
+        "model": null,
+        "texture": null,
+        "color": [
+          1.0,
+          0.82,
+          0.18
+        ],
+        "shininess": 1.0,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": false,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Coin.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 26,
+      "name": "Coin",
+      "tag": "",
+      "parent": 15,
+      "position": [
+        0.0,
+        0.8,
+        -7.0
+      ],
+      "rotation": [
+        90.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.6,
+        0.07,
+        0.6
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cylinder",
+        "model": null,
+        "texture": null,
+        "color": [
+          1.0,
+          0.82,
+          0.18
+        ],
+        "shininess": 1.0,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": false,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Coin.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 27,
+      "name": "Trunk",
+      "tag": "",
+      "parent": 16,
+      "position": [
+        8.0,
+        0.7,
+        7.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.35,
+        1.4,
+        0.35
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cylinder",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.45,
+          0.32,
+          0.22
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 28,
+      "name": "Pine",
+      "tag": "",
+      "parent": 16,
+      "position": [
+        8.0,
+        2.45,
+        7.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.6,
+        2.8,
+        1.6
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cone",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.2,
+          0.52,
+          0.36
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 29,
+      "name": "Trunk",
+      "tag": "",
+      "parent": 16,
+      "position": [
+        -8.5,
+        0.90000004,
+        8.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.35,
+        1.8000001,
+        0.35
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cylinder",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.45,
+          0.32,
+          0.22
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 30,
+      "name": "Pine",
+      "tag": "",
+      "parent": 16,
+      "position": [
+        -8.5,
+        3.1499999,
+        8.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.6,
+        3.6000001,
+        1.6
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cone",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.2,
+          0.52,
+          0.36
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 31,
+      "name": "Trunk",
+      "tag": "",
+      "parent": 16,
+      "position": [
+        9.0,
+        0.6,
+        -7.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.35,
+        1.2,
+        0.35
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cylinder",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.45,
+          0.32,
+          0.22
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 32,
+      "name": "Pine",
+      "tag": "",
+      "parent": 16,
+      "position": [
+        9.0,
+        2.1,
+        -7.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.6,
+        2.4,
+        1.6
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cone",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.2,
+          0.52,
+          0.36
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 33,
+      "name": "Step",
+      "tag": "",
+      "parent": null,
+      "position": [
+        -7.0,
+        0.8,
+        -2.5
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        3.0,
+        1.6,
+        3.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.62,
+          0.64,
+          0.7
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 34,
+      "name": "Pillar",
+      "tag": "",
+      "parent": null,
+      "position": [
+        -7.0,
+        1.75,
+        -6.5
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        3.0,
+        3.5,
+        3.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.62,
+          0.64,
+          0.7
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 35,
+      "name": "Frost Shard 1",
+      "tag": "",
+      "parent": null,
+      "position": [
+        -7.0,
+        4.9,
+        -6.5
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.9,
+        0.9,
+        0.9
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/crystal.obj",
+        "texture": null,
+        "color": [
+          0.45,
+          0.95,
+          1.0
+        ],
+        "shininess": 1.0,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.5,
+            1.0,
+            0.5
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": false,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Shard.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 36,
+      "name": "Glow",
+      "tag": "",
+      "parent": 35,
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": {
+        "kind": "Point",
+        "color": [
+          0.4,
+          0.9,
+          1.0
+        ],
+        "intensity": 2.0,
+        "range": 6.0,
+        "angle": 35.0,
+        "shadows": true,
+        "shadow_distance": 26.0
+      },
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 37,
+      "name": "Hint",
+      "tag": "",
+      "parent": null,
+      "position": [
+        -7.0,
+        1.0,
+        0.5
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        5.0,
+        2.0,
+        3.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": false,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/HintZone.cryo",
+        "props": {
+          "message": {
+            "Text": "Shift + Space: backflip.  Three jumps in a row while running: triple jump."
+          }
+        }
+      }
+    },
+    {
+      "id": 38,
+      "name": "Hint 2",
+      "tag": "",
+      "parent": null,
+      "position": [
+        0.0,
+        1.0,
+        -9.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        8.0,
+        2.0,
+        3.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": false,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/HintZone.cryo",
+        "props": {
+          "message": {
+            "Text": "Shift + Space while running: long jump.  Shift in the air: ground pound."
+          }
+        }
+      }
+    },
+    {
+      "id": 39,
+      "name": "Stone 1",
+      "tag": "",
+      "parent": null,
+      "position": [
+        0.0,
+        0.5,
+        -15.5
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        4.0,
+        1.0,
+        4.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.72,
+          0.55,
+          0.38
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 40,
+      "name": "Stone 2",
+      "tag": "",
+      "parent": null,
+      "position": [
+        3.5,
+        1.5,
+        -21.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        4.0,
+        1.0,
+        4.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.72,
+          0.55,
+          0.38
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 41,
+      "name": "Stone 3",
+      "tag": "",
+      "parent": null,
+      "position": [
+        0.0,
+        2.5,
+        -26.5
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        4.0,
+        1.0,
+        4.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.72,
+          0.55,
+          0.38
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 42,
+      "name": "Coin",
+      "tag": "",
+      "parent": 15,
+      "position": [
+        0.0,
+        1.8,
+        -15.5
+      ],
+      "rotation": [
+        90.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.6,
+        0.07,
+        0.6
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cylinder",
+        "model": null,
+        "texture": null,
+        "color": [
+          1.0,
+          0.82,
+          0.18
+        ],
+        "shininess": 1.0,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": false,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Coin.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 43,
+      "name": "Coin",
+      "tag": "",
+      "parent": 15,
+      "position": [
+        3.5,
+        2.8,
+        -21.0
+      ],
+      "rotation": [
+        90.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.6,
+        0.07,
+        0.6
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cylinder",
+        "model": null,
+        "texture": null,
+        "color": [
+          1.0,
+          0.82,
+          0.18
+        ],
+        "shininess": 1.0,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": false,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Coin.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 44,
+      "name": "Coin",
+      "tag": "",
+      "parent": 15,
+      "position": [
+        0.0,
+        3.8,
+        -26.5
+      ],
+      "rotation": [
+        90.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.6,
+        0.07,
+        0.6
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cylinder",
+        "model": null,
+        "texture": null,
+        "color": [
+          1.0,
+          0.82,
+          0.18
+        ],
+        "shininess": 1.0,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": false,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Coin.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 45,
+      "name": "Moving Platform",
+      "tag": "",
+      "parent": null,
+      "position": [
+        0.0,
+        2.75,
+        -32.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        4.0,
+        0.5,
+        4.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.95,
+          0.75,
+          0.3
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/MovingPlatform.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 46,
+      "name": "Coin",
+      "tag": "",
+      "parent": 15,
+      "position": [
+        0.0,
+        4.6,
+        -34.0
+      ],
+      "rotation": [
+        90.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.6,
+        0.07,
+        0.6
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cylinder",
+        "model": null,
+        "texture": null,
+        "color": [
+          1.0,
+          0.82,
+          0.18
+        ],
+        "shininess": 1.0,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": false,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Coin.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 47,
+      "name": "Coin",
+      "tag": "",
+      "parent": 15,
+      "position": [
+        0.0,
+        4.6,
+        -36.5
+      ],
+      "rotation": [
+        90.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.6,
+        0.07,
+        0.6
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cylinder",
+        "model": null,
+        "texture": null,
+        "color": [
+          1.0,
+          0.82,
+          0.18
+        ],
+        "shininess": 1.0,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": false,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Coin.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 48,
+      "name": "Coin",
+      "tag": "",
+      "parent": 15,
+      "position": [
+        0.0,
+        4.6,
+        -39.0
+      ],
+      "rotation": [
+        90.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.6,
+        0.07,
+        0.6
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cylinder",
+        "model": null,
+        "texture": null,
+        "color": [
+          1.0,
+          0.82,
+          0.18
+        ],
+        "shininess": 1.0,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": false,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Coin.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 49,
+      "name": "Mid Isle",
+      "tag": "",
+      "parent": null,
+      "position": [
+        0.0,
+        1.5,
+        -54.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        24.0,
+        3.0,
+        20.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": null,
+        "texture": "textures/checker.png",
+        "color": [
+          0.42,
+          0.72,
+          0.45
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 50,
+      "name": "Checkpoint",
+      "tag": "",
+      "parent": null,
+      "position": [
+        -2.5,
+        3.06,
+        -46.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        2.4,
+        0.12,
+        2.4
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cylinder",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.95,
+          0.35,
+          0.35
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": false,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Checkpoint.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 51,
+      "name": "Pole",
+      "tag": "",
+      "parent": 50,
+      "position": [
+        0.4,
+        10.0,
+        0.4
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.05,
+        20.0,
+        0.05
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cylinder",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.9,
+          0.9,
+          0.95
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 52,
+      "name": "Flag",
+      "tag": "",
+      "parent": 50,
+      "position": [
+        0.26,
+        17.0,
+        0.4
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.26,
+        5.0,
+        0.02
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.3,
+          0.7,
+          1.0
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 53,
+      "name": "Trunk",
+      "tag": "",
+      "parent": 16,
+      "position": [
+        10.5,
+        3.8,
+        -46.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.35,
+        1.6,
+        0.35
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cylinder",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.45,
+          0.32,
+          0.22
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 54,
+      "name": "Pine",
+      "tag": "",
+      "parent": 16,
+      "position": [
+        10.5,
+        5.8,
+        -46.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.6,
+        3.2,
+        1.6
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cone",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.2,
+          0.52,
+          0.36
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 55,
+      "name": "Trunk",
+      "tag": "",
+      "parent": 16,
+      "position": [
+        -10.5,
+        3.7,
+        -62.5
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.35,
+        1.4,
+        0.35
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cylinder",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.45,
+          0.32,
+          0.22
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 56,
+      "name": "Pine",
+      "tag": "",
+      "parent": 16,
+      "position": [
+        -10.5,
+        5.45,
+        -62.5
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.6,
+        2.8,
+        1.6
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cone",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.2,
+          0.52,
+          0.36
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 57,
+      "name": "Spiker",
+      "tag": "",
+      "parent": null,
+      "position": [
+        -3.0,
+        3.6,
+        -47.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.1,
+        1.1,
+        1.1
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Sphere",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.75,
+          0.25,
+          0.55
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Dynamic",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.0,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Spiker.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 58,
+      "name": "Spike",
+      "tag": "",
+      "parent": 57,
+      "position": [
+        0.0,
+        0.55,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cone",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.95,
+          0.9,
+          0.95
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 59,
+      "name": "Spiker",
+      "tag": "",
+      "parent": null,
+      "position": [
+        3.0,
+        3.6,
+        -53.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.1,
+        1.1,
+        1.1
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Sphere",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.75,
+          0.25,
+          0.55
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Dynamic",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.0,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Spiker.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 60,
+      "name": "Spike",
+      "tag": "",
+      "parent": 59,
+      "position": [
+        0.0,
+        0.55,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cone",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.95,
+          0.9,
+          0.95
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 61,
+      "name": "Hint 3",
+      "tag": "",
+      "parent": null,
+      "position": [
+        0.0,
+        4.0,
+        -47.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        10.0,
+        2.0,
+        2.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": false,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/HintZone.cryo",
+        "props": {
+          "message": {
+            "Text": "Spikers: jump on their heads or hit them with your cap (F)."
+          }
+        }
+      }
+    },
+    {
+      "id": 62,
+      "name": "Hopper",
+      "tag": "",
+      "parent": null,
+      "position": [
+        5.0,
+        3.7,
+        -53.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.3,
+        1.2,
+        1.3
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Sphere",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.45,
+          0.85,
+          0.5
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Dynamic",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 1.0,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Hopper.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 63,
+      "name": "HopperEye",
+      "tag": "",
+      "parent": 62,
+      "position": [
+        -0.2,
+        0.25,
+        -0.42
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.16,
+        0.16,
+        0.16
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Sphere",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.05,
+          0.05,
+          0.08
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 64,
+      "name": "HopperEye",
+      "tag": "",
+      "parent": 62,
+      "position": [
+        0.2,
+        0.25,
+        -0.42
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.16,
+        0.16,
+        0.16
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Sphere",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.05,
+          0.05,
+          0.08
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 65,
+      "name": "Tower",
+      "tag": "",
+      "parent": null,
+      "position": [
+        8.0,
+        6.25,
+        -60.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        6.0,
+        6.5,
+        6.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.62,
+          0.64,
+          0.7
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 66,
+      "name": "Frost Shard 2",
+      "tag": "",
+      "parent": null,
+      "position": [
+        8.0,
+        10.9,
+        -60.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.9,
+        0.9,
+        0.9
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/crystal.obj",
+        "texture": null,
+        "color": [
+          0.45,
+          0.95,
+          1.0
+        ],
+        "shininess": 1.0,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.5,
+            1.0,
+            0.5
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": false,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Shard.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 67,
+      "name": "Glow",
+      "tag": "",
+      "parent": 66,
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": {
+        "kind": "Point",
+        "color": [
+          0.4,
+          0.9,
+          1.0
+        ],
+        "intensity": 2.0,
+        "range": 6.0,
+        "angle": 35.0,
+        "shadows": true,
+        "shadow_distance": 26.0
+      },
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 68,
+      "name": "Hint 4",
+      "tag": "",
+      "parent": null,
+      "position": [
+        5.0,
+        4.0,
+        -53.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        7.0,
+        2.0,
+        5.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": false,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/HintZone.cryo",
+        "props": {
+          "message": {
+            "Text": "Throw your cap (F) at the Hopper to capture it. Its jump reaches the tower!"
+          }
+        }
+      }
+    },
+    {
+      "id": 69,
+      "name": "Wall A",
+      "tag": "",
+      "parent": null,
+      "position": [
+        -10.0,
+        8.0,
+        -58.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        10.0,
+        5.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.62,
+          0.64,
+          0.7
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 70,
+      "name": "Wall B",
+      "tag": "",
+      "parent": null,
+      "position": [
+        -6.0,
+        8.0,
+        -58.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        10.0,
+        5.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.62,
+          0.64,
+          0.7
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 71,
+      "name": "Coin",
+      "tag": "",
+      "parent": 15,
+      "position": [
+        -8.0,
+        5.0,
+        -58.0
+      ],
+      "rotation": [
+        90.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.6,
+        0.07,
+        0.6
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cylinder",
+        "model": null,
+        "texture": null,
+        "color": [
+          1.0,
+          0.82,
+          0.18
+        ],
+        "shininess": 1.0,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": false,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Coin.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 72,
+      "name": "Coin",
+      "tag": "",
+      "parent": 15,
+      "position": [
+        -8.0,
+        6.6,
+        -58.0
+      ],
+      "rotation": [
+        90.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.6,
+        0.07,
+        0.6
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cylinder",
+        "model": null,
+        "texture": null,
+        "color": [
+          1.0,
+          0.82,
+          0.18
+        ],
+        "shininess": 1.0,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": false,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Coin.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 73,
+      "name": "Coin",
+      "tag": "",
+      "parent": 15,
+      "position": [
+        -8.0,
+        8.2,
+        -58.0
+      ],
+      "rotation": [
+        90.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.6,
+        0.07,
+        0.6
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cylinder",
+        "model": null,
+        "texture": null,
+        "color": [
+          1.0,
+          0.82,
+          0.18
+        ],
+        "shininess": 1.0,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": false,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Coin.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 74,
+      "name": "Frost Shard 3",
+      "tag": "",
+      "parent": null,
+      "position": [
+        -8.0,
+        10.5,
+        -58.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.9,
+        0.9,
+        0.9
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/crystal.obj",
+        "texture": null,
+        "color": [
+          0.45,
+          0.95,
+          1.0
+        ],
+        "shininess": 1.0,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.5,
+            1.0,
+            0.5
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": false,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Shard.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 75,
+      "name": "Glow",
+      "tag": "",
+      "parent": 74,
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": {
+        "kind": "Point",
+        "color": [
+          0.4,
+          0.9,
+          1.0
+        ],
+        "intensity": 2.0,
+        "range": 6.0,
+        "angle": 35.0,
+        "shadows": true,
+        "shadow_distance": 26.0
+      },
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 76,
+      "name": "Hint 5",
+      "tag": "",
+      "parent": null,
+      "position": [
+        -8.0,
+        4.0,
+        -54.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        4.0,
+        2.0,
+        2.5
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": false,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/HintZone.cryo",
+        "props": {
+          "message": {
+            "Text": "Jump against a wall, then press Space again to wall-jump. Climb between the walls!"
+          }
+        }
+      }
+    },
+    {
+      "id": 77,
+      "name": "Hint 6",
+      "tag": "",
+      "parent": null,
+      "position": [
+        0.0,
+        4.0,
+        -62.5
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        8.0,
+        2.0,
+        2.5
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": false,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/HintZone.cryo",
+        "props": {
+          "message": {
+            "Text": "Too far to jump: throw the cap, keep F held, then jump onto it to bounce across."
+          }
+        }
+      }
+    },
+    {
+      "id": 78,
+      "name": "Coin",
+      "tag": "",
+      "parent": 15,
+      "position": [
+        0.0,
+        4.2,
+        -66.0
+      ],
+      "rotation": [
+        90.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.6,
+        0.07,
+        0.6
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cylinder",
+        "model": null,
+        "texture": null,
+        "color": [
+          1.0,
+          0.82,
+          0.18
+        ],
+        "shininess": 1.0,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": false,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Coin.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 79,
+      "name": "Coin",
+      "tag": "",
+      "parent": 15,
+      "position": [
+        0.0,
+        4.7999997,
+        -68.2
+      ],
+      "rotation": [
+        90.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.6,
+        0.07,
+        0.6
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cylinder",
+        "model": null,
+        "texture": null,
+        "color": [
+          1.0,
+          0.82,
+          0.18
+        ],
+        "shininess": 1.0,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": false,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Coin.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 80,
+      "name": "Coin",
+      "tag": "",
+      "parent": 15,
+      "position": [
+        0.0,
+        4.7999997,
+        -70.4
+      ],
+      "rotation": [
+        90.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.6,
+        0.07,
+        0.6
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cylinder",
+        "model": null,
+        "texture": null,
+        "color": [
+          1.0,
+          0.82,
+          0.18
+        ],
+        "shininess": 1.0,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": false,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Coin.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 81,
+      "name": "Coin",
+      "tag": "",
+      "parent": 15,
+      "position": [
+        0.0,
+        4.2,
+        -72.6
+      ],
+      "rotation": [
+        90.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.6,
+        0.07,
+        0.6
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cylinder",
+        "model": null,
+        "texture": null,
+        "color": [
+          1.0,
+          0.82,
+          0.18
+        ],
+        "shininess": 1.0,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": false,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Coin.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 82,
+      "name": "Cap Isle",
+      "tag": "",
+      "parent": null,
+      "position": [
+        0.0,
+        1.5,
+        -80.5
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        14.0,
+        3.0,
+        13.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": null,
+        "texture": "textures/checker.png",
+        "color": [
+          0.92,
+          0.95,
+          1.0
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 83,
+      "name": "Checkpoint",
+      "tag": "",
+      "parent": null,
+      "position": [
+        -4.0,
+        3.06,
+        -76.5
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        2.4,
+        0.12,
+        2.4
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cylinder",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.95,
+          0.35,
+          0.35
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": false,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Checkpoint.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 84,
+      "name": "Pole",
+      "tag": "",
+      "parent": 83,
+      "position": [
+        0.4,
+        10.0,
+        0.4
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.05,
+        20.0,
+        0.05
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cylinder",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.9,
+          0.9,
+          0.95
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 85,
+      "name": "Flag",
+      "tag": "",
+      "parent": 83,
+      "position": [
+        0.26,
+        17.0,
+        0.4
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.26,
+        5.0,
+        0.02
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.3,
+          0.7,
+          1.0
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 86,
+      "name": "Frost Shard 4",
+      "tag": "",
+      "parent": null,
+      "position": [
+        -3.0,
+        4.3,
+        -82.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.9,
+        0.9,
+        0.9
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/crystal.obj",
+        "texture": null,
+        "color": [
+          0.45,
+          0.95,
+          1.0
+        ],
+        "shininess": 1.0,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.5,
+            1.0,
+            0.5
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": false,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Shard.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 87,
+      "name": "Glow",
+      "tag": "",
+      "parent": 86,
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": {
+        "kind": "Point",
+        "color": [
+          0.4,
+          0.9,
+          1.0
+        ],
+        "intensity": 2.0,
+        "range": 6.0,
+        "angle": 35.0,
+        "shadows": true,
+        "shadow_distance": 26.0
+      },
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 88,
+      "name": "Trunk",
+      "tag": "",
+      "parent": 16,
+      "position": [
+        -5.5,
+        3.7,
+        -85.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.35,
+        1.4,
+        0.35
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cylinder",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.45,
+          0.32,
+          0.22
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 89,
+      "name": "Pine",
+      "tag": "",
+      "parent": 16,
+      "position": [
+        -5.5,
+        5.45,
+        -85.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.6,
+        2.8,
+        1.6
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cone",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.2,
+          0.52,
+          0.36
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 90,
+      "name": "Bounce Pad",
+      "tag": "",
+      "parent": null,
+      "position": [
+        4.0,
+        3.15,
+        -84.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        2.4,
+        0.3,
+        2.4
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.98,
+          0.45,
+          0.75
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/BouncePad.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 91,
+      "name": "Hint 7",
+      "tag": "",
+      "parent": null,
+      "position": [
+        4.0,
+        4.0,
+        -81.5
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        4.0,
+        2.0,
+        2.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": false,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/HintZone.cryo",
+        "props": {
+          "message": {
+            "Text": "Bounce pads launch you high. Aim for the summit!"
+          }
+        }
+      }
+    },
+    {
+      "id": 92,
+      "name": "Summit",
+      "tag": "",
+      "parent": null,
+      "position": [
+        4.0,
+        10.5,
+        -93.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        9.0,
+        1.0,
+        9.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.92,
+          0.95,
+          1.0
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 93,
+      "name": "Spinner",
+      "tag": "",
+      "parent": null,
+      "position": [
+        4.0,
+        11.4,
+        -93.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        8.0,
+        0.6,
+        0.6
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.95,
+          0.35,
+          0.3
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Spinner.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 94,
+      "name": "Spinner Hub",
+      "tag": "",
+      "parent": null,
+      "position": [
+        4.0,
+        11.4,
+        -93.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.9,
+        0.8,
+        0.9
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.62,
+          0.64,
+          0.7
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 95,
+      "name": "Frost Shard 5",
+      "tag": "",
+      "parent": null,
+      "position": [
+        4.0,
+        12.6,
+        -96.2
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.9,
+        0.9,
+        0.9
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/crystal.obj",
+        "texture": null,
+        "color": [
+          0.45,
+          0.95,
+          1.0
+        ],
+        "shininess": 1.0,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.5,
+            1.0,
+            0.5
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": false,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Shard.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 96,
+      "name": "Glow",
+      "tag": "",
+      "parent": 95,
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": {
+        "kind": "Point",
+        "color": [
+          0.4,
+          0.9,
+          1.0
+        ],
+        "intensity": 2.0,
+        "range": 6.0,
+        "angle": 35.0,
+        "shadows": true,
+        "shadow_distance": 26.0
+      },
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 97,
+      "name": "Trunk",
+      "tag": "",
+      "parent": 16,
+      "position": [
+        7.5,
+        11.6,
+        -96.5
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.35,
+        1.2,
+        0.35
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cylinder",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.45,
+          0.32,
+          0.22
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 98,
+      "name": "Pine",
+      "tag": "",
+      "parent": 16,
+      "position": [
+        7.5,
+        13.1,
+        -96.5
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.6,
+        2.4,
+        1.6
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cone",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.2,
+          0.52,
+          0.36
+        ],
+        "shininess": 0.3,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 99,
+      "name": "Intro Camera",
+      "tag": "",
+      "parent": null,
+      "position": [
+        0.0,
+        4.7,
+        12.3
+      ],
+      "rotation": [
+        -18.01977,
+        -0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": null,
+      "camera": {
+        "fov": 60.0,
+        "near": 0.1,
+        "far": 500.0
+      },
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 100,
+      "name": "Beacon",
+      "tag": "",
+      "parent": null,
+      "position": [
+        4.0,
+        11.0,
+        -93.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.01,
+        0.01,
+        0.01
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cylinder",
+        "model": null,
+        "texture": null,
+        "color": [
+          0.5,
+          0.95,
+          1.0
+        ],
+        "shininess": 0.3,
+        "unlit": true,
+        "cast_shadow": false,
+        "model_bounds": null,
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    }
+  ],
+  "next_id": 101,
+  "ambient": [
+    0.42,
+    0.46,
+    0.55
+  ],
+  "sky_top": [
+    0.2,
+    0.42,
+    0.78
+  ],
+  "sky_horizon": [
+    0.78,
+    0.88,
+    0.97
+  ],
+  "gravity": -24.0,
+  "fog": 0.0,
+  "relief": 0.0,
+  "bloom": 0.0,
+  "ssao": 0.0,
+  "reflections": 0.0,
+  "indirect": 0.0,
+  "animations": [
+    {
+      "name": "Intro",
+      "duration": 7.0,
+      "looping": false,
+      "autoplay": true,
+      "cutscene": true,
+      "tracks": [
+        {
+          "entity": 99,
+          "property": "Position",
+          "keys": [
+            {
+              "t": 0.0,
+              "value": [
+                16.0,
+                17.0,
+                -104.0
+              ],
+              "ease": "Smooth"
+            },
+            {
+              "t": 2.6,
+              "value": [
+                -14.0,
+                13.0,
+                -70.0
+              ],
+              "ease": "Smooth"
+            },
+            {
+              "t": 5.0,
+              "value": [
+                9.0,
+                8.0,
+                -18.0
+              ],
+              "ease": "Smooth"
+            },
+            {
+              "t": 7.0,
+              "value": [
+                0.0,
+                4.7,
+                12.3
+              ],
+              "ease": "Smooth"
+            }
+          ]
+        },
+        {
+          "entity": 99,
+          "property": "Rotation",
+          "keys": [
+            {
+              "t": 0.0,
+              "value": [
+                -20.232729,
+                132.51045,
+                0.0
+              ],
+              "ease": "Smooth"
+            },
+            {
+              "t": 2.6,
+              "value": [
+                -24.445055,
+                -135.0,
+                0.0
+              ],
+              "ease": "Smooth"
+            },
+            {
+              "t": 5.0,
+              "value": [
+                -25.016893,
+                143.13011,
+                0.0
+              ],
+              "ease": "Smooth"
+            },
+            {
+              "t": 7.0,
+              "value": [
+                -18.01977,
+                -0.0,
+                0.0
+              ],
+              "ease": "Smooth"
+            }
+          ]
+        }
+      ],
+      "markers": [
+        {
+          "t": 0.0,
+          "action": {
+            "Camera": {
+              "entity": 99
+            }
+          }
+        },
+        {
+          "t": 7.0,
+          "action": {
+            "Camera": {
+              "entity": 1
+            }
+          }
+        },
+        {
+          "t": 7.0,
+          "action": {
+            "Send": {
+              "entity": 3,
+              "event": "hint",
+              "arg": "Find the five Frost Shards!  WASD: move   Space: jump   F: throw cap"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Victory",
+      "duration": 3.0,
+      "looping": false,
+      "autoplay": false,
+      "cutscene": false,
+      "tracks": [
+        {
+          "entity": 100,
+          "property": "Scale",
+          "keys": [
+            {
+              "t": 0.0,
+              "value": [
+                0.01,
+                0.01,
+                0.01
+              ],
+              "ease": "Linear"
+            },
+            {
+              "t": 0.6,
+              "value": [
+                2.4,
+                0.3,
+                2.4
+              ],
+              "ease": "Smooth"
+            },
+            {
+              "t": 3.0,
+              "value": [
+                0.7,
+                120.0,
+                0.7
+              ],
+              "ease": "Smooth"
+            }
+          ]
+        },
+        {
+          "entity": 100,
+          "property": "Color",
+          "keys": [
+            {
+              "t": 0.0,
+              "value": [
+                1.0,
+                1.0,
+                1.0
+              ],
+              "ease": "Smooth"
+            },
+            {
+              "t": 3.0,
+              "value": [
+                0.4,
+                0.9,
+                1.0
+              ],
+              "ease": "Smooth"
+            }
+          ]
+        }
+      ],
+      "markers": [
+        {
+          "t": 0.0,
+          "action": {
+            "Sound": {
+              "file": "sounds/shard.wav",
+              "volume": 1.0
+            }
+          }
+        },
+        {
+          "t": 0.9,
+          "action": {
+            "Sound": {
+              "file": "sounds/checkpoint.wav",
+              "volume": 0.8
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

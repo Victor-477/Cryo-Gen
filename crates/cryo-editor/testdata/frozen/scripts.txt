@@ -1,0 +1,581 @@
+anim: play(clip: text)
+anim: playing(clip: text): bool
+anim: stop(clip: text)
+audio: music(file: text, volume?: num)
+audio: play(file: text, how?: num|map): num
+audio: play_at(file: text, position: vec3, how?: num|map): num
+audio: play_on(object: entity, file: text, how?: num|map): num
+audio: playing(sound: num|nil): bool
+audio: set(sound: num|nil, how: num|map)
+audio: set_channel(channel: text, volume: num, seconds?: num)
+audio: stop(sound?: num|nil)
+audio: stop_music()
+audio: volume: num
+axis "horizontal"
+axis "look_x"
+axis "look_y"
+axis "pad_lt"
+axis "pad_rt"
+axis "vertical"
+body "dynamic"
+body "static"
+burst "blood"
+burst "dust"
+burst "embers"
+burst "explosion"
+burst "fire"
+burst "heal"
+burst "magic"
+burst "shock"
+burst "smoke"
+burst "snow"
+burst "sparks"
+burst "splash"
+channel "ambience"
+channel "effects"
+channel "music"
+channel "voices"
+collider "box"
+collider "sphere"
+effect "ash"
+effect "campfire"
+effect "dust"
+effect "fireflies"
+effect "fountain"
+effect "magic"
+effect "portal"
+effect "rain"
+effect "smoke"
+effect "snow"
+effect "sparks"
+effect "steam"
+effect "torch"
+entity: add_force(force: vec3)
+entity: add_impulse(impulse: vec3)
+entity: add_physics(kind: text, shape: text)
+entity: add_torque(torque: vec3)
+entity: anim_state: text, read-only
+entity: animate(clip: text, speed?: num, loop?: bool)
+entity: animation: text, read-only
+entity: animation_time: num, read-only
+entity: blend_with(clip: text, amount: num)
+entity: chase(target: entity)
+entity: child(name: text): entity
+entity: children(): list<entity>
+entity: color: vec3
+entity: destroy()
+entity: distance_to(other: entity): num
+entity: emitting: bool
+entity: exists(): bool
+entity: foot_ik(on: bool)
+entity: forward: vec3, read-only
+entity: fov: num
+entity: ground: entity, read-only
+entity: grounded: bool, read-only
+entity: ik_look(target: entity|vec3|nil)
+entity: ik_reach(hand: text, target: entity|vec3|nil)
+entity: layer(clip: text, weight: num, bone?: text)
+entity: layer: num
+entity: look_at(point: vec3)
+entity: mask: num
+entity: morph(name: text): num
+entity: morphs(): list<text>
+entity: move_to(goal: entity|vec3)
+entity: moving: bool, read-only
+entity: name: text
+entity: nav_blocked: bool, read-only
+entity: param(name: text): num
+entity: parent: entity, read-only
+entity: position: vec3
+entity: ragdoll(on: bool, throw?: vec3): bool
+entity: right: vec3, read-only
+entity: rotate(degrees: vec3)
+entity: rotation: vec3
+entity: scale: vec3
+entity: send(event: text, ...)
+entity: set_morph(name: text, weight: num|nil, seconds?: num)
+entity: set_param(name: text, value: num|bool)
+entity: sound_pitch: num
+entity: sound_volume: num
+entity: sounding: bool
+entity: stop_moving()
+entity: tag: text
+entity: translate(offset: vec3)
+entity: trigger(name: text)
+entity: trigger: bool
+entity: up: vec3, read-only
+entity: velocity: vec3
+entity: visible: bool
+entity: world_forward: vec3, read-only
+entity: world_position: vec3
+entity: world_right: vec3, read-only
+entity: world_up: vec3, read-only
+events: animation_end(name: text)
+events: arrived()
+events: collide(other: entity, normal: vec3)
+events: destroy()
+events: enter()
+events: equipped(slot: text, id: text)
+events: exit()
+events: item_added(id: text, count: num)
+events: item_used(id: text)
+events: jump(to: vec3, time: num)
+events: key_down(key: text)
+events: key_up(key: text)
+events: language_changed(code: text)
+events: level_up(level: num)
+events: menu(arg: text)
+events: option_changed(id: text, value: any)
+events: qte_fail(name: text)
+events: qte_success(name: text)
+events: scene_added(scene: text)
+events: scene_removed(scene: text)
+events: skill(id: text)
+events: skill_learned(id: text)
+events: start()
+events: talent_learned(id: text, rank: num)
+events: touch_end(other: entity)
+events: touch_start(other: entity)
+events: unequipped(slot: text, id: text)
+events: update(dt: num)
+events: video_end(file: text)
+functions: abs(x: num): num
+functions: acos(x: num): num
+functions: after(seconds: num, event: text, ...)
+functions: asin(x: num): num
+functions: atan(x: num): num
+functions: atan2(y: num, x: num): num
+functions: banner(text: text, seconds: num)
+functions: bar(name: text, value: num, color?: vec3)
+functions: cancel(event: text)
+functions: ceil(x: num): num
+functions: choose(from: list): any
+functions: clamp(x: num, low: num, high: num): num
+functions: cos(radians: num): num
+functions: cross(a: vec3, b: vec3): vec3
+functions: crosshair(on: bool)
+functions: current_state(): text
+functions: damp(a: num|vec3, b: num|vec3, speed: num, dt: num): num|vec3
+functions: deg(radians: num): num
+functions: distance(a: vec3, b: vec3): num
+functions: dot(a: vec3, b: vec3): num
+functions: emit(event: text, ...)
+functions: every(seconds: num, event: text, ...)
+functions: exp(x: num): num
+functions: fade(amount: num, seconds: num)
+functions: floor(x: num): num
+functions: format(pattern: text, ...): text
+functions: fract(x: num): num
+functions: hud(...)
+functions: len(of: list|map|text): num
+functions: length(v: vec3): num
+functions: lerp(a: num|vec3, b: num|vec3, amount: num): num|vec3
+functions: lerp_angle(a: num, b: num, amount: num): num
+functions: ln(x: num): num
+functions: log(...)
+functions: map(): map
+functions: max(a: num, b: num): num
+functions: min(a: num, b: num): num
+functions: move_toward(a: num|vec3, b: num|vec3, step: num): num|vec3
+functions: normalize(v: vec3): vec3
+functions: num(value: text|num): num
+functions: option(id: text, if_not_set?: any): any
+functions: pow(x: num, power: num): num
+functions: rad(degrees: num): num
+functions: random(low?: num, high?: num): num
+functions: random_int(low: num, high: num): num
+functions: range(count: num): list<num>
+functions: remap(x: num, from_low: num, from_high: num, to_low: num, to_high: num): num
+functions: round(x: num): num
+functions: seed_random(seed: num)
+functions: sign(x: num): num
+functions: sin(radians: num): num
+functions: smoothstep(a: num, b?: num, x?: num): num
+functions: sqrt(x: num): num
+functions: state_time(): num
+functions: str(value: any): text
+functions: subtitle(text: text, seconds: num)
+functions: tan(radians: num): num
+functions: translate(text: text, ...): text
+functions: type(value: any): text
+functions: vec3(x?: num, y?: num, z?: num): vec3
+functions: wrap(x: num, low: num, high: num): num
+fx: burst(position: vec3, effect: text, count?: num, color?: vec3|nil, direction?: vec3)
+fx: clear()
+fx: clear_marks()
+fx: mark(picture: text, hit: hit|map|nil, size?: num|nil, seconds?: num|nil, color?: vec3|nil, turn?: num|nil)
+fx: play(effect: text, position: vec3, seconds?: num)
+hit: direction: vec3, read-only
+hit: distance: num, read-only
+hit: entity: entity, read-only
+hit: normal: vec3, read-only
+hit: point: vec3, read-only
+hud: get(key: text): num
+hud: message(text: any)
+hud: set(key: text, value: num, max?: num)
+hud: show(element: text, on: bool)
+input: axis(name: text): num
+input: connected: bool, read-only
+input: down(key: text): bool
+input: gamepads: num, read-only
+input: lock_mouse(on: bool)
+input: mouse_dx: num, read-only
+input: mouse_dy: num, read-only
+input: mouse_locked: bool, read-only
+input: player(number: num): input
+input: players: num
+input: pressed(key: text): bool
+input: released(key: text): bool
+input: scroll: num, read-only
+inventory: add(item: text, count?: num): num
+inventory: count(item: text): num
+inventory: equip(item: text): bool
+inventory: equipped(slot: text): text
+inventory: has(item: text): bool
+inventory: items: list<item>, read-only
+inventory: open()
+inventory: remove(item: text, count?: num): num
+inventory: unequip(slot: text): bool
+inventory: use(item: text): bool
+item: count: num, read-only
+item: id: text, read-only
+item: name: text, read-only
+key "0"
+key "1"
+key "2"
+key "3"
+key "4"
+key "5"
+key "6"
+key "7"
+key "8"
+key "9"
+key "a"
+key "alt"
+key "b"
+key "backslash"
+key "backspace"
+key "backtick"
+key "browserback"
+key "c"
+key "closebracket"
+key "closecurlybracket"
+key "colon"
+key "comma"
+key "copy"
+key "ctrl"
+key "cut"
+key "d"
+key "delete"
+key "down"
+key "e"
+key "end"
+key "enter"
+key "equals"
+key "escape"
+key "exclamationmark"
+key "f"
+key "f1"
+key "f10"
+key "f11"
+key "f12"
+key "f13"
+key "f14"
+key "f15"
+key "f16"
+key "f17"
+key "f18"
+key "f19"
+key "f2"
+key "f20"
+key "f21"
+key "f22"
+key "f23"
+key "f24"
+key "f25"
+key "f26"
+key "f27"
+key "f28"
+key "f29"
+key "f3"
+key "f30"
+key "f31"
+key "f32"
+key "f33"
+key "f34"
+key "f35"
+key "f4"
+key "f5"
+key "f6"
+key "f7"
+key "f8"
+key "f9"
+key "g"
+key "h"
+key "home"
+key "i"
+key "insert"
+key "intlbackslash"
+key "j"
+key "k"
+key "l"
+key "left"
+key "m"
+key "minus"
+key "mouse_left"
+key "mouse_middle"
+key "mouse_right"
+key "n"
+key "o"
+key "openbracket"
+key "opencurlybracket"
+key "p"
+key "pad_a"
+key "pad_b"
+key "pad_down"
+key "pad_lb"
+key "pad_left"
+key "pad_ls"
+key "pad_lt"
+key "pad_rb"
+key "pad_right"
+key "pad_rs"
+key "pad_rt"
+key "pad_select"
+key "pad_start"
+key "pad_up"
+key "pad_x"
+key "pad_y"
+key "pagedown"
+key "pageup"
+key "paste"
+key "period"
+key "pipe"
+key "plus"
+key "q"
+key "questionmark"
+key "quote"
+key "r"
+key "right"
+key "s"
+key "semicolon"
+key "shift"
+key "slash"
+key "space"
+key "superleft"
+key "superright"
+key "t"
+key "tab"
+key "u"
+key "up"
+key "v"
+key "w"
+key "x"
+key "y"
+key "z"
+language: current: text, read-only
+language: list(): list<text>
+language: set(code: text)
+level: add_xp(amount: num): num
+level: give_points(amount: num)
+level: load(): bool
+level: next: num, read-only
+level: points: num, read-only
+level: save()
+level: stat(name: text): num
+level: value: num, read-only
+level: xp: num, read-only
+list: clear()
+list: contains(item: any): bool
+list: copy(): list
+list: extend(other: list)
+list: first(): any
+list: index_of(item: any): num
+list: insert(index: num, item: any)
+list: is_empty(): bool
+list: join(separator: text): text
+list: last(): any
+list: len(): num
+list: pop(): any
+list: push(item: any)
+list: remove(index: num): any
+list: reverse()
+list: slice(from: num, to: num): list
+list: sort()
+map: clear()
+map: copy(): map
+map: get(key: any, default: any): any
+map: has(key: any): bool
+map: is_empty(): bool
+map: keys(): list<text>
+map: len(): num
+map: merge(other: map)
+map: remove(key: any): any
+map: values(): list
+mark "blood"
+mark "crack"
+mark "grime"
+mark "hole"
+mark "puddle"
+mark "scorch"
+mark "slash"
+menu action "back"
+menu action "continue"
+menu action "controls"
+menu action "credits"
+menu action "event"
+menu action "main_menu"
+menu action "options"
+menu action "quit"
+menu action "restart"
+menu action "resume"
+menu action "scene"
+menu action "screen"
+menu action "start"
+menu: close()
+menu: is_open: bool, read-only
+menu: open(screen: text)
+part of the HUD "bar"
+part of the HUD "bars"
+part of the HUD "boss"
+part of the HUD "crosshair"
+part of the HUD "feed"
+part of the HUD "image"
+part of the HUD "minimap"
+part of the HUD "skills"
+part of the HUD "text"
+part of the HUD "xp"
+qte: active: bool, read-only
+qte: cancel()
+qte: hold(key: text, hold: num, seconds: num, name?: text)
+qte: mash(key: text, times: num, seconds: num, name?: text)
+qte: press(key: text, seconds: num, name?: text)
+qte: progress: num, read-only
+qte: sequence(keys: list<text>, seconds: num, name?: text)
+save: clear()
+save: get(key: text, default: any): any
+save: has(key: text): bool
+save: remove(key: text)
+save: set(key: text, value: any)
+scene: add(scene: text, position?: vec3): entity
+scene: added(scene: text|entity): bool
+scene: all(): list<entity>
+scene: destroy(object: entity)
+scene: find(name: text): entity
+scene: load(scene: text)
+scene: overlap_sphere(center: vec3, radius: num, ignore?: entity|nil, mask?: num): list<entity>
+scene: path(from: vec3, to: vec3, radius?: num): list<vec3>
+scene: raycast(from: vec3, direction: vec3, distance: num, ignore?: entity|nil, mask?: num): hit
+scene: raycast_all(from: vec3, direction: vec3, distance: num, ignore?: entity|nil, mask?: num): list<hit>
+scene: set_camera(camera: entity)
+scene: spawn(shape: text, position: vec3): entity
+scene: spawn_prefab(file: text, position?: vec3): entity
+scene: tagged(tag: text): list<entity>
+screen "credits"
+screen "main"
+screen "options"
+screen "pause"
+shape "capsule"
+shape "cone"
+shape "cube"
+shape "cylinder"
+shape "plane"
+shape "sphere"
+side "left"
+side "right"
+skills: bar: list<text>, read-only
+skills: cooldown(skill: text): num
+skills: knows(skill: text): bool
+skills: learn(skill: text)
+skills: ready(skill: text): bool
+skills: reset(skill: text)
+skills: use(skill: text): bool
+slot "armor"
+slot "trinket"
+slot "weapon"
+sprite "flame"
+sprite "ring"
+sprite "smoke"
+sprite "soft"
+sprite "spark"
+sprite "star"
+talents: learn(talent: text): bool
+talents: open()
+talents: rank(talent: text): num
+text: contains(part: text): bool
+text: ends_with(part: text): bool
+text: find(part: text): num
+text: is_empty(): bool
+text: len(): num
+text: lower(): text
+text: replace(old: text, new: text): text
+text: split(separator: text): list<text>
+text: starts_with(part: text): bool
+text: sub(from: num, count: num): text
+text: trim(): text
+text: upper(): text
+time: dt: num, read-only
+time: scale: num
+time: total: num, read-only
+vec3: abs(): vec3
+vec3: clamp_length(max: num): vec3
+vec3: cross(other: vec3): vec3
+vec3: distance(to: vec3): num
+vec3: dot(other: vec3): num
+vec3: length(): num
+vec3: length_sq(): num
+vec3: lerp(to: vec3, amount: num): vec3
+vec3: normalized(): vec3
+vec3: project(onto: vec3): vec3
+vec3: reflect(normal: vec3): vec3
+vec3: x: num
+vec3: xz(): vec3
+vec3: y: num
+vec3: z: num
+video: play(file: text)
+video: playing: bool, read-only
+video: stop()
+words: E
+words: PI
+words: TAU
+words: and
+words: anim
+words: audio
+words: break
+words: continue
+words: else
+words: false
+words: fn
+words: for
+words: fx
+words: global
+words: goto
+words: hud
+words: if
+words: in
+words: input
+words: inventory
+words: let
+words: level
+words: match
+words: menu
+words: nil
+words: not
+words: on
+words: or
+words: prop
+words: qte
+words: return
+words: save
+words: scene
+words: script
+words: self
+words: skills
+words: state
+words: talents
+words: time
+words: true
+words: use
+words: var
+words: video
+words: while

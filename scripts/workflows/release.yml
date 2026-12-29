@@ -1,6 +1,7 @@
 name: Release
 
-# Builds the editor for Windows, macOS and Linux and publishes the zips as a GitHub release.
+# Builds the editor for Windows, macOS and Linux and publishes the zips, the Windows installer and
+# the Linux AppImage as a GitHub release.
 # Runs when a tag such as v0.17.0-beta is pushed, or by hand from the Actions tab.
 
 on:
@@ -11,7 +12,7 @@ on:
       tag:
         description: "Tag to release (created if it does not exist)"
         required: true
-        default: "v0.25.0-beta"
+        default: "v1.0.0-beta"
 
 permissions:
   contents: write
@@ -33,9 +34,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Linux dependencies (audio)
+      - name: Linux dependencies (audio, and squashfs for the AppImage)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev squashfs-tools
+
+      - name: NSIS, for the installer
+        if: runner.os == 'Windows'
+        shell: bash
+        run: test -e "/c/Program Files (x86)/NSIS/makensis.exe" || choco install nsis -y --no-progress
 
       - uses: Swatinem/rust-cache@v2
 
@@ -61,7 +67,10 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}
-          path: dist/*.zip
+          path: |
+            dist/*.zip
+            dist/*-setup.exe
+            dist/*.AppImage
           if-no-files-found: error
 
   publish:
@@ -80,4 +89,7 @@ jobs:
           name: Cryo Engine ${{ env.TAG }}
           prerelease: ${{ contains(env.TAG, 'beta') || contains(env.TAG, 'alpha') }}
           body_path: docs/release-notes.md
-          files: dist/*.zip
+          files: |
+            dist/*.zip
+            dist/*-setup.exe
+            dist/*.AppImage

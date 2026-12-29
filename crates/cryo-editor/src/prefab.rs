@@ -56,35 +56,39 @@ pub fn field_label(key: &str) -> String {
         "physics" => "Physics".into(),
         "script" => "Script".into(),
         "emitter" => "Particles".into(),
+        "decal" => "Decal".into(),
+        "sound" => "Sound".into(),
+        "echo" => "Echo zone".into(),
+        "area" => "Area".into(),
         "agent" => "Nav Agent".into(),
+        "nav_link" => "Jump link".into(),
         other => other.to_string(),
     }
 }
 
 #[derive(Serialize, Deserialize)]
-struct File {
+pub struct File {
+    /// The format of the file (see `format.rs`).
     cryo_prefab: u32,
     entities: Vec<Entity>,
 }
 
-pub const FORMAT: u32 = 2;
-
 /// The JSON of a prefab file.
 pub fn to_json(entities: Vec<Entity>) -> String {
-    serde_json::to_string_pretty(&File { cryo_prefab: FORMAT, entities }).unwrap_or_default()
+    serde_json::to_string_pretty(&File { cryo_prefab: crate::format::current(crate::format::PREFAB), entities }).unwrap_or_default()
 }
 
 /// The entities of a prefab as stored (links to nested prefabs still in place).
 pub fn parse(json: &str) -> Result<Vec<Entity>, String> {
-    let f: File = serde_json::from_str(json).map_err(|e| format!("invalid prefab: {e}"))?;
+    let f: File = crate::format::read(json, "cryo_prefab", crate::format::PREFAB).map_err(|e| tr!("invalid prefab: {e}", "prefab inválido: {e}"))?;
     if f.entities.is_empty() {
-        return Err("the prefab is empty".into());
+        return Err(tr!("the prefab is empty", "o prefab está vazio"));
     }
     Ok(f.entities)
 }
 
 pub fn read_raw(project: &Path, rel: &str) -> Result<Vec<Entity>, String> {
-    let json = std::fs::read_to_string(project.join(rel)).map_err(|e| format!("could not read prefab `{rel}` ({e})"))?;
+    let json = std::fs::read_to_string(project.join(rel)).map_err(|e| tr!("could not read prefab `{rel}` ({e})", "não foi possível ler o prefab `{rel}` ({e})"))?;
     parse(&json)
 }
 
@@ -97,34 +101,81 @@ pub fn load(project: &Path, rel: &str) -> Result<Vec<Entity>, String> {
 
 fn load_inner(project: &Path, rel: &str, stack: &mut Vec<String>) -> Result<Vec<Entity>, String> {
     if stack.iter().any(|s| s == rel) {
-        return Err(format!("prefab `{rel}` contains itself"));
+        return Err(tr!("prefab `{rel}` contains itself", "o prefab `{rel}` contém a si mesmo"));
     }
     if stack.len() > 8 {
-        return Err("prefabs nested more than 8 levels deep".into());
+        return Err(tr!("prefabs nested more than 8 levels deep", "prefabs dentro de prefabs em mais de 8 níveis"));
     }
-    stack.push(rel.to_string());
-    let mut ents = read_raw(project, rel)?;
-    resolve(project, &mut ents, stack)?;
-    stack.pop();
+    let mut ents = load_linked(project, rel, stack)?;
     for e in &mut ents {
         e.prefab = None;
     }
     Ok(ents)
 }
 
+/// A prefab with what is nested in it up to date, every part still linked to where it is from.
+fn load_linked(project: &Path, rel: &str, stack: &mut Vec<String>) -> Result<Vec<Entity>, String> {
+    stack.push(rel.to_string());
+    let mut ents = read_raw(project, rel)?;
+    resolve(project, &mut ents, stack)?;
+    stack.pop();
+    Ok(ents)
+}
+
+/// A prefab file to be edited by itself: its parts, the top one first.
+pub fn load_to_edit(project: &Path, rel: &str) -> Result<Vec<Entity>, String> {
+    let mut ents = load_linked(project, rel, &mut vec![])?;
+    let top = ents.iter().position(|e| e.parent.is_none()).ok_or_else(|| tr!("the prefab has no top object", "o prefab não tem objeto principal"))?;
+    ents.swap(0, top);
+    Ok(ents)
+}
+
+/// Whether a prefab is `other`, or has it inside (at any depth).
+pub fn has_inside(project: &Path, rel: &str, other: &str) -> bool {
+    let (mut todo, mut seen) = (vec![rel.to_string()], HashSet::new());
+    while let Some(file) = todo.pop() {
+        if file == other {
+            return true;
+        }
+        if seen.insert(file.clone()) {
+            let parts = read_raw(project, &file).unwrap_or_default();
+            todo.extend(instance_roots(&parts).into_iter().map(|r| r.1));
+        }
+    }
+    false
+}
+
 /// Updates the instances inside a list of entities (a prefab file being read).
 fn resolve(project: &Path, ents: &mut Vec<Entity>, stack: &mut Vec<String>) -> Result<(), String> {
     let roots: Vec<(u64, String)> = instance_roots(ents);
-    let mut next = ents.iter().map(|e| e.id).max().unwrap_or(0) + 1;
+    let mut used: HashSet<u64> = ents.iter().map(|e| e.id).collect();
     for (root, file) in roots {
+        // a missing inner prefab leaves the copy as it was saved
+        if std::fs::File::open(project.join(&file)).is_err() {
+            continue;
+        }
         match load_inner(project, &file, stack) {
-            Ok(source) => sync(ents, root, &source, &mut next),
-            // a missing inner prefab leaves the copy as it was saved
-            Err(e) if e.starts_with("could not read") => {}
+            // a part the inner prefab gained since this file was saved gets an id made from
+            // where it is, the same each time the file is read: copies in levels know it by it
+            Ok(source) => sync(ents, root, &source, &mut |key| {
+                let mut id = part_id(root, key);
+                while !used.insert(id) {
+                    id += 1;
+                }
+                id
+            }),
             Err(e) => return Err(e),
         }
     }
     Ok(())
+}
+
+/// An id far above the counted ones, from an instance's root and the part's key.
+fn part_id(root: u64, key: u64) -> u64 {
+    let mut h = root.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ key.wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+    h ^= h >> 31;
+    h = h.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    (1 << 48) | (h >> 17)
 }
 
 /// Top entities of every instance: (id, prefab file).
@@ -185,6 +236,15 @@ fn fields(e: &Entity) -> serde_json::Map<String, serde_json::Value> {
         Ok(serde_json::Value::Object(m)) => m,
         _ => Default::default(),
     }
+}
+
+/// The names of the fields that differ between two versions of an entity.
+pub fn changed_fields(a: &Entity, b: &Entity) -> Vec<String> {
+    let (a, b) = (fields(a), fields(b));
+    let mut keys: Vec<String> = a.keys().chain(b.keys()).filter(|k| !values_match(a.get(*k), b.get(*k))).cloned().collect();
+    keys.sort();
+    keys.dedup();
+    keys
 }
 
 fn own(key: &str, is_root: bool) -> bool {
@@ -278,11 +338,15 @@ pub fn refresh_overrides(ents: &mut [Entity], root: u64, source: &[Entity]) {
     let src: HashMap<u64, &Entity> = source.iter().map(|e| (e.id, e)).collect();
     let top = source.first().map(|e| e.id);
     let mut present = HashSet::new();
+    let keys: HashMap<u64, u64> = members.iter().filter_map(|&i| Some((ents[i].id, ents[i].prefab.as_ref()?.key))).collect();
     for &i in &members {
         let Some(link) = ents[i].prefab.clone() else { continue };
         present.insert(link.key);
         let Some(s) = src.get(&link.key) else { continue };
-        let d = diff(&ents[i], s, Some(link.key) == top && link.root);
+        // (joints compared by the parts they hold; one to something outside is a change)
+        let mut mine = ents[i].clone();
+        mine.remap_refs(|id| Some(keys.get(&id).copied().unwrap_or(u64::MAX)));
+        let d = diff(&mine, s, Some(link.key) == top && link.root);
         if let Some(l) = ents[i].prefab.as_mut() {
             l.overrides = d;
         }
@@ -297,7 +361,8 @@ pub fn refresh_overrides(ents: &mut [Entity], root: u64, source: &[Entity]) {
 
 /// Brings an instance up to date with its prefab: every field not overridden takes the
 /// prefab's value, parts added to the prefab appear, parts taken out of it go away.
-pub fn sync(ents: &mut Vec<Entity>, root: u64, source: &[Entity], next_id: &mut u64) {
+/// `new_id` gives the id of an added part, from its key.
+pub fn sync(ents: &mut Vec<Entity>, root: u64, source: &[Entity], new_id: &mut dyn FnMut(u64) -> u64) {
     let Some(top) = source.first() else { return };
     let members = group(ents, root);
     let Some(&ri) = members.first() else { return };
@@ -314,8 +379,17 @@ pub fn sync(ents: &mut Vec<Entity>, root: u64, source: &[Entity], next_id: &mut 
     by_key.insert(top.id, ri);
     let source_keys: HashSet<u64> = source.iter().map(|e| e.id).collect();
     let mut key_to_id: HashMap<u64, u64> = by_key.iter().map(|(k, i)| (*k, ents[*i].id)).collect();
+    // parents first, whatever the order in the file; the ids of added parts are known before
+    // anything refers to them
+    let order = parents_first(source);
+    for s in &order {
+        let has_parent = s.parent.is_some_and(|p| key_to_id.contains_key(&p));
+        if has_parent && !key_to_id.contains_key(&s.id) && !root_link.removed.contains(&s.id) {
+            key_to_id.insert(s.id, new_id(s.id));
+        }
+    }
     let mut added = vec![];
-    for s in source {
+    for s in order {
         let is_top = s.id == top.id;
         let parent = if is_top {
             None
@@ -329,7 +403,9 @@ pub fn sync(ents: &mut Vec<Entity>, root: u64, source: &[Entity], next_id: &mut 
         match by_key.get(&s.id).copied() {
             Some(i) => {
                 let link = ents[i].prefab.clone().unwrap_or_default();
-                let mut out = fields(s);
+                let mut theirs = s.clone();
+                theirs.remap_refs(|k| key_to_id.get(&k).copied());
+                let mut out = fields(&theirs);
                 let mine = fields(&ents[i]);
                 for k in OWN.iter().chain(if is_top { ROOT_OWN } else { &[] }) {
                     keep(&mut out, &mine, k);
@@ -351,36 +427,47 @@ pub fn sync(ents: &mut Vec<Entity>, root: u64, source: &[Entity], next_id: &mut 
             None if root_link.removed.contains(&s.id) => {}
             None => {
                 let mut e = s.clone();
-                e.id = *next_id;
-                *next_id += 1;
+                e.id = key_to_id[&s.id];
+                e.remap_refs(|k| key_to_id.get(&k).copied());
                 e.parent = parent;
                 e.prefab = Some(PrefabLink { file: file.clone(), key: s.id, root: false, ..Default::default() });
-                key_to_id.insert(s.id, e.id);
                 added.push(e);
             }
         }
     }
     // parts no longer in the prefab: gone, and what was put under them moves up
-    let gone: Vec<(u64, Option<u64>)> = members
+    let gone: HashMap<u64, Option<u64>> = members
         .iter()
         .filter(|&&i| i != ri)
         .filter(|&&i| ents[i].prefab.as_ref().map(|l| !source_keys.contains(&l.key)).unwrap_or(false))
         .map(|&i| (ents[i].id, ents[i].parent))
         .collect();
-    for (id, parent) in &gone {
-        for e in ents.iter_mut() {
-            if e.parent == Some(*id) {
-                e.parent = *parent;
-            }
+    for e in ents.iter_mut() {
+        while let Some(up) = e.parent.and_then(|p| gone.get(&p)) {
+            e.parent = *up;
         }
     }
-    let gone: HashSet<u64> = gone.into_iter().map(|g| g.0).collect();
-    ents.retain(|e| !gone.contains(&e.id));
+    ents.retain(|e| !gone.contains_key(&e.id));
     // new parts go right after the instance, so the Hierarchy keeps them together
     let at = ents.iter().position(|e| e.id == root).map(|i| i + 1).unwrap_or(ents.len());
     let tail = ents.split_off(at.min(ents.len()));
     ents.extend(added);
     ents.extend(tail);
+}
+
+/// The top entity and everything under it, each after its parent.
+fn parents_first(source: &[Entity]) -> Vec<&Entity> {
+    let mut children: HashMap<u64, Vec<&Entity>> = HashMap::new();
+    for e in source.iter().skip(1) {
+        children.entry(e.parent.unwrap_or(0)).or_default().push(e);
+    }
+    let mut out: Vec<&Entity> = source.first().into_iter().collect();
+    let mut i = 0;
+    while i < out.len() {
+        out.extend(children.remove(&out[i].id).unwrap_or_default());
+        i += 1;
+    }
+    out
 }
 
 /// The entities to write as a prefab file from an entity and everything under it: ids are
@@ -396,6 +483,11 @@ pub fn hierarchy(ents: &[Entity], top: u64) -> Vec<Entity> {
     }
     if let Some(first) = list.first_mut() {
         first.parent = None;
+    }
+    // a joint to something left outside has nothing to hold in the prefab
+    let ids: HashSet<u64> = list.iter().map(|e| e.id).collect();
+    for e in &mut list {
+        e.remap_refs(|id| ids.contains(&id).then_some(id));
     }
     list
 }
@@ -413,8 +505,9 @@ pub fn link_as_instance(ents: &mut [Entity], top: u64, file: &str) {
 /// keep their keys, parts added under the instance become new parts, and inner instances
 /// (nested prefabs, or the base of a variant) stay linked with their overrides.
 pub fn apply_json(project: &Path, ents: &[Entity], root: u64) -> Result<(String, String), String> {
-    let file = ents.iter().find(|e| e.id == root).and_then(|e| e.prefab.as_ref()).map(|l| l.file.clone()).ok_or("not an instance of a prefab")?;
-    let old = read_raw(project, &file)?;
+    let file = ents.iter().find(|e| e.id == root).and_then(|e| e.prefab.as_ref()).map(|l| l.file.clone()).ok_or_else(|| tr!("not an instance of a prefab", "não é uma cópia de um prefab"))?;
+    // (with the parts inner prefabs gained since, which the instance has too)
+    let old = load_linked(project, &file, &mut vec![])?;
     let old_by_id: HashMap<u64, &Entity> = old.iter().map(|e| (e.id, e)).collect();
     let mut list = hierarchy(ents, root);
     // ids in the file: a part's key, or a new number for what was added
@@ -435,6 +528,7 @@ pub fn apply_json(project: &Path, ents: &[Entity], root: u64) -> Result<(String,
         let own_part = e.prefab.as_ref().map(|l| l.file == file).unwrap_or(false);
         e.id = id_map[&e.id];
         e.parent = e.parent.and_then(|p| id_map.get(&p).copied());
+        e.remap_refs(|id| id_map.get(&id).copied());
         // a part of this prefab becomes plain again, or gets back its link to an inner prefab;
         // an instance added under this one keeps its links (to its own file)
         if own_part {
@@ -588,6 +682,17 @@ mod tests {
         assert_eq!(lamps.len(), 2);
         assert!(lamps.iter().all(|b| b.light.as_ref().unwrap().intensity == 7.0), "nested lamps follow the lamp prefab");
         assert!(lamps.iter().any(|b| b.light.as_ref().unwrap().color == [0.0, 0.0, 1.0]));
+        // without the file of an inner one, its parts stay as they were saved (in any language)
+        let (lamp_file, away) = (dir.join("prefabs/Lamp.cryoprefab"), dir.join("prefabs/away"));
+        std::fs::rename(&lamp_file, &away).unwrap();
+        for lang in crate::i18n::Lang::ALL {
+            crate::i18n::set_lang(lang);
+            let street = load(&dir, "prefabs/Street.cryoprefab").unwrap();
+            assert_eq!(street.iter().filter(|e| e.name == "Bulb").count(), 2);
+            assert!(load(&dir, "prefabs/Lamp.cryoprefab").is_err());
+        }
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+        std::fs::rename(&away, &lamp_file).unwrap();
         // a prefab cannot contain itself
         let mut loop_scene = Scene::empty();
         let x = loop_scene.place_prefab(&dir, "prefabs/Street.cryoprefab", None).unwrap()[0];
@@ -596,6 +701,145 @@ mod tests {
         ents[0].prefab = Some(PrefabLink { file: "prefabs/Street.cryoprefab".into(), key: ents[0].id, root: true, ..Default::default() });
         write(&dir, "prefabs/Street.cryoprefab", &to_json(ents));
         assert!(load(&dir, "prefabs/Street.cryoprefab").unwrap_err().contains("itself"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A trap door: a frame with a hinged door under it, and a handle on the door.
+    fn trapdoor(s: &mut Scene) -> (u64, u64) {
+        use crate::scene::{BodyKind, ColliderShape, Joint, JointKind, Physics};
+        let frame = s.add_empty("Frame");
+        let door = s.add_empty("Door");
+        s.get_mut(frame).unwrap().physics = Some(Physics::new(BodyKind::Static, ColliderShape::Box));
+        let mut p = Physics::new(BodyKind::Dynamic, ColliderShape::Box);
+        let mut j = Joint::new(JointKind::Hinge);
+        j.other = frame;
+        p.joint = Some(j);
+        let d = s.get_mut(door).unwrap();
+        d.parent = Some(frame);
+        d.physics = Some(p);
+        (frame, door)
+    }
+
+    fn joined_to(s: &Scene, id: u64) -> u64 {
+        s.get(id).unwrap().physics.as_ref().unwrap().joint.as_ref().unwrap().other
+    }
+
+    #[test]
+    fn joints_of_copies_hold_on_to_the_copy_not_the_original() {
+        let dir = project();
+        let mut s = Scene::empty();
+        for _ in 0..5 {
+            s.add_empty("Filler"); // ids in the level are not those in the prefab
+        }
+        let (frame, door) = trapdoor(&mut s);
+        // duplicated
+        let copy = s.duplicate(frame).unwrap();
+        let copy_door = s.children(Some(copy))[0];
+        assert_eq!(joined_to(&s, copy_door), copy);
+        assert_eq!(joined_to(&s, door), frame);
+        // a copy of the door alone is still on the same frame
+        let second = s.duplicate(door).unwrap();
+        assert_eq!(joined_to(&s, second), frame);
+        s.remove(second);
+        // saved as a prefab and placed
+        let file = "prefabs/Trap.cryoprefab";
+        write(&dir, file, &to_json(hierarchy(&s.entities, frame)));
+        let placed = s.place_prefab(&dir, file, None).unwrap();
+        assert_eq!(joined_to(&s, placed[1]), placed[0]);
+        // not an override, and still so after the prefab changes
+        let src = load(&dir, file).unwrap();
+        refresh_overrides(&mut s.entities, placed[0], &src);
+        assert_eq!(s.get(placed[1]).unwrap().prefab.as_ref().unwrap().overrides, Vec::<String>::new());
+        s.sync_prefabs(&dir);
+        assert_eq!(joined_to(&s, placed[1]), placed[0]);
+        // applying one copy to the prefab writes the prefab's own ids
+        s.get_mut(placed[1]).unwrap().name = "Hatch".into();
+        let (_, json) = apply_json(&dir, &s.entities, placed[0]).unwrap();
+        let ents = parse(&json).unwrap();
+        assert_eq!(ents[1].name, "Hatch");
+        assert_eq!(ents[1].physics.as_ref().unwrap().joint.as_ref().unwrap().other, ents[0].id);
+        // a door hinged on something outside the prefab: free inside the file
+        let wall = s.add_empty("Wall");
+        s.get_mut(door).unwrap().physics.as_mut().unwrap().joint.as_mut().unwrap().other = wall;
+        let ents = hierarchy(&s.entities, frame);
+        assert_eq!(ents[1].physics.as_ref().unwrap().joint.as_ref().unwrap().other, 0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn new_parts_arrive_in_any_order_and_old_ones_leave_in_a_chain() {
+        let dir = project();
+        let file = "prefabs/Tree.cryoprefab";
+        let mut src = Scene::empty();
+        let top = src.add_empty("Tree");
+        write(&dir, file, &to_json(hierarchy(&src.entities, top)));
+        let mut level = Scene::empty();
+        let inst = level.place_prefab(&dir, file, None).unwrap()[0];
+        // the prefab gains a branch with a leaf, the leaf written before the branch
+        let (branch, twig, leaf) = (src.add_empty("Branch"), src.add_empty("Twig"), src.add_empty("Leaf"));
+        src.get_mut(branch).unwrap().parent = Some(top);
+        src.get_mut(twig).unwrap().parent = Some(branch);
+        src.get_mut(leaf).unwrap().parent = Some(twig);
+        let mut ents = hierarchy(&src.entities, top);
+        ents[1..].reverse();
+        write(&dir, file, &to_json(ents));
+        level.sync_prefabs(&dir);
+        let id = |s: &Scene, n: &str| s.find_by_name(n);
+        for n in ["Branch", "Twig", "Leaf"] {
+            assert!(id(&level, n).is_some(), "{n} is missing");
+        }
+        let source = load(&dir, file).unwrap();
+        refresh_overrides(&mut level.entities, inst, &source);
+        assert!(level.get(inst).unwrap().prefab.as_ref().unwrap().removed.is_empty(), "nothing was deleted by the user");
+        // a bird put on the twig; then branch and twig are taken out of the prefab
+        let bird = level.add_empty("Bird");
+        level.get_mut(bird).unwrap().parent = id(&level, "Twig");
+        write(&dir, file, &to_json(hierarchy(&src.entities, top).into_iter().filter(|e| e.id == top).collect()));
+        level.sync_prefabs(&dir);
+        assert_eq!(id(&level, "Twig"), None);
+        assert_eq!(level.get(bird).unwrap().parent, Some(inst), "the bird is now on the tree itself");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn parts_an_inner_prefab_gained_keep_their_place_when_the_outer_one_is_applied() {
+        let dir = project();
+        let mut src = Scene::empty();
+        let top = lamp(&mut src);
+        write(&dir, "prefabs/Lamp.cryoprefab", &to_json(hierarchy(&src.entities, top)));
+        // a street with two lamps
+        let mut work = Scene::empty();
+        let street = work.add_empty("Street");
+        for _ in 0..2 {
+            let l = work.place_prefab(&dir, "prefabs/Lamp.cryoprefab", None).unwrap()[0];
+            work.get_mut(l).unwrap().parent = Some(street);
+        }
+        write(&dir, "prefabs/Street.cryoprefab", &to_json(hierarchy(&work.entities, street)));
+        let mut level = Scene::empty();
+        let inst = level.place_prefab(&dir, "prefabs/Street.cryoprefab", None).unwrap()[0];
+        // the lamp gains a cap
+        let cap = src.add_empty("Cap");
+        src.get_mut(cap).unwrap().parent = Some(top);
+        write(&dir, "prefabs/Lamp.cryoprefab", &to_json(hierarchy(&src.entities, top)));
+        level.sync_prefabs(&dir);
+        let caps = |s: &Scene| s.entities.iter().filter(|e| e.name.starts_with("Cap")).count();
+        assert_eq!(caps(&level), 2);
+        // read again, its parts have the same ids
+        let ids = || load(&dir, "prefabs/Street.cryoprefab").unwrap().iter().map(|e| e.id).collect::<Vec<_>>();
+        assert_eq!(ids(), ids());
+        // the street is changed in the level and applied
+        level.get_mut(inst).unwrap().tag = "main".into();
+        let (file, json) = apply_json(&dir, &level.entities, inst).unwrap();
+        write(&dir, &file, &json);
+        level.sync_prefabs(&dir);
+        assert_eq!(caps(&level), 2, "no cap was doubled");
+        let again = load(&dir, "prefabs/Street.cryoprefab").unwrap();
+        assert_eq!(again.iter().filter(|e| e.name.starts_with("Cap")).count(), 2);
+        // and they still follow the lamp
+        src.get_mut(cap).unwrap().tag = "metal".into();
+        write(&dir, "prefabs/Lamp.cryoprefab", &to_json(hierarchy(&src.entities, top)));
+        level.sync_prefabs(&dir);
+        assert!(level.entities.iter().filter(|e| e.name.starts_with("Cap")).all(|e| e.tag == "metal"));
         std::fs::remove_dir_all(&dir).ok();
     }
 }

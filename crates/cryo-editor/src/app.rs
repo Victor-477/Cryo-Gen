@@ -1,17 +1,27 @@
 //! Editor state, menu bar, toolbar and panel layout.
 
+#[cfg(test)]
+#[path = "app_tests.rs"]
+pub mod tests;
+#[cfg(not(test))]
+use rfd::FileDialog;
+#[cfg(test)]
+use tests::FileDialog;
 #[path = "app_extras.rs"]
 mod extras;
 
+use crate::areas::Areas;
 use crate::assets::{self, Assets};
+use crate::i18n::{self, shown};
 use crate::project;
+use crate::script_ui::ScriptEditor;
 use crate::settings::Settings;
 use crate::tutorial::{self, Focus};
 use crate::render::Renderer;
 use crate::runtime::{log, InputState, LogLevel, LogLine, Runtime};
 use crate::scene::{LightKind, Scene, Shape};
 use crate::viewport::{EditorCamera, GizmoDrag, Tool};
-use cryo_lang::{CryoError, Type, Value};
+use cryo_lang::{Type, Value};
 use eframe::egui::{self, Color32, Key, RichText};
 use egui_dock::{DockArea, DockState, NodeIndex, Style};
 use std::collections::HashMap;
@@ -40,18 +50,32 @@ pub struct Play {
     pub paused: bool,
 }
 
-#[derive(Default)]
-pub struct ScriptEditor {
-    pub path: Option<String>,
-    pub text: String,
-    pub saved: String,
-    pub error: Option<CryoError>,
+/// Where the menus and the screens of a game are drawn: over everything else of the editor. The window
+/// of an exported game already has an area for them, and what is in another layer gets nothing from
+/// the mouse, for the area is in front of it.
+pub(crate) fn over_the_game(ui: &mut egui::Ui, rect: egui::Rect, name: &str) -> egui::Ui {
+    let place = egui::UiBuilder::new().max_rect(rect);
+    let own = ui.layer_id().order == egui::Order::Foreground;
+    ui.new_child(if own { place } else { place.layer_id(egui::LayerId::new(egui::Order::Foreground, egui::Id::new(name))) })
 }
 
-impl ScriptEditor {
-    pub fn dirty(&self) -> bool {
-        self.text != self.saved
+impl Play {
+    /// A game that runs in another computer, and is only shown here.
+    pub fn watching(scene: &Scene, rt: Runtime) -> Play {
+        Play { backup: scene.clone(), backup_selected: None, rt, paused: false }
     }
+}
+
+/// Something asked for that replaces the open scene or script.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Pending {
+    Scene(String),
+    NewScene,
+    CloseScript(String),
+    /// Back from a prefab opened by itself.
+    LeavePrefab,
+    Project(PathBuf),
+    Quit,
 }
 
 pub struct PropCache {
@@ -63,7 +87,20 @@ pub struct State {
     pub project_dir: PathBuf,
     pub scene_path: String,
     pub scene: Scene,
+    /// The main selected object; `selection()` gives all of them (see `select.rs`).
     pub selected: Option<u64>,
+    pub others: crate::select::Others,
+    /// What was open before the prefabs being edited by themselves, the scene first.
+    pub behind: Vec<crate::prefab_edit::Behind>,
+    pub autosaved: crate::autosave::Autosave,
+    /// Where the rectangle that selects objects began, in the Scene.
+    pub marquee: Option<egui::Pos2>,
+    /// The decal that is following the pointer.
+    pub placing: Option<crate::decal_ui::Placing>,
+    /// The sound that is being heard in the Inspector.
+    pub trying: Option<crate::sound::Trying>,
+    /// The steps of the gizmo as they are in the settings file.
+    snap_saved: crate::settings::SnapSteps,
     pub renderer: Option<Arc<Mutex<Renderer>>>,
     pub render_error: Option<String>,
     pub cam: EditorCamera,
@@ -72,9 +109,12 @@ pub struct State {
     pub play: Option<Play>,
     pub input: InputState,
     /// Gamepads, the controls of the project (with the player's changes) and how they resolve.
-    pads: crate::input::Gamepads,
+    pub pads: crate::input::Gamepads,
+    /// The gamepads in this frame, and all of them as one.
+    pad_places: Vec<crate::input::Pad>,
     pad: crate::input::Pad,
-    resolver: crate::input::Resolver,
+    /// What each player presses.
+    resolvers: [crate::input::Resolver; crate::input::PLAYERS],
     pub bindings: Vec<crate::input::Binding>,
     bindings_for: PathBuf,
     /// What was pressed this frame before bindings (for the Controls menu).
@@ -86,18 +126,22 @@ pub struct State {
     /// The game is holding the mouse pointer (first-person cameras).
     pub mouse_grabbed: bool,
     pub logs: Vec<LogLine>,
-    undo: Vec<String>,
-    redo: Vec<String>,
-    last_scene: Scene,
-    last_json: String,
-    saved_json: String,
+    pub history: crate::history::History,
     pub editor: ScriptEditor,
     pub browser_dir: String,
+    /// The last item clicked in Content.
+    pub browser_clicked: String,
     pub prop_cache: HashMap<String, PropCache>,
     pub focus_tab: Option<Tab>,
     pub show_about: bool,
     /// Edit Mesh mode, when active.
     pub mesh_edit: Option<crate::meshmode::MeshSession>,
+    pub terrain_edit: Option<crate::terrain_mode::TerrainSession>,
+    /// Where the panel of that mode is, for the brush to stay out of it.
+    pub terrain_panel_rect: Option<egui::Rect>,
+    pub terrains: crate::terrain_mode::Watched,
+    pub area_views: crate::area_ui::Views,
+    pub show_areas: bool,
     pub timeline: crate::timeline::TimelineState,
     pub settings: Settings,
     /// Tutorial list window.
@@ -129,15 +173,23 @@ pub struct State {
     /// A level loading behind the loading screen: (scene still to load, since when, tip).
     loading: Option<(Option<String>, std::time::Instant, String)>,
     loading_frames: u32,
+    /// How much of the areas that are coming the card still has to get, and for how many frames it
+    /// got nothing.
+    area_wait: (usize, u32),
     /// The scene the game started with, and the one running now.
     first_scene: String,
-    running_scene: String,
+    pub running_scene: String,
     pub show_menus_editor: bool,
+    pub project_window: crate::project_ui::ProjectWindow,
     /// The game's HUD (hud.json) and the element picked in its editor.
     pub hud: crate::hud::Hud,
     hud_for: PathBuf,
     hud_sel: usize,
     pub show_hud_editor: bool,
+    pub texts: crate::texts_ui::GameTexts,
+    pub updates: crate::updates::Updates,
+    /// The other computers that play this game.
+    pub online: Option<crate::online::Online>,
     /// The RPG data being edited (Game > RPG).
     rpg_edit: crate::rpg::Rpg,
     rpg_edit_for: PathBuf,
@@ -152,25 +204,36 @@ pub struct State {
     pub editor_fx: crate::fx::Particles,
     /// The materials / UV / booleans panel of Edit Mesh mode is open.
     pub show_mesh_panel: bool,
+    /// The UV window of Edit Mesh mode.
+    pub uv: crate::uv_ui::View,
     /// The Animator graph window, when open.
     pub anim_graph: Option<crate::anim_ui::GraphUi>,
     /// The walkable area baked in the editor (Scene settings > Navigation), and whether it is drawn.
-    pub nav_preview: Option<std::sync::Arc<crate::navmesh::NavMesh>>,
-    pub show_nav: bool,
+    pub nav: crate::nav_ui::View,
     /// Breakpoints of the scripts (lines from 1), by file.
-    pub breakpoints: HashMap<String, std::collections::BTreeSet<usize>>,
+    pub breakpoints: crate::runtime::Breakpoints,
     /// The debugger window is showing a breakpoint, and which recorded step.
     pub debug_open: bool,
     pub debug_step: usize,
     /// The script editor scrolls to show this line (the debugger's).
     pub scroll_to_line: Option<usize>,
+    /// The open scripts that are behind `editor`, and all of them in the order of their tabs.
+    pub scripts: Vec<ScriptEditor>,
+    pub script_tabs: Vec<String>,
+    pub code: crate::script_ui::Code,
+    pub find_all: crate::find::FindAll,
     /// The debugger step the editor last scrolled to.
     pub debug_scrolled: Option<usize>,
+    /// When the running game last looked for new versions of its scripts.
+    pub reloaded: Option<Instant>,
     pub show_profiler: bool,
     /// Prefabs as the scene's copies were last updated from them.
     pub prefabs: crate::prefab_ui::PrefabCache,
     /// Objects drawn and their triangles in the last frame, and the time spent preparing them.
-    pub draw_stats: (usize, usize),
+    /// What the graphics card was asked to draw in the last frame.
+    pub drawn: crate::render::DrawStats,
+    /// Objects of the last picture of the game.
+    pub objects_drawn: usize,
     pub render_cpu_ms: f32,
     /// Texture memory on the graphics card: (plain bytes, compressed bytes, textures).
     pub tex_mem: (usize, usize, usize),
@@ -182,6 +245,10 @@ pub struct State {
     pub toolbar_rect: egui::Rect,
     pub menu_rect: egui::Rect,
     pub show_grid: bool,
+    /// Waiting for the answer to "save the changes?".
+    pub pending: Option<Pending>,
+    /// The editor may close: nothing is left to save, or the user said to.
+    pub quit_now: bool,
     pub assets: Assets,
     /// Exported game: no editor, only the game screen.
     /// The frame of the video cutscene on screen: (file, frame number, picture).
@@ -192,6 +259,126 @@ pub struct State {
 }
 
 impl State {
+    /// The editor (or the game) before anything is opened, without a window to draw in.
+    pub fn new(project_dir: PathBuf, game_only: bool, settings: Settings) -> State {
+        State {
+            assets: Assets::new(project_dir.clone()),
+            film_tex: None,
+            game_only,
+            vsync_off: BENCH_SECONDS.get().is_some() || settings.fps() == 0,
+            project_dir,
+            scene_path: format!("scenes/Principal.{}", project::SCENE_EXT),
+            scene: Scene::default_scene(),
+            selected: None,
+            others: Default::default(),
+            behind: vec![],
+            autosaved: Default::default(),
+            marquee: None,
+            placing: None,
+            trying: None,
+            snap_saved: settings.snap,
+            renderer: None,
+            render_error: None,
+            cam: EditorCamera::default(),
+            tool: Tool::Move,
+            drag: None,
+            play: None,
+            input: InputState::default(),
+            pads: crate::input::Gamepads::new(),
+            pad_places: vec![],
+            pad: Default::default(),
+            resolvers: Default::default(),
+            bindings: vec![],
+            bindings_for: PathBuf::new(),
+            raw_pressed: Default::default(),
+            raw_held: Default::default(),
+            show_controls: false,
+            rebinding: None,
+            mouse_grabbed: false,
+            pause_menu: false,
+            menus: crate::menus::Menus::default(),
+            menus_for: PathBuf::new(),
+            menu_screen: None,
+            menu_back: crate::menus::Screen::Main,
+            menu_focus: 0,
+            menu_confirm_from: 0,
+            menu_focus_memory: vec![],
+            menu_tex: Default::default(),
+            menu_opened: std::time::Instant::now(),
+            menu_confirm: None,
+            menu_fonts: Default::default(),
+            frame_count: 0,
+            loading: None,
+            loading_frames: 0,
+            area_wait: (0, 0),
+            first_scene: String::new(),
+            running_scene: String::new(),
+            show_menus_editor: false,
+            project_window: Default::default(),
+            hud: crate::hud::Hud::default(),
+            hud_for: PathBuf::new(),
+            hud_sel: 0,
+            show_hud_editor: false,
+            texts: Default::default(),
+            updates: Default::default(),
+            online: None,
+            rpg_edit: crate::rpg::Rpg::default(),
+            rpg_edit_for: PathBuf::new(),
+            show_rpg_editor: false,
+            rpg_page: None,
+            rpg_focus: 0,
+            rpg_pick: None,
+            rpg_carry: None,
+            icon_tex: HashMap::new(),
+            editor_fx: crate::fx::Particles::default(),
+            show_mesh_panel: true,
+            uv: Default::default(),
+            anim_graph: None,
+            nav: Default::default(),
+            breakpoints: HashMap::new(),
+            debug_open: false,
+            debug_step: 0,
+            scroll_to_line: None,
+            scripts: vec![],
+            script_tabs: vec![],
+            code: Default::default(),
+            find_all: Default::default(),
+            debug_scrolled: None,
+            reloaded: None,
+            show_profiler: false,
+            prefabs: Default::default(),
+            drawn: Default::default(),
+            objects_drawn: 0,
+            render_cpu_ms: 0.0,
+            tex_mem: (0, 0, 0),
+            preview_fx: true,
+            logs: vec![],
+            history: Default::default(),
+            editor: ScriptEditor::default(),
+            browser_dir: String::new(),
+            browser_clicked: String::new(),
+            prop_cache: HashMap::new(),
+            focus_tab: None,
+            show_about: false,
+            mesh_edit: None,
+            terrain_edit: None,
+            terrain_panel_rect: None,
+            terrains: Default::default(),
+            area_views: Default::default(),
+            show_areas: true,
+            timeline: Default::default(),
+            settings,
+            show_tutorials: false,
+            tutorial: None,
+            tab_rects: HashMap::new(),
+            toolbar_rect: egui::Rect::NOTHING,
+            menu_rect: egui::Rect::NOTHING,
+            show_grid: true,
+            pending: None,
+            quit_now: false,
+        }
+    }
+
     pub fn info(&mut self, text: impl Into<String>) {
         log(&mut self.logs, LogLevel::Info, text);
     }
@@ -205,34 +392,34 @@ impl State {
     }
 
     pub fn scene_dirty(&self) -> bool {
-        !self.playing() && self.last_json != self.saved_json
+        !self.playing() && self.history.dirty()
     }
 
     fn reset_history(&mut self) {
-        self.last_scene = self.scene.clone();
-        self.last_json = self.scene.to_json();
-        self.saved_json = self.last_json.clone();
-        self.undo.clear();
-        self.redo.clear();
+        self.history.reset(&self.scene, true);
     }
 
-    pub fn load_scene(&mut self, rel: &str) {
+    /// Opens a scene of the project. False if it could not be read (the open one stays).
+    pub fn load_scene(&mut self, rel: &str) -> bool {
         if self.playing() {
-            return;
+            return false;
         }
+        self.leave_preview();
         let path = self.project_dir.join(rel);
         match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|s| Scene::from_json(&s)) {
             Ok(scene) => {
                 self.scene = scene;
                 self.scene_path = rel.to_string();
                 self.selected = None;
-                if !self.game_only {
-                    self.sync_prefabs_on_open();
-                }
+                self.sync_prefabs_on_open();
                 self.reset_history();
                 self.info(tr!("Scene opened: {rel}", "Cena aberta: {rel}"));
+                true
             }
-            Err(e) => self.error(tr!("Could not open {rel}: {e}", "Não foi possível abrir {rel}: {e}")),
+            Err(e) => {
+                self.error(tr!("Could not open {rel}: {e}", "Não foi possível abrir {rel}: {e}"));
+                false
+            }
         }
     }
 
@@ -241,6 +428,14 @@ impl State {
             self.info(tr!("Stop the game before saving the scene.", "Pare o jogo antes de salvar a cena."));
             return;
         }
+        self.save_terrain();
+        if self.editing_prefab() {
+            return self.save_open_prefab();
+        }
+        self.at_rest(State::write_scene);
+    }
+
+    fn write_scene(&mut self) {
         // remember what each prefab copy changed, for when its prefab changes later
         self.refresh_prefab_overrides();
         let json = self.scene.to_json();
@@ -248,14 +443,135 @@ impl State {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).ok();
         }
-        match std::fs::write(&path, &json) {
+        match project::write_atomic(&path, &json) {
             Ok(()) => {
-                self.saved_json = json.clone();
-                self.last_json = json;
-                self.last_scene = self.scene.clone();
+                self.history.record(&self.scene);
+                self.history.mark_saved();
                 self.info(tr!("Scene saved: {}", "Cena salva: {}", self.scene_path));
             }
             Err(e) => self.error(tr!("Error saving the scene: {e}", "Erro ao salvar a cena: {e}")),
+        }
+    }
+
+    /// What would be lost if the editor let go of the open scene and script, by name.
+    pub fn unsaved(&self, what: &Pending) -> Vec<String> {
+        let mut out = vec![];
+        if let Pending::CloseScript(file) = what {
+            out.extend(self.dirty_scripts().into_iter().filter(|f| f == file));
+            return out;
+        }
+        // while the game runs, the scene waiting behind it counts
+        if self.history.dirty() {
+            out.push(self.scene_path.clone());
+        }
+        if !matches!(what, Pending::LeavePrefab) {
+            out.extend(self.behind.iter().rev().filter(|b| b.history.dirty()).map(|b| b.scene_path.clone()));
+        }
+        if !matches!(what, Pending::Scene(_) | Pending::NewScene | Pending::LeavePrefab) {
+            out.extend(self.dirty_scripts());
+        }
+        out
+    }
+
+    /// Does something that replaces the open scene or script, asking first when that would
+    /// throw away work that was not saved.
+    pub fn ask(&mut self, what: Pending) {
+        if self.game_only {
+            return self.go_on(what);
+        }
+        if !matches!(what, Pending::CloseScript(_)) && !self.playing() {
+            // the mesh being edited is saved as when leaving Edit Mesh mode in any other way
+            self.leave_modes();
+            self.note_changes();
+        }
+        if self.unsaved(&what).is_empty() {
+            self.go_on(what);
+        } else {
+            self.pending = Some(what);
+        }
+    }
+
+    fn go_on(&mut self, what: Pending) {
+        if matches!(what, Pending::Scene(_) | Pending::NewScene | Pending::Project(_)) {
+            self.leave_prefabs(false);
+        }
+        match what {
+            Pending::LeavePrefab => self.leave_prefab(),
+            Pending::Scene(rel) => {
+                self.load_scene(&rel);
+            }
+            Pending::NewScene => self.new_scene(),
+            Pending::CloseScript(rel) => self.drop_script(&rel),
+            Pending::Project(dir) => self.open_project(dir),
+            Pending::Quit => {
+                self.forget_autosave();
+                self.quit_now = true;
+            }
+        }
+    }
+
+    /// The answer to "save the changes?": `Some(true)` saves, `Some(false)` does not, `None`
+    /// stays where it was.
+    pub fn answer_pending(&mut self, answer: Option<bool>) {
+        let Some(what) = self.pending.take() else { return };
+        match answer {
+            None => return,
+            Some(true) => {
+                match &what {
+                    Pending::Scene(_) | Pending::NewScene | Pending::LeavePrefab => {}
+                    Pending::CloseScript(file) => self.save_one_script(file),
+                    _ => self.save_scripts(),
+                }
+                if !matches!(what, Pending::CloseScript(_)) {
+                    self.stop_play();
+                    if what == Pending::LeavePrefab || self.leave_prefabs(true) {
+                        if self.history.dirty() {
+                            self.save_scene();
+                        }
+                    }
+                }
+                // something could not be written (the Console says what): nothing is thrown away
+                if !self.unsaved(&what).is_empty() {
+                    self.focus_tab = Some(Tab::Console);
+                    return;
+                }
+            }
+            Some(false) => {}
+        }
+        self.go_on(what);
+    }
+
+    /// "Save the changes?", over everything else.
+    pub fn pending_ui(&mut self, ctx: &egui::Context) {
+        let Some(what) = &self.pending else { return };
+        let files = self.unsaved(what);
+        let mut answer: Option<Option<bool>> = None;
+        let modal = egui::Modal::new(egui::Id::new("unsaved")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.heading(tr!("Save the changes?", "Salvar as alterações?"));
+            ui.add_space(4.0);
+            ui.label(tr!("Without saving, what changed here is lost:", "Sem salvar, o que mudou aqui se perde:"));
+            for f in &files {
+                ui.label(RichText::new(format!("• {f}")).strong());
+            }
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.button(RichText::new(tr!("Save", "Salvar")).strong()).clicked() {
+                    answer = Some(Some(true));
+                }
+                if ui.button(tr!("Don't save", "Não salvar")).clicked() {
+                    answer = Some(Some(false));
+                }
+                if ui.button(tr!("Cancel", "Cancelar")).clicked() {
+                    answer = Some(None);
+                }
+            });
+        });
+        if modal.should_close() {
+            answer = Some(None);
+        }
+        if let Some(a) = answer {
+            self.answer_pending(a);
         }
     }
 
@@ -265,54 +581,20 @@ impl State {
         }
         let mut i = 1;
         let rel = loop {
-            let rel = format!("scenes/Cena{i}.{}", project::SCENE_EXT);
+            let rel = format!("scenes/{}{i}.{}", tr!("Scene", "Cena"), project::SCENE_EXT);
             if !self.project_dir.join(&rel).exists() {
                 break rel;
             }
             i += 1;
         };
+        self.leave_preview();
         self.scene = Scene::default_scene();
         // new scenes use the Rapier physics (stable stacks, joints, character controller)
         self.scene.physics_engine = crate::scene::PhysicsEngine::Rapier;
         self.scene_path = rel;
         self.selected = None;
-        self.reset_history();
-        self.saved_json.clear(); // not on disk yet
+        self.history.reset(&self.scene, false); // not on disk yet
         self.info(tr!("New scene created (save it with Ctrl+S).", "Nova cena criada (salve com Ctrl+S)."));
-    }
-
-    pub fn open_script(&mut self, rel: &str) {
-        match std::fs::read_to_string(self.project_dir.join(rel)) {
-            Ok(text) => {
-                self.editor.error = match cryo_lang::parse(&text) {
-                    Ok(script) => cryo_lang::validate(&script).into_iter().next(),
-                    Err(e) => Some(e),
-                };
-                self.editor.saved = text.clone();
-                self.editor.text = text;
-                self.editor.path = Some(rel.to_string());
-                self.focus_tab = Some(Tab::Script);
-            }
-            Err(e) => self.error(tr!("Could not open {rel}: {e}", "Não foi possível abrir {rel}: {e}")),
-        }
-    }
-
-    pub fn save_script(&mut self) {
-        let Some(rel) = self.editor.path.clone() else { return };
-        match std::fs::write(self.project_dir.join(&rel), &self.editor.text) {
-            Ok(()) => {
-                self.editor.saved = self.editor.text.clone();
-                self.prop_cache.remove(&rel);
-                match &self.editor.error {
-                    None => self.info(tr!("Script saved: {rel}", "Script salvo: {rel}")),
-                    Some(e) => {
-                        let msg = tr!("{rel} saved with an error, {e}", "{rel} salvo com erro, {e}");
-                        log(&mut self.logs, LogLevel::Warn, msg);
-                    }
-                }
-            }
-            Err(e) => self.error(tr!("Error saving {rel}: {e}", "Erro ao salvar {rel}: {e}")),
-        }
     }
 
     /// Imports external files into the project (models, textures, sounds).
@@ -339,7 +621,7 @@ impl State {
     }
 
     pub fn import_video_dialog(&mut self) {
-        let picked = rfd::FileDialog::new()
+        let picked = FileDialog::new()
             .set_title(tr!("Import a video cutscene", "Importar um vídeo de cutscene"))
             .add_filter(tr!("Videos", "Vídeos"), crate::video::SOURCE_EXTS)
             .pick_files();
@@ -396,7 +678,10 @@ impl State {
     }
 
     pub fn import_paths(&mut self, paths: &[PathBuf]) {
-        for src in paths {
+        // what only has clips comes after the characters that may want them
+        let (clips, others): (Vec<&PathBuf>, Vec<&PathBuf>) = paths.iter().partition(|p| crate::clips::only_clips(p));
+        let mut of_clips = vec![];
+        for src in others.into_iter().chain(clips) {
             // videos are converted, not copied
             let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
             if crate::video::SOURCE_EXTS.contains(&ext.as_str()) {
@@ -408,7 +693,9 @@ impl State {
                     self.assets.invalidate(&rel);
                     self.browser_dir = rel.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default();
                     let ext = assets::ext_of(&rel);
-                    if assets::MODEL_EXTS.contains(&ext.as_str()) {
+                    if crate::clips::is_clip(&self.project_dir, &rel) {
+                        of_clips.push(rel);
+                    } else if assets::MODEL_EXTS.contains(&ext.as_str()) {
                         match self.assets.model(&rel) {
                             Some(m) => {
                                 self.info(tr!("Model imported: {rel} ({} triangles)", "Modelo importado: {rel} ({} triângulos)", m.triangles));
@@ -428,6 +715,7 @@ impl State {
                 Err(e) => self.error(tr!("Import: {e}", "Importação: {e}")),
             }
         }
+        self.use_clips(&of_clips);
     }
 
     pub fn import_dialog(&mut self) {
@@ -437,7 +725,7 @@ impl State {
             .chain(assets::SOUND_EXTS)
             .copied()
             .collect();
-        let picked = rfd::FileDialog::new()
+        let picked = FileDialog::new()
             .set_title(tr!("Import into the project", "Importar para o projeto"))
             .add_filter(tr!("Everything Cryo can import", "Tudo que a Cryo importa"), &all)
             .add_filter(tr!("3D models (.obj, .gltf, .glb, .fbx)", "Modelos 3D (.obj, .gltf, .glb, .fbx)"), assets::MODEL_EXTS)
@@ -478,43 +766,6 @@ impl State {
         }
     }
 
-    pub fn export_dialog(&mut self) {
-        self.export_with(false);
-    }
-
-    /// `other_system`: first asks for the engine program of the system to export for.
-    pub fn export_with(&mut self, other_system: bool) {
-        if self.scene_dirty() {
-            self.save_scene();
-        }
-        let runtime = if other_system {
-            let picked = rfd::FileDialog::new()
-                .set_title(tr!(
-                    "Choose the `cryo` program downloaded for the other system (cryo.exe, or cryo from the Linux or macOS download)",
-                    "Escolha o programa `cryo` baixado para o outro sistema (cryo.exe, ou cryo do download de Linux ou macOS)"
-                ))
-                .pick_file();
-            match picked {
-                Some(p) => Some(p),
-                None => return,
-            }
-        } else {
-            None
-        };
-        let Some(dest) = rfd::FileDialog::new().set_title(tr!("Choose where to save the exported game", "Escolha onde salvar o jogo exportado")).pick_folder()
-        else {
-            return;
-        };
-        let title = self.project_dir.file_name().and_then(|n| n.to_str()).unwrap_or("Game").to_string();
-        match project::export_game_with(&self.project_dir, &self.scene_path, &title, &dest, runtime.as_deref()) {
-            Ok(out) => {
-                self.info(tr!("Game exported: {}", "Jogo exportado: {}", out.display()));
-                self.focus_tab = Some(Tab::Console);
-            }
-            Err(e) => self.error(e),
-        }
-    }
-
     /// Keeps the bounding box saved in the scene equal to the model on disk and reports loading errors.
     fn sync_assets(&mut self) {
         let paths: Vec<(u64, String)> = self
@@ -540,53 +791,62 @@ impl State {
     /// Switches the editor to another project folder (an empty folder gets the example game).
     pub fn open_project(&mut self, dir: PathBuf) {
         self.stop_play();
+        self.leave_modes();
         let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
         match project::ensure_project(&dir) {
             Ok(scene) => {
+                self.forget_autosave();
                 self.project_dir = dir.clone();
                 self.assets = Assets::new(dir.clone());
-                self.editor = ScriptEditor::default();
+                self.area_views = Default::default();
+                self.close_all_scripts();
                 self.browser_dir.clear();
                 self.prop_cache.clear();
-                self.load_scene(&scene);
+                self.breakpoints.clear();
+                self.timeline = Default::default();
+                if !self.load_scene(&scene) {
+                    // the scene of the other project must not stay open: saving would write it here
+                    self.new_scene();
+                }
                 self.settings.last_project = Some(dir.to_string_lossy().to_string());
                 self.settings.save();
                 self.info(tr!("Project opened: {}", "Projeto aberto: {}", dir.display()));
+                self.look_for_autosave();
             }
             Err(e) => self.error(e),
         }
     }
 
-    /// Creates the Ashen Keep example game in a folder chosen by the user and opens it.
     /// Creates the Outpost Kestrel example game in a folder chosen by the user and opens it.
     pub fn new_outpost_dialog(&mut self) {
-        let picked = rfd::FileDialog::new()
+        let picked = FileDialog::new()
             .set_title(tr!("Choose an empty folder for the Outpost Kestrel example", "Escolha uma pasta vazia para o exemplo Outpost Kestrel"))
             .pick_folder();
         let Some(dir) = picked else { return };
         match crate::outpost::create(&dir) {
-            Ok(_) => self.open_project(dir),
+            Ok(_) => self.ask(Pending::Project(dir)),
             Err(e) => self.error(e),
         }
     }
 
+    /// Creates the Ashen Keep example game in a folder chosen by the user and opens it.
     pub fn new_ashen_dialog(&mut self) {
-        let picked = rfd::FileDialog::new()
+        let picked = FileDialog::new()
             .set_title(tr!("Choose an empty folder for the Ashen Keep example", "Escolha uma pasta vazia para o exemplo Ashen Keep"))
             .pick_folder();
         let Some(dir) = picked else { return };
         match crate::ashen::create(&dir) {
-            Ok(_) => self.open_project(dir),
+            Ok(_) => self.ask(Pending::Project(dir)),
             Err(e) => self.error(e),
         }
     }
 
     pub fn open_project_dialog(&mut self) {
-        let picked = rfd::FileDialog::new()
+        let picked = FileDialog::new()
             .set_title(tr!("Choose a project folder (an empty folder becomes a new project)", "Escolha a pasta do projeto (uma pasta vazia vira um projeto novo)"))
             .pick_folder();
         if let Some(dir) = picked {
-            self.open_project(dir);
+            self.ask(Pending::Project(dir));
         }
     }
 
@@ -594,6 +854,7 @@ impl State {
         crate::i18n::set_lang(lang);
         self.settings.language = lang.code().to_string();
         self.settings.save();
+        self.check_script(); // (what is wrong in it is told in the new language)
     }
 
     pub fn start_tutorial(&mut self, id: &'static str) {
@@ -613,7 +874,7 @@ impl State {
 
     /// Tutorial list, the running tutorial's card and the highlight around what it talks about.
     /// Files of the project with these extensions, for the pickers of the Menus window.
-    fn project_files(&self, exts: &[&str]) -> Vec<String> {
+    pub fn project_files(&self, exts: &[&str]) -> Vec<String> {
         let mut out: Vec<String> = exts.iter().flat_map(|e| crate::project::list_files(&self.project_dir, e)).filter(|f| !f.starts_with("export")).collect();
         out.sort();
         out
@@ -833,6 +1094,7 @@ impl State {
                             ui.label(tr!("Built-in parts of the Options screen", "Partes prontas da tela de Opções"));
                             let os = &mut m.options_screen;
                             ui.horizontal_wrapped(|ui| {
+                                ui.checkbox(&mut os.language, tr!("Language", "Idioma")).on_hover_text(tr!("Appears when the game has a translation (File > Texts and languages)", "Aparece quando o jogo tem tradução (Arquivo > Textos e idiomas)"));
                                 ui.checkbox(&mut os.graphics, tr!("Graphics", "Gráficos"));
                                 ui.checkbox(&mut os.frame_rate, tr!("Frame rate", "FPS"));
                                 ui.checkbox(&mut os.volume, tr!("Volume", "Volume"));
@@ -864,20 +1126,17 @@ impl State {
                                     ui.horizontal(|ui| match o.kind.as_str() {
                                         "slider" => {
                                             ui.label(RichText::new(tr!("from", "de")).small());
-                                            ui.add(egui::DragValue::new(&mut o.min).speed(0.1));
+                                            ui.add(crate::panels::num(&mut o.min).speed(0.1));
                                             ui.label(RichText::new(tr!("to", "até")).small());
-                                            ui.add(egui::DragValue::new(&mut o.max).speed(0.1));
+                                            ui.add(crate::panels::num(&mut o.max).speed(0.1));
                                             ui.label(RichText::new(tr!("step", "passo")).small());
-                                            ui.add(egui::DragValue::new(&mut o.step).speed(0.01).range(0.0..=100.0));
+                                            ui.add(crate::panels::num(&mut o.step).speed(0.01).range(0.0..=100.0));
                                             ui.label(RichText::new(tr!("start", "início")).small());
-                                            ui.add(egui::DragValue::new(&mut o.default).speed(0.1));
+                                            ui.add(crate::panels::num(&mut o.default).speed(0.1));
                                         }
                                         "choice" => {
-                                            let mut text = o.choices.join(", ");
                                             ui.label(RichText::new(tr!("choices:", "escolhas:")).small());
-                                            if ui.add(egui::TextEdit::singleline(&mut text).desired_width(200.0).hint_text("Easy, Normal, Hard")).changed() {
-                                                o.choices = text.split(',').map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect();
-                                            }
+                                            list_edit(ui, ("opt_choices", i), &mut o.choices, ListSep::Comma, |t| t.desired_width(200.0).hint_text("Easy, Normal, Hard"));
                                             let mut d = o.default.max(0.0) as usize;
                                             egui::ComboBox::from_id_salt(("opt_def", i)).width(90.0).selected_text(o.choices.get(d).cloned().unwrap_or_default()).show_ui(ui, |ui| {
                                                 for (n, c) in o.choices.iter().enumerate() {
@@ -916,10 +1175,7 @@ impl State {
                                 ui.end_row();
                             });
                             ui.label(tr!("Tips (one per line, one shown at random)", "Dicas (uma por linha, uma aparece por vez)"));
-                            let mut text = l.tips.join("\n");
-                            if ui.add(egui::TextEdit::multiline(&mut text).desired_rows(5).desired_width(f32::INFINITY)).changed() {
-                                l.tips = text.lines().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
-                            }
+                            list_edit(ui, "loading_tips", &mut l.tips, ListSep::Line, |t| t.desired_rows(5).desired_width(f32::INFINITY));
                         }
                         _ => {
                             let st = &mut m.style;
@@ -1058,7 +1314,7 @@ impl State {
         }
     }
 
-    /// Volume sliders (all, music, effects), kept in the user's settings.
+    /// Volume sliders (of everything and of each channel), kept in the user's settings.
     pub fn volume_choice(&mut self, ui: &mut egui::Ui) {
         ui.label(tr!("Volume", "Volume"));
         let mut changed = false;
@@ -1067,6 +1323,8 @@ impl State {
                 (tr!("All", "Geral"), &mut self.settings.volume_master),
                 (tr!("Music", "Música"), &mut self.settings.volume_music),
                 (tr!("Effects", "Efeitos"), &mut self.settings.volume_effects),
+                (tr!("Voices", "Vozes"), &mut self.settings.volume_voices),
+                (tr!("Ambience", "Ambiente"), &mut self.settings.volume_ambience),
             ] {
                 ui.label(name);
                 let mut pct = (v.unwrap_or(1.0) * 100.0).round();
@@ -1094,7 +1352,7 @@ impl State {
                 i.events
                     .iter()
                     .filter_map(|e| match e {
-                        egui::Event::Key { key, pressed: true, repeat: false, .. } => Some(key.name().to_lowercase()),
+                        egui::Event::Key { key, pressed: true, repeat: false, .. } => Some(crate::input::key_name(key.name())),
                         egui::Event::PointerButton { button: egui::PointerButton::Secondary, pressed: true, .. } => Some("mouse_right".into()),
                         _ => None,
                     })
@@ -1129,14 +1387,16 @@ impl State {
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .show(ctx, |ui| {
-                match &self.pad.name {
-                    Some(n) => ui.label(RichText::new(tr!("Gamepad: {n}", "Controle: {n}")).small()),
-                    None => ui.label(RichText::new(tr!("No gamepad connected.", "Nenhum controle conectado.")).small().weak()),
-                };
+                for n in self.pad_places.iter().filter_map(|p| p.name.as_ref()) {
+                    ui.label(RichText::new(tr!("Gamepad: {n}", "Controle: {n}")).small());
+                }
+                if self.pad.name.is_none() {
+                    ui.label(RichText::new(tr!("No gamepad connected.", "Nenhum controle conectado.")).small().weak());
+                }
                 ui.add_space(4.0);
                 egui::Grid::new("controls").num_columns(3).striped(true).show(ui, |ui| {
                     for (i, b) in self.bindings.iter().enumerate() {
-                        ui.label(if b.label.is_empty() { b.name.clone() } else { b.label.clone() });
+                        ui.label(shown(if b.label.is_empty() { &b.name } else { &b.label }));
                         for pad in [false, true] {
                             let current = b.inputs.iter().find(|x| x.starts_with("pad_") == pad).map(|x| crate::input::label(x)).unwrap_or_else(|| "—".into());
                             let waiting = self.rebinding == Some((i, pad));
@@ -1199,6 +1459,20 @@ impl State {
         .on_hover_text(tr!(
             "On Retina and 4K screens the 3D picture can be drawn smaller and enlarged (faster). 100% is the sharpest.",
             "Em telas Retina e 4K a imagem 3D pode ser desenhada menor e ampliada (mais rápido). 100% é o mais nítido."
+        ));
+        ui.label(tr!("Smooth edges", "Bordas suaves"));
+        ui.horizontal(|ui| {
+            for (code, name) in [("", tr!("Auto", "Automáticas")), ("taa", "TAA".to_string()), ("msaa", "MSAA".to_string())] {
+                if ui.selectable_label(self.settings.edges == code, name).clicked() {
+                    self.settings.edges = code.to_string();
+                    self.settings.save();
+                }
+            }
+        })
+        .response
+        .on_hover_text(tr!(
+            "TAA adds up what several pictures in a row see: fences, leaves and glints stop flickering, and the graphics card works less. MSAA only smooths the outline of objects, but what moves fast stays a little sharper. Automatic: TAA, or MSAA with graphics on Low.",
+            "TAA soma o que várias imagens seguidas veem: grades, folhas e brilhos param de cintilar, e a placa de vídeo trabalha menos. MSAA só suaviza o contorno dos objetos, mas o que se move depressa fica um pouco mais nítido. Automáticas: TAA, ou MSAA com os gráficos no Baixo."
         ));
     }
 
@@ -1362,42 +1636,42 @@ impl State {
 
     /// Gives every Mesh collider the triangles of its model.
     fn fill_mesh_colliders(&mut self) {
-        for e in &mut self.scene.entities {
-            let (Some(p), Some(m)) = (&mut e.physics, &e.mesh) else { continue };
-            p.mesh = None;
-            if p.collider != crate::scene::ColliderShape::Mesh {
-                continue;
-            }
-            p.terrain = None;
-            let Some(model) = m.model.as_ref().and_then(|path| self.assets.model(path)) else { continue };
-            if let Some(field) = &model.terrain {
-                p.terrain = Some(field.clone());
-                continue;
-            }
-            let mut tris = vec![];
-            for s in &model.subs {
-                let v = |i: u32| {
-                    let o = i as usize * 8;
-                    glam::Vec3::new(s.vertices[o], s.vertices[o + 1], s.vertices[o + 2])
-                };
-                for t in s.indices.chunks_exact(3) {
-                    tris.push([v(t[0]), v(t[1]), v(t[2])]);
+        for warning in self.assets.colliders(&mut self.scene) {
+            log(&mut self.logs, LogLevel::Warn, warning);
+        }
+    }
+
+    /// Takes what the game read for its areas, sends it to the card little by little, and forgets
+    /// what nobody shows any more.
+    fn keep_up_with_areas(&mut self) {
+        let Some(play) = &mut self.play else { return };
+        let areas = &mut play.rt.areas;
+        if areas.brought.is_empty() && areas.left.is_empty() && !areas.hold {
+            return;
+        }
+        let mut renderer = self.renderer.as_ref().and_then(|r| r.lock().ok());
+        if !areas.brought.is_empty() || !areas.left.is_empty() {
+            for (assets, early) in std::mem::take(&mut areas.brought) {
+                self.assets.accept(assets);
+                if let Some(r) = &mut renderer {
+                    r.send_early(early);
+                    self.area_wait = (usize::MAX, 0);
                 }
             }
-            if tris.len() > 60_000 {
-                log(
-                    &mut self.logs,
-                    LogLevel::Warn,
-                    tr!(
-                        "{}: the model has {} triangles, too many for a Mesh collider (60000); using a box.",
-                        "{}: o modelo tem {} triângulos, demais para um colisor de Malha (60000); usando caixa.",
-                        e.name,
-                        tris.len()
-                    ),
-                );
-                continue;
+            let left = std::mem::take(&mut areas.left);
+            if !left.is_empty() {
+                let (here, before) = (crate::areas::files_of(&self.scene), crate::areas::files_of(&play.backup));
+                for file in left.iter().filter(|f| !here.contains(*f) && !before.contains(*f) && !areas.expects(f)) {
+                    self.assets.forget(file);
+                }
             }
-            p.mesh = Some(std::sync::Arc::new(tris));
+            areas.known = Some(self.assets.share());
+        }
+        if areas.hold {
+            // (a view that nobody sees sends nothing)
+            let waiting = renderer.map_or(0, |r| r.waiting());
+            self.area_wait = if waiting < self.area_wait.0 { (waiting, 0) } else { (waiting, self.area_wait.1 + 1) };
+            areas.hold = waiting > 0 && self.area_wait.1 < 60;
         }
     }
 
@@ -1405,13 +1679,19 @@ impl State {
         if self.playing() {
             return;
         }
-        self.finish_mesh_edit(true);
-        if self.editor.dirty() {
-            self.save_script();
+        self.leave_modes();
+        // the game is played in the scene, with the prefab as it is now
+        if !self.leave_prefabs(true) {
+            return;
         }
+        self.save_scripts();
+        self.leave_preview();
+        self.note_changes();
+        self.autosave(true);
         let backup = self.scene.clone();
         self.fill_mesh_colliders();
         self.info(tr!("▶ Game started", "▶ Jogo iniciado"));
+        self.read_texts();
         self.menus = crate::menus::Menus::load(&self.project_dir);
         self.menus_for = self.project_dir.clone();
         self.hud = crate::hud::Hud::load(&self.project_dir);
@@ -1420,16 +1700,23 @@ impl State {
         self.rpg_page = None;
         self.rpg_carry = None;
         let values = self.option_values();
-        let rt = Runtime::start_with(&mut self.scene, &self.project_dir, values, &mut self.logs);
-        if self.logs.iter().rev().take(20).any(|l| l.level == LogLevel::Error) {
+        // only what this start says decides which tab opens, not old errors
+        let mut said = vec![];
+        let known = Areas::knowing(self.assets.share());
+        let rt = Runtime::start_carrying(&mut self.scene, &self.project_dir, values, None, self.texts.now.clone(), known, &mut said);
+        let failed = said.iter().any(|l| l.level == LogLevel::Error);
+        self.logs.extend(said);
+        if failed {
             self.focus_tab = Some(Tab::Console);
         } else {
             self.focus_tab = Some(Tab::Game);
         }
         self.play = Some(Play { backup, backup_selected: self.selected, rt, paused: false });
+        self.keep_up_with_areas();
         self.drag = None;
         self.first_scene = self.scene_path.clone();
         self.running_scene = self.scene_path.clone();
+        self.online_level();
         self.menu_screen = None;
         self.menu_confirm = None;
         self.loading = None;
@@ -1445,7 +1732,7 @@ impl State {
         if let Some(p) = &mut self.play {
             p.paused = true;
             if !music.is_empty() {
-                let _ = p.rt.audio.music(&music, 0.8);
+                let _ = p.rt.audio.play_menu_music(&music, 0.8);
             }
         }
     }
@@ -1471,17 +1758,21 @@ impl State {
         self.menu_screen = screen;
     }
 
+    /// Takes every menu off the screen.
+    pub fn leave_menus(&mut self) {
+        self.set_screen(None);
+        (self.menu_confirm, self.loading) = (None, None);
+    }
+
     /// Leaves the menus and lets the game run.
     pub fn close_menus(&mut self) {
-        let had_music = !self.menus.music.is_empty() && self.menu_screen == Some(crate::menus::Screen::Main);
         self.set_screen(None);
         self.menu_confirm = None;
         self.pause_menu = false;
         if let Some(p) = &mut self.play {
             p.paused = false;
-            if had_music {
-                p.rt.audio.stop_music();
-            }
+            p.rt.audio.set_paused(false);
+            p.rt.audio.stop_menu_music();
         }
     }
 
@@ -1514,7 +1805,7 @@ impl State {
         };
         self.menu_back = self.menu_screen.unwrap_or(Screen::Pause);
         let pauses = match screen {
-            Screen::Custom(i) => self.menus.screens[i].pauses,
+            Screen::Custom(i) => self.menus.screens.get(i).map(|s| s.pauses).unwrap_or(true),
             _ => true,
         };
         self.set_screen(Some(screen));
@@ -1535,6 +1826,7 @@ impl State {
     /// Does what a menu button says (after "Are you sure?" when the button asks for it).
     pub fn menu_action(&mut self, b: &crate::menus::MenuButton, ctx: &egui::Context) {
         use crate::menus::Screen;
+        let _console = i18n::in_editor();
         if b.confirm && self.menu_confirm.is_none() {
             self.menu_confirm = Some(b.clone());
             self.menu_confirm_from = self.menu_focus;
@@ -1542,6 +1834,9 @@ impl State {
             return;
         }
         self.menu_confirm = None;
+        if self.only_for_the_host(&b.action) {
+            return;
+        }
         let from = self.menu_screen.unwrap_or(Screen::Pause);
         match b.action.as_str() {
             "start" => {
@@ -1650,6 +1945,8 @@ impl State {
             return;
         }
         match self.menu_screen {
+            // (a guest that is not in a game)
+            None if self.play.is_none() => {}
             None => {
                 self.set_screen(Some(Screen::Pause));
                 if let Some(p) = &mut self.play {
@@ -1679,11 +1976,11 @@ impl State {
 
     /// The fonts the menus ask for (project .ttf/.otf files). A font becomes usable the frame
     /// after it is added, so until then the menus use the normal one.
-    fn menu_look(&mut self, ctx: &egui::Context) -> crate::menus::Look {
+    pub fn menu_look(&mut self, ctx: &egui::Context) -> crate::menus::Look {
         use egui::FontFamily;
         let want = (self.menus.style.title_font.clone(), self.menus.style.text_font.clone());
         if want != self.menu_fonts.0 {
-            let mut defs = egui::FontDefinitions::default();
+            let mut defs = fonts();
             let mut ok = (false, false);
             for (i, (file, family)) in [(&want.0, "menu_title"), (&want.1, "menu_text")].into_iter().enumerate() {
                 if file.is_empty() {
@@ -1699,6 +1996,11 @@ impl State {
                     }
                     Err(e) => self.error(format!("{file}: {e}")),
                 }
+            }
+            // the letters that the engine's fonts do not have (Japanese, Arabic…) come from the
+            // game's, wherever they are written
+            if ok.1 {
+                defs.families.entry(FontFamily::Proportional).or_default().push("menu_text".into());
             }
             ctx.set_fonts(defs);
             self.menu_fonts = (want, ok, self.frame_count);
@@ -1730,7 +2032,7 @@ impl State {
             for o in self.menus.options.clone() {
                 let stored = self.settings.game_options.get(&key).and_then(|m| m.get(&o.id)).copied();
                 let mut v = stored.unwrap_or(o.default);
-                ui.label(&o.label);
+                ui.label(shown(&o.label));
                 let resp = match o.kind.as_str() {
                     "toggle" => {
                         let mut on = v >= 0.5;
@@ -1743,7 +2045,7 @@ impl State {
                         let r = ui.horizontal(|ui| {
                             let mut c = false;
                             for (n, name) in o.choices.iter().enumerate() {
-                                c |= ui.selectable_value(&mut i, n, name).changed();
+                                c |= ui.selectable_value(&mut i, n, shown(name)).changed();
                             }
                             c
                         });
@@ -1783,6 +2085,7 @@ impl State {
     /// Draws the open menu screen over the game, and answers keyboard and gamepad.
     pub fn menus_ui(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
         use crate::menus::{Header, Nav, Screen};
+        let _game = i18n::in_game(&self.texts.now);
         let ctx = ui.ctx().clone();
         // a level loading covers everything
         if self.loading.is_some() {
@@ -1790,7 +2093,7 @@ impl State {
             let pic = self.menu_texture(&ctx, 2);
             let (_, started, tip) = self.loading.clone().unwrap();
             let menus = self.menus.clone();
-            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).layer_id(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("game_loading"))));
+            let mut ui = over_the_game(ui, rect, "game_loading");
             crate::menus::loading_screen(&mut ui, rect, &menus, &look, &pic, &tip, started.elapsed().as_secs_f32());
             return;
         }
@@ -1835,7 +2138,7 @@ impl State {
         let logo = self.menu_texture(&ctx, 0);
         let bg = self.menu_texture(&ctx, 1);
         let menus = self.menus.clone();
-        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).layer_id(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("game_menus"))));
+        let mut ui = over_the_game(ui, rect, "game_menus");
         // "Are you sure?" over any screen
         if let Some(asked) = self.menu_confirm.clone() {
             let yes = crate::menus::button(&tr!("Yes", "Sim"), "confirm_yes", "");
@@ -1870,7 +2173,11 @@ impl State {
                     Screen::Main => (self.main_buttons(), Header::Title),
                     Screen::Pause => (menus.pause.clone(), Header::None),
                     Screen::Custom(i) => {
-                        let c = &menus.screens[i.min(menus.screens.len().saturating_sub(1))];
+                        // the screen may have been removed in the menus editor while it was open
+                        let Some(c) = menus.screens.get(i) else {
+                            self.close_menus();
+                            return;
+                        };
                         (c.buttons.clone(), Header::Text(&c.title, &c.text))
                     }
                     _ => unreachable!(),
@@ -1891,6 +2198,10 @@ impl State {
             Screen::Options => {
                 let os = menus.options_screen.clone();
                 let back = crate::menus::panel(&mut ui, rect, &menus, &look, &tr!("Options", "Opções"), 520.0, |ui| {
+                    if os.language && self.texts.now.codes.len() > 1 {
+                        self.language_choice(ui);
+                        ui.add_space(6.0);
+                    }
                     if os.graphics {
                         self.graphics_choice(ui);
                         ui.add_space(6.0);
@@ -1958,16 +2269,27 @@ impl State {
         }
     }
 
+    /// A scene of the project, to be played.
+    pub fn scene_from_file(&mut self, rel: &str) -> Option<Scene> {
+        match std::fs::read_to_string(self.project_dir.join(rel)).map_err(|e| e.to_string()).and_then(|s| Scene::from_json(&s)) {
+            Ok(mut scene) => {
+                // copies of prefabs take the changes made to them since this scene was saved
+                for p in scene.sync_prefabs(&self.project_dir) {
+                    self.error(p);
+                }
+                Some(scene)
+            }
+            Err(e) => {
+                self.error(tr!("Could not load {rel}: {e}", "Não foi possível carregar {rel}: {e}"));
+                None
+            }
+        }
+    }
+
     /// While playing: replaces the scene with another one of the project and starts it.
     /// Stop still brings back the scene the game started from.
     pub fn switch_scene_now(&mut self, rel: &str) {
-        let scene = match std::fs::read_to_string(self.project_dir.join(rel)).map_err(|e| e.to_string()).and_then(|s| Scene::from_json(&s)) {
-            Ok(s) => s,
-            Err(e) => {
-                self.error(tr!("Could not load {rel}: {e}", "Não foi possível carregar {rel}: {e}"));
-                return;
-            }
-        };
+        let Some(scene) = self.scene_from_file(rel) else { return };
         self.scene = scene;
         self.selected = None;
         self.running_scene = rel.to_string();
@@ -1976,14 +2298,17 @@ impl State {
         }
         self.fill_mesh_colliders();
         let values = self.option_values();
-        let mut rt = Runtime::start_carrying(&mut self.scene, &self.project_dir, values, self.rpg_carry.take(), &mut self.logs);
+        let known = Areas::knowing(self.assets.share());
+        let mut rt = Runtime::start_carrying(&mut self.scene, &self.project_dir, values, self.rpg_carry.take(), self.texts.now.clone(), known, &mut self.logs);
         self.rpg_page = None;
         if self.menu_screen == Some(crate::menus::Screen::Main) && !self.menus.music.is_empty() {
-            let _ = rt.audio.music(&self.menus.music, 0.8);
+            let _ = rt.audio.play_menu_music(&self.menus.music, 0.8);
         }
         if let Some(p) = &mut self.play {
             p.rt = rt;
         }
+        self.online_level();
+        self.keep_up_with_areas();
         self.info(tr!("Scene loaded: {rel}", "Cena carregada: {rel}"));
     }
 
@@ -1991,7 +2316,12 @@ impl State {
     /// a linked copy of it. On the top of a prefab copy this makes a *variant* of that prefab.
     pub fn save_prefab(&mut self) {
         let Some(id) = self.selected else { return };
+        if self.prefab_top() == Some(id) {
+            self.info(tr!("This is already a prefab. Select something inside it to make another.", "Isto já é um prefab. Selecione algo dentro dele para fazer outro."));
+            return;
+        }
         let variant_of = self.scene.get(id).and_then(|e| e.prefab.as_ref()).filter(|l| l.root).map(|l| l.file.clone());
+        self.leave_preview();
         // what inner copies changed goes into the file with them
         self.refresh_prefab_overrides();
         let Some(json) = self.scene.prefab_json(id) else { return };
@@ -2011,7 +2341,7 @@ impl State {
             n += 1;
         }
         let path = self.project_dir.join(&rel);
-        let result = path.parent().map(std::fs::create_dir_all).unwrap_or(Ok(())).and_then(|_| std::fs::write(&path, json));
+        let result = path.parent().map(std::fs::create_dir_all).unwrap_or(Ok(())).and_then(|_| project::write_atomic(&path, json));
         match result {
             Ok(()) => {
                 self.browser_dir = "prefabs".into();
@@ -2024,8 +2354,8 @@ impl State {
                         "Variante salva: {rel} (baseada em {base}). Mudanças em {base} chegam nela, menos o que esta cópia mudou."
                     )),
                     None => self.info(tr!(
-                        "Prefab saved: {rel}. This entity is now a linked copy (blue in the Hierarchy). Double-click the prefab in Content to place more, or use scene.spawn_prefab(\"{rel}\", position) in a script.",
-                        "Prefab salvo: {rel}. Esta entidade agora é uma cópia vinculada (azul na Hierarquia). Dê dois cliques no prefab em Conteúdo para colocar mais, ou use scene.spawn_prefab(\"{rel}\", posição) num script."
+                        "Prefab saved: {rel}. This entity is now a linked copy (blue in the Hierarchy). Drag the prefab from Content to the Scene to place more, double-click it to edit it by itself, or use scene.spawn_prefab(\"{rel}\", position) in a script.",
+                        "Prefab salvo: {rel}. Esta entidade agora é uma cópia vinculada (azul na Hierarquia). Arraste o prefab de Conteúdo para a Cena para colocar mais, dê dois cliques para editá-lo sozinho, ou use scene.spawn_prefab(\"{rel}\", posição) num script."
                     )),
                 }
             }
@@ -2035,6 +2365,10 @@ impl State {
 
     /// Places a linked copy of a prefab where new things go.
     pub fn add_prefab_to_scene(&mut self, rel: &str) {
+        if self.editing_prefab() && crate::prefab::has_inside(&self.project_dir, rel, &self.scene_path) {
+            self.error(tr!("{rel} has {} inside it: a prefab cannot contain itself.", "{rel} tem {} dentro dele: um prefab não pode conter a si mesmo.", self.scene_path));
+            return;
+        }
         let source = match self.prefab_source(rel) {
             Ok(s) => s,
             Err(e) => {
@@ -2068,28 +2402,48 @@ impl State {
         if self.playing() {
             return;
         }
-        if let Some(prev) = self.undo.pop() {
-            if let Ok(scene) = Scene::from_json(&prev) {
-                self.redo.push(std::mem::replace(&mut self.last_json, prev));
-                self.last_scene = scene.clone();
-                self.scene = scene;
-                self.fix_selection();
-            }
+        // what was moved by hand in the preview is not a step: it goes back first
+        if !self.without_key().is_empty() {
+            return self.show_pose();
         }
+        self.note_changes();
+        self.at_rest(|st| {
+            if st.history.undo(&mut st.scene).is_some() {
+                st.after_undo();
+            }
+        });
     }
 
     pub fn redo(&mut self) {
         if self.playing() {
             return;
         }
-        if let Some(next) = self.redo.pop() {
-            if let Ok(scene) = Scene::from_json(&next) {
-                self.undo.push(std::mem::replace(&mut self.last_json, next));
-                self.last_scene = scene.clone();
-                self.scene = scene;
-                self.fix_selection();
+        self.note_changes();
+        self.at_rest(|st| {
+            if st.history.redo(&mut st.scene).is_some() {
+                st.after_undo();
             }
+        });
+    }
+
+    fn after_undo(&mut self) {
+        // what came back is from before some prefab changed: it follows the prefab as it is now
+        if self.history.absorbed {
+            self.sync_copies();
+            self.history.absorb(&self.scene);
         }
+        self.fix_selection();
+    }
+
+    /// Notes what was done since the last time, as a step that can be undone.
+    pub fn note_changes(&mut self) {
+        self.at_rest(|st| {
+            if st.history.changed(&st.scene) {
+                // (a step knows what each copy of a prefab had of its own)
+                st.refresh_prefab_overrides();
+                st.history.record(&st.scene);
+            }
+        });
     }
 
     pub fn fix_selection_pub(&mut self) {
@@ -2106,42 +2460,18 @@ impl State {
 
     /// Records an undo step when the scene changes and no edit is in progress.
     fn track_history(&mut self, ctx: &egui::Context) {
-        if self.playing() {
+        if self.playing() || self.placing.is_some() {
             return;
         }
         let busy = ctx.input(|i| i.pointer.any_down()) || ctx.egui_wants_keyboard_input();
         if busy {
             return;
         }
-        // Fast structural check avoids serializing the entire scene to JSON on every idle frame.
-        if self.scene == self.last_scene {
-            return;
-        }
-        let json = self.scene.to_json();
-        self.last_scene = self.scene.clone();
-        if json != self.last_json {
-            self.undo.push(std::mem::replace(&mut self.last_json, json));
-            if self.undo.len() > 200 {
-                self.undo.remove(0);
-            }
-            self.redo.clear();
-        }
-    }
-
-    pub fn delete_selected(&mut self) {
-        if let Some(id) = self.selected.take() {
-            self.scene.remove(id);
-        }
-    }
-
-    pub fn duplicate_selected(&mut self) {
-        if let Some(id) = self.selected {
-            self.selected = self.scene.duplicate(id);
-        }
+        self.note_changes();
     }
 
     /// Places a newly created object in front of the editor camera.
-    fn place_new(&mut self, id: u64) {
+    pub fn place_new(&mut self, id: u64) {
         let mut p = self.cam.pos + self.cam.forward() * 8.0;
         p.y = p.y.max(0.5);
         let p = (p * 2.0).round() / 2.0;
@@ -2153,46 +2483,112 @@ impl State {
         self.selected = Some(id);
     }
 
-    /// Writes the example rigged model into the project and places it in the scene.
-    pub fn add_rig_example(&mut self) {
-        let rel = "models/Stalk.gltf";
+    /// Writes a file of an example into the project, unless it is there already. Says if it is there.
+    fn example_file(&mut self, rel: &str, make: impl FnOnce() -> Vec<u8>) -> bool {
         let path = self.project_dir.join(rel);
-        if !path.exists() {
-            if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            if let Err(e) = std::fs::write(&path, crate::skel::demo_rig_gltf()) {
-                log(&mut self.logs, LogLevel::Error, format!("{rel}: {e}"));
-                return;
-            }
+        if path.exists() {
+            return true;
         }
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let done = std::fs::write(&path, make());
+        if let Err(e) = &done {
+            log(&mut self.logs, LogLevel::Error, format!("{rel}: {e}"));
+        }
+        crate::project::invalidate_file_cache();
+        done.is_ok()
+    }
+
+    /// Places a model of an example in the scene, on the floor and playing a clip.
+    fn place_example(&mut self, name: &str, model: &str, clip: &str) -> u64 {
         let id = self.scene.add_mesh(Shape::Cube);
         self.place_new(id);
-        let bounds = self.assets.model(rel).map(|m| (m.center.to_array(), m.half.to_array()));
+        let bounds = self.assets.model(model).map(|m| (m.center.to_array(), m.half.to_array()));
         if let Some(e) = self.scene.get_mut(id) {
-            e.name = "Stalk".into();
+            e.name = name.into();
             e.position.y = 0.0;
             if let Some(m) = &mut e.mesh {
-                m.model = Some(rel.into());
+                m.model = Some(model.into());
                 m.model_bounds = bounds;
                 m.color = [1.0; 3];
-                m.animation = "Wave".into();
+                m.animation = clip.into();
             }
         }
+        id
+    }
+
+    /// Writes the example rigged model into the project and places it in the scene.
+    pub fn add_rig_example(&mut self) {
+        let model = "models/Stalk.gltf";
+        if self.example_file(model, || crate::made::stalk().into()) {
+            self.place_example("Stalk", model, "Wave");
+        }
+    }
+
+    /// A puppet that speaks: its model and voice, a clip of the Timeline that moves its mouth, and a
+    /// script that plays it when the player comes near.
+    pub fn add_face_example(&mut self) {
+        let (model, sound, script) = ("models/Face.gltf", "sounds/Speech.wav", "scripts/TalkingFace.cryo");
+        let files = self.example_file(model, || crate::puppet::model().into())
+            && self.example_file(sound, || crate::puppet::speech().wav())
+            && self.example_file(script, || crate::project::TALKING_FACE.into());
+        if !files {
+            return;
+        }
+        let id = self.place_example("Talking Face", model, "Idle");
+        let toward = self.cam.forward();
+        if let Some(e) = self.scene.get_mut(id) {
+            // it looks at who created it
+            e.rotation.y = (toward.x.atan2(toward.z).to_degrees() / 15.0).round() * 15.0;
+            e.script = Some(crate::scene::ScriptRef { path: script.into(), props: Default::default() });
+        }
+        // (its speech may be there from another one, that is gone)
+        let (name, scene) = ("Speech", &mut self.scene);
+        let gone: Vec<String> = scene.animations.iter().filter(|c| c.name == name && c.tracks.iter().all(|t| scene.get(t.entity).is_none())).map(|c| c.name.clone()).collect();
+        scene.animations.retain(|c| !gone.contains(&c.name));
+        if !scene.animations.iter().any(|c| c.name == name) {
+            scene.animations.push(crate::puppet::speaking(name, id, sound));
+        }
+        self.leave_preview();
+        self.timeline.clip = self.scene.animations.iter().position(|c| c.name == name).unwrap_or(0);
+        self.timeline.time = 0.0;
+        self.focus_tab = Some(Tab::Timeline);
+        self.info(tr!("▶ Preview, in the Timeline, makes the face speak.", "▶ Prévia, na Linha do tempo, faz o rosto falar."));
     }
 
     /// Creates a ready-to-play first-person character at the editor camera's target.
     pub fn add_first_person(&mut self) {
-        let script = "scripts/FirstPerson.cryo";
-        let path = self.project_dir.join(script);
-        if !path.exists() {
-            if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            if let Err(e) = std::fs::write(&path, crate::project::FIRST_PERSON) {
-                log(&mut self.logs, LogLevel::Error, format!("{script}: {e}"));
-            }
+        let body = self.first_person(0);
+        self.selected = Some(body);
+        self.info(tr!(
+            "First-person player created. Press Play: the mouse looks, WASD walks, Space jumps, Tab frees the mouse.",
+            "Jogador em primeira pessoa criado. Aperte Play: o mouse olha, WASD anda, Espaço pula, Tab solta o mouse."
+        ));
+    }
+
+    /// Two characters, each one seen from its own half of the screen.
+    pub fn add_two_players(&mut self) {
+        let two = [self.first_person(1), self.first_person(2)];
+        let side = self.cam.right() * 1.5;
+        self.scene.get_mut(two[0]).unwrap().position -= side;
+        self.scene.get_mut(two[1]).unwrap().position += side;
+        self.select_all(two.to_vec());
+        self.info(tr!(
+            "Two players created. Press Play: the first one has the mouse and the keyboard, and the second one a gamepad. With two gamepads, one each.",
+            "Dois jogadores criados. Aperte Play: o primeiro tem o mouse e o teclado, e o segundo um controle. Com dois controles, um para cada."
+        ));
+    }
+
+    /// A character with a camera at the height of the eyes. `player`: whose part of the screen it
+    /// fills; 0 is all of it.
+    fn first_person(&mut self, player: u8) -> u64 {
+        let (mut script, mut code) = ("scripts/FirstPerson.cryo", crate::project::FIRST_PERSON.to_string());
+        // the script of a project that was made before there were several players
+        if player > 0 && std::fs::read_to_string(self.project_dir.join(script)).is_ok_and(|own| !own.contains("prop player")) {
+            (script, code) = ("scripts/SplitScreen.cryo", code.replace("script FirstPerson", "script SplitScreen"));
         }
+        self.example_file(script, || code.into());
         let body = self.scene.add_empty("First Person Player");
         self.place_new(body);
         let head = self.scene.add_camera();
@@ -2203,7 +2599,12 @@ impl State {
             let mut p = crate::scene::Physics::new(crate::scene::BodyKind::Dynamic, crate::scene::ColliderShape::Box);
             p.friction = 0.0;
             e.physics = Some(p);
-            e.script = Some(crate::scene::ScriptRef { path: script.into(), props: Default::default() });
+            let mut script = crate::scene::ScriptRef { path: script.into(), props: Default::default() };
+            if player > 0 {
+                e.name = format!("Player {player}");
+                script.props.insert("player".into(), crate::scene::PropValue::Num(player as f64));
+            }
+            e.script = Some(script);
         }
         if let Some(e) = self.scene.get_mut(head) {
             e.name = "Head".into();
@@ -2211,20 +2612,17 @@ impl State {
             // local space of the body: 0.4 x 1.8 m above its centre is eye height (1.62 m)
             e.position = glam::Vec3::new(0.0, 0.4, 0.0);
             e.rotation = glam::Vec3::ZERO;
-            if let Some(c) = &mut e.camera {
-                c.fov = 75.0;
-                c.near = 0.05;
-            }
+            e.camera = Some(crate::scene::Camera { fov: 75.0, near: 0.05, player, ..Default::default() });
         }
-        self.selected = Some(body);
-        log(
-            &mut self.logs,
-            LogLevel::Info,
-            tr!(
-                "First-person player created. Press Play: the mouse looks, WASD walks, Space jumps, Tab frees the mouse.",
-                "Jogador em primeira pessoa criado. Aperte Play: o mouse olha, WASD anda, Espaço pula, Tab solta o mouse."
-            ),
-        );
+        if player > 0 {
+            // something for the others to see, that ends below the eyes
+            let shape = self.scene.add_mesh(crate::scene::Shape::Capsule);
+            let e = self.scene.get_mut(shape).unwrap();
+            (e.name, e.parent) = ("Body".into(), Some(body));
+            (e.position, e.scale) = (glam::Vec3::new(0.0, -0.14, 0.0), glam::Vec3::new(1.0, 0.36, 1.0));
+            e.mesh.as_mut().unwrap().color = if player == 1 { [0.25, 0.55, 0.95] } else { [0.95, 0.55, 0.2] };
+        }
+        body
     }
 
     /// A terrain with hills around a flat middle, ready to sculpt: its heightmap and settings go
@@ -2260,8 +2658,8 @@ impl State {
             &mut self.logs,
             LogLevel::Info,
             tr!(
-                "Terrain created ({rel}). Paint its heightmap in any image editor (white is high) and change size, height and textures in the .terrain file.",
-                "Terreno criado ({rel}). Pinte o mapa de altura em qualquer editor de imagem (branco é alto) e mude tamanho, altura e texturas no arquivo .terrain."
+                "Terrain created ({rel}). \"Edit terrain\", in the Inspector, has a brush for its heights, for paths and other layers, and for grass and trees.",
+                "Terreno criado ({rel}). \"Editar terreno\", no Inspetor, tem um pincel para as alturas, para caminhos e outras camadas, e para grama e árvores."
             ),
         );
     }
@@ -2326,6 +2724,17 @@ impl State {
             ui.close();
         }
         if ui
+            .button(tr!("☺  Talking face (example)", "☺  Rosto que fala (exemplo)"))
+            .on_hover_text(tr!(
+                "A puppet whose expressions are morphs (Open, Smile, Blink…), with a clip in the Timeline that makes it speak.",
+                "Um boneco cujas expressões são morphs (Open, Smile, Blink…), com um clipe na Linha do tempo que o faz falar."
+            ))
+            .clicked()
+        {
+            self.add_face_example();
+            ui.close();
+        }
+        if ui
             .button(tr!("🎥  First-person player", "🎥  Jogador em primeira pessoa"))
             .on_hover_text(tr!(
                 "A body with physics, a camera at eye height and the FirstPerson script: mouse looks, WASD walks, Space jumps.",
@@ -2337,7 +2746,18 @@ impl State {
             ui.close();
         }
         if ui
-            .button(tr!("⛰  Terrain", "⛰  Terreno"))
+            .button(tr!("🎮  Two players (split screen)", "🎮  Dois jogadores (tela dividida)"))
+            .on_hover_text(tr!(
+                "Two first-person players in the same scene, each one with half of the screen: one on the keyboard and one with a gamepad, or one gamepad each.",
+                "Dois jogadores em primeira pessoa na mesma cena, cada um com metade da tela: um no teclado e outro com um controle, ou um controle para cada."
+            ))
+            .clicked()
+        {
+            self.add_two_players();
+            ui.close();
+        }
+        if ui
+            .button(tr!("🗻  Terrain", "🗻  Terreno"))
             .on_hover_text(tr!(
                 "Ground with hills from a heightmap image, with a collider that follows the slopes.",
                 "Chão com morros a partir de uma imagem de altura, com colisor que segue as encostas."
@@ -2385,6 +2805,66 @@ impl State {
                 }
             }
         });
+        ui.menu_button(tr!("🖼  Decal", "🖼  Decalque"), |ui| {
+            egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                if let Some(picture) = crate::decal_ui::picture_menu(ui, &self.project_files(crate::assets::IMAGE_EXTS), None) {
+                    self.add_decal(&picture);
+                    ui.close();
+                }
+            });
+        })
+        .response
+        .on_hover_text(tr!(
+            "A picture projected onto what is already there: stains, cracks, signs.",
+            "Uma imagem projetada sobre o que já existe: manchas, rachaduras, placas."
+        ));
+        ui.menu_button(tr!("🔊  Sound", "🔊  Som"), |ui| {
+            egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                for file in self.project_files(crate::assets::SOUND_EXTS) {
+                    if ui.button(&file).clicked() {
+                        self.add_sound(&file);
+                        ui.close();
+                    }
+                }
+            });
+        })
+        .response
+        .on_hover_text(tr!("A sound that comes from a place: a fire, a machine, a river.", "Um som que vem de um lugar: um fogo, uma máquina, um rio."));
+        ui.menu_button(tr!("📣  Echo zone", "📣  Zona de eco"), |ui| {
+            for place in crate::sound::PLACES {
+                if ui.button(crate::sound::place_name(place)).clicked() {
+                    self.add_echo(place);
+                    ui.close();
+                }
+            }
+        })
+        .response
+        .on_hover_text(tr!("A box where every sound echoes, as in a cave or a hall.", "Uma caixa em que todo som ecoa, como numa caverna ou num salão."));
+        if ui
+            .button(tr!("↷  Jump link", "↷  Ligação de salto"))
+            .on_hover_text(tr!("Two places that Nav Agents jump between: over a gap, up a ledge, down a hole.", "Dois lugares entre os quais os agentes saltam: por cima de um vão, para subir numa beirada, para descer num buraco."))
+            .clicked()
+        {
+            self.add_nav_link();
+            ui.close();
+        }
+        ui.menu_button(tr!("🗺  Area", "🗺  Área"), |ui| {
+            let scenes = self.other_scenes();
+            if scenes.is_empty() {
+                ui.label(tr!("Make another scene first: File > New scene", "Faça outra cena antes: Arquivo > Nova cena"));
+            }
+            for f in scenes {
+                if ui.button(&f).clicked() {
+                    self.add_area(&f);
+                    ui.close();
+                }
+            }
+        })
+        .response
+        .on_hover_text(tr!(
+            "Another scene that comes to this one when someone gets near, without a loading screen: for large worlds.",
+            "Outra cena que chega a esta quando alguém se aproxima, sem tela de carregamento: para mundos grandes."
+        ));
         if ui
             .button(tr!("🎬  Cutscene", "🎬  Cutscene"))
             .on_hover_text(tr!(
@@ -2420,13 +2900,18 @@ impl State {
 
     /// Key under which the player's control changes for this project are kept.
     fn controls_key(&self) -> String {
-        self.project_dir.file_name().and_then(|n| n.to_str()).unwrap_or("game").to_string()
+        project::project_key(&self.project_dir)
     }
 
-    fn reload_bindings(&mut self) {
+    pub fn reload_bindings(&mut self) {
         let key = self.controls_key();
+        // (the usual ones are named in the language of who reads them)
+        let _game = self.game_only.then(|| i18n::in_game(&self.texts.now));
         self.bindings = crate::input::load(&self.project_dir, self.settings.bindings.get(&key));
         self.bindings_for = self.project_dir.clone();
+        if let Some(why) = crate::input::problem(&self.project_dir) {
+            self.error(why);
+        }
     }
 
     fn collect_input(&mut self, ctx: &egui::Context) {
@@ -2434,27 +2919,29 @@ impl State {
         if self.bindings_for != self.project_dir {
             self.reload_bindings();
         }
-        let prev_pad = std::mem::take(&mut self.pad);
-        self.pad = self.pads.poll();
+        let now = self.pads.poll();
+        let mut before = std::mem::replace(&mut self.pad_places, now);
+        before.resize_with(self.pad_places.len(), Default::default);
+        let prev_pad = std::mem::replace(&mut self.pad, crate::input::Pad::joined(&self.pad_places));
         let mut raw_pressed = std::collections::HashSet::new();
         let mut raw_released = std::collections::HashSet::new();
         self.input.mouse_dx = 0.0;
         self.input.mouse_dy = 0.0;
         self.input.scroll = 0.0;
-        self.input.pad = [0.0; 6];
-        if !self.playing() || ctx.egui_wants_keyboard_input() {
-            self.input.down.clear();
-            self.input.pressed.clear();
-            self.input.released.clear();
+        if !self.playing() {
+            self.input = Default::default();
+            self.resolvers = Default::default();
             self.raw_held.clear();
             self.raw_pressed.clear();
             return;
         }
+        // with the window (or a text field) elsewhere, the game lets go of everything
+        let away = ctx.egui_wants_keyboard_input() || !ctx.input(|i| i.focused);
         let mut held = std::mem::take(&mut self.raw_held);
         ctx.input(|i| {
             for ev in &i.events {
                 if let egui::Event::Key { key, pressed, repeat, .. } = ev {
-                    let name = key.name().to_lowercase();
+                    let name = crate::input::key_name(key.name());
                     if *pressed && !*repeat {
                         raw_pressed.insert(name.clone());
                         held.insert(name);
@@ -2506,59 +2993,72 @@ impl State {
                     d = raw;
                 }
             }
-            // the right stick looks around like the mouse
-            let dt = i.stable_dt.min(0.1);
-            self.input.mouse_dx = d.x + self.pad.rx * 900.0 * dt;
-            self.input.mouse_dy = d.y - self.pad.ry * 900.0 * dt;
+            self.input.mouse_dx = d.x;
+            self.input.mouse_dy = d.y;
             self.input.scroll = i.smooth_scroll_delta.y;
-            if i.modifiers.shift {
-                held.insert("shift".into());
-            } else {
-                held.remove("shift");
-            }
-            if !i.focused {
-                held.clear();
+            // some systems only report these keys along with others
+            for (name, on) in [("shift", i.modifiers.shift), ("ctrl", i.modifiers.ctrl), ("alt", i.modifiers.alt)] {
+                if on && held.insert(name.into()) {
+                    raw_pressed.insert(name.into());
+                } else if !on && held.remove(name) {
+                    raw_released.insert(name.into());
+                }
             }
         });
-        // gamepad buttons
-        for b in &self.pad.buttons {
-            held.insert(b.to_string());
-            if !prev_pad.buttons.contains(b) {
-                raw_pressed.insert(b.to_string());
-            }
+        if away {
+            raw_pressed.clear();
+            raw_released.extend(held.drain());
+            self.input.mouse_dx = 0.0;
+            self.input.mouse_dy = 0.0;
+            self.input.scroll = 0.0;
         }
-        for b in &prev_pad.buttons {
-            if !self.pad.buttons.contains(b) {
-                raw_released.insert(b.to_string());
-            }
+        // each player: the first one has the keyboard and the mouse
+        // (with others in the network, there is one player at each computer)
+        let here = if self.online.is_some() { 1 } else { self.play.as_ref().map_or(1, |p| p.rt.players()) };
+        let share = crate::input::share(self.pad_places.len(), here);
+        let dt = ctx.input(|i| i.stable_dt.min(0.1));
+        let mut keys = crate::input::Keys { down: held.clone(), pressed: raw_pressed.clone(), released: raw_released };
+        let mut others = vec![];
+        for (n, (player, places)) in self.resolvers.iter_mut().zip(share).enumerate() {
+            let pad = crate::input::Pad::joined(places.iter().map(|i| &self.pad_places[*i]));
+            places.iter().for_each(|i| keys.add(&self.pad_places[*i], &before[*i]));
+            let keys = std::mem::take(&mut keys).read(player, &self.bindings);
+            let mut input = if n == 0 { std::mem::take(&mut self.input) } else { InputState::default() };
+            (input.down, input.pressed, input.released) = (keys.down, keys.pressed, keys.released);
+            input.pad = pad.axes();
+            input.connected = n == 0 || pad.name.is_some();
+            // the right stick looks around like the mouse
+            input.mouse_dx += pad.rx * 900.0 * dt;
+            input.mouse_dy -= pad.ry * 900.0 * dt;
+            if n == 0 { self.input = input } else { others.push(input) }
         }
-        let p = &self.pad;
-        self.input.pad = [p.lx, p.ly, p.rx, p.ry, p.lt, p.rt];
-        // a key or click pressed and let go within one frame still counts as down for that frame
-        let mut down_now = held.clone();
-        down_now.extend(raw_pressed.iter().cloned());
-        let (down, pressed, released) = self.resolver.resolve(&down_now, &raw_pressed, &raw_released, &self.bindings);
-        self.input.down = down;
-        self.input.pressed = pressed;
-        self.input.released = released;
+        self.input.others = others;
+        self.input.gamepads = self.pad_places.iter().filter(|p| p.name.is_some()).count();
+        // (the menus take what comes from any of them)
+        raw_pressed.extend(self.pad.buttons.difference(&prev_pad.buttons).map(|b| b.to_string()));
         self.raw_held = held;
         self.raw_pressed = raw_pressed;
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
         let typing = ctx.egui_wants_keyboard_input();
-        let (cmd, shift) = ctx.input(|i| (i.modifiers.command, i.modifiers.shift));
-        let pressed = |k: Key| ctx.input(|i| i.key_pressed(k));
+        let keys = crate::input::Strokes::of(ctx);
+        let (pressed, cmd) = (|k: Key| keys.pressed(k), |k: Key| keys.cmd(k));
 
-        if cmd && pressed(Key::S) {
-            if self.editor.dirty() {
-                self.save_script();
-            }
+        // Esc in the code closes what is open in it, and then leaves it: only then it is the game's
+        let in_code = self.take_code_focus();
+        if keys.0.iter().any(|(k, m)| *k == Key::F && m.command && m.shift) && !self.game_only {
+            let word = in_code.then(|| self.code_word(ctx)).flatten();
+            self.open_find_all(word);
+        }
+        if cmd(Key::S) {
+            self.save_scripts();
             if !self.playing() {
                 self.save_scene();
             }
         }
-        if cmd && pressed(Key::P) {
+        // a finished game has no editor to go back to
+        if cmd(Key::P) && !self.game_only {
             if self.playing() {
                 self.stop_play();
             } else {
@@ -2569,7 +3069,7 @@ impl State {
             // Esc closed the inventory or talents
         } else if self.playing() {
             let menus_on = self.game_only || (self.menus.preview_in_editor && self.menus_for == self.project_dir);
-            if pressed(Key::Escape) || (menus_on && self.raw_pressed.contains("pad_start")) {
+            if (pressed(Key::Escape) && !in_code) || (menus_on && self.raw_pressed.contains("pad_start")) {
                 if menus_on {
                     // a game pauses and shows its menu instead of closing at once
                     if self.show_controls {
@@ -2586,38 +3086,98 @@ impl State {
         if typing {
             return;
         }
-        // while editing a mesh, Undo and Delete belong to the mesh tools (see meshmode.rs)
-        if self.mesh_edit.is_none() {
-            if cmd && pressed(Key::Z) {
-                if shift {
-                    self.redo();
-                } else {
-                    self.undo();
+        // while editing a mesh or a terrain, Undo and Delete belong to those tools
+        if !self.in_mode() {
+            for (key, m) in keys.0.iter().filter(|k| k.1.command) {
+                match key {
+                    Key::Z if !m.shift => self.undo(),
+                    Key::Z | Key::Y => self.redo(),
+                    _ => {}
                 }
             }
-            if cmd && pressed(Key::Y) {
-                self.redo();
-            }
-            if cmd && pressed(Key::D) {
+            if cmd(Key::D) {
                 self.duplicate_selected();
             }
             if pressed(Key::Delete) || pressed(Key::Backspace) {
                 self.delete_selected();
             }
+            if cmd(Key::G) {
+                self.group_selected();
+            }
+            if cmd(Key::A) {
+                self.select_all(self.scene.entities.iter().map(|e| e.id).collect());
+            }
+            if pressed(Key::End) {
+                self.drop_to_floor();
+            }
         }
         let flying = ctx.input(|i| i.pointer.secondary_down());
-        if !cmd && !flying {
-            if pressed(Key::Q) || pressed(Key::W) {
+        if !flying {
+            if keys.plain(Key::Q) || keys.plain(Key::W) {
                 self.tool = Tool::Move;
             }
-            if pressed(Key::E) {
+            if keys.plain(Key::E) {
                 self.tool = Tool::Rotate;
             }
-            if pressed(Key::R) {
+            if keys.plain(Key::R) {
                 self.tool = Tool::Scale;
             }
         }
     }
+}
+
+/// How the items of a list are told apart when it is typed in a text field.
+#[derive(Clone, Copy, PartialEq)]
+pub enum ListSep {
+    Comma,
+    Space,
+    Line,
+}
+
+impl ListSep {
+    fn join(self, items: &[String]) -> String {
+        items.join(match self {
+            ListSep::Comma => ", ",
+            ListSep::Space => " ",
+            ListSep::Line => "\n",
+        })
+    }
+
+    fn split(self, text: &str) -> Vec<String> {
+        let split = |c: char| match self {
+            ListSep::Comma => c == ',',
+            ListSep::Space => c.is_whitespace(),
+            ListSep::Line => c == '\n',
+        };
+        text.split(split).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()
+    }
+}
+
+/// A list typed in one text field. While the field is being used it keeps exactly what was
+/// typed: rebuilding the text from the list at each key would eat a comma, a space or a new
+/// line before the next item can be written.
+pub fn list_edit(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    items: &mut Vec<String>,
+    sep: ListSep,
+    look: impl for<'a> FnOnce(egui::TextEdit<'a>) -> egui::TextEdit<'a>,
+) -> egui::Response {
+    let id = ui.make_persistent_id(("list_edit", id));
+    let draft: Option<String> = ui.data(|d| d.get_temp(id));
+    // a list changed from somewhere else wins over what was being typed
+    let mut text = draft.filter(|t| sep.split(t) == *items).unwrap_or_else(|| sep.join(items));
+    let edit = if sep == ListSep::Line { egui::TextEdit::multiline(&mut text) } else { egui::TextEdit::singleline(&mut text) };
+    let resp = ui.add(look(edit.id(id.with("field"))));
+    if resp.changed() {
+        *items = sep.split(&text);
+    }
+    if resp.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, text));
+    } else {
+        ui.data_mut(|d| d.remove::<String>(id));
+    }
+    resp
 }
 
 /// Shape name in the interface language (entity names stay in English).
@@ -2634,17 +3194,18 @@ pub fn shape_name(shape: Shape) -> String {
 
 pub struct App {
     dock: DockState<Tab>,
-    st: State,
+    pub st: State,
     frames: u32,
     fps_at: Instant,
     fps: f32,
     /// Graphics card and driver, as OpenGL reports them (for the benchmark report).
-    gpu: String,
+    pub gpu: String,
     bench: Option<Bench>,
+    pub check: Option<crate::check::Check>,
     /// F3 in a game: frame rate and frame time in the corner.
     show_fps: bool,
     /// When the last frame of a running game started (for the frame-rate limit).
-    last_frame: Instant,
+    pub last_frame: Instant,
 }
 
 /// Seconds the benchmark measures (`cryo <project> --bench[=seconds]`), after 3 s of warm-up.
@@ -2730,8 +3291,20 @@ impl App {
         game: Option<project::GameConfig>,
         settings: Settings,
     ) -> Self {
-        apply_theme(&cc.egui_ctx);
-        let (renderer, render_error) = match cc.gl.as_ref() {
+        Self::with_context(&cc.egui_ctx, cc.gl.as_ref(), project_dir, autoplay, game, settings)
+    }
+
+    /// The editor on any egui context; without `gl` everything works except the 3D picture.
+    pub fn with_context(
+        ctx: &egui::Context,
+        gl: Option<&Arc<eframe::glow::Context>>,
+        project_dir: PathBuf,
+        autoplay: bool,
+        game: Option<project::GameConfig>,
+        settings: Settings,
+    ) -> Self {
+        apply_theme(ctx);
+        let (renderer, render_error) = match gl {
             Some(gl) => match Renderer::new(gl) {
                 Ok(r) => (Some(Arc::new(Mutex::new(r))), None),
                 Err(e) => (None, Some(e)),
@@ -2743,106 +3316,21 @@ impl App {
         });
 
         let game_only = game.is_some();
-        let mut st = State {
-            assets: Assets::new(project_dir.clone()),
-            film_tex: None,
-            game_only,
-            vsync_off: BENCH_SECONDS.get().is_some() || settings.fps() == 0,
-            project_dir,
-            scene_path: format!("scenes/Principal.{}", project::SCENE_EXT),
-            scene: Scene::default_scene(),
-            selected: None,
-            renderer,
-            render_error,
-            cam: EditorCamera::default(),
-            tool: Tool::Move,
-            drag: None,
-            play: None,
-            input: InputState::default(),
-            pads: crate::input::Gamepads::new(),
-            pad: crate::input::Pad::default(),
-            resolver: crate::input::Resolver::default(),
-            bindings: vec![],
-            bindings_for: PathBuf::new(),
-            raw_pressed: Default::default(),
-            raw_held: Default::default(),
-            show_controls: false,
-            rebinding: None,
-            mouse_grabbed: false,
-            pause_menu: false,
-            menus: crate::menus::Menus::default(),
-            menus_for: PathBuf::new(),
-            menu_screen: None,
-            menu_back: crate::menus::Screen::Main,
-            menu_focus: 0,
-            menu_confirm_from: 0,
-            menu_focus_memory: vec![],
-            menu_tex: Default::default(),
-            menu_opened: std::time::Instant::now(),
-            menu_confirm: None,
-            menu_fonts: Default::default(),
-            frame_count: 0,
-            loading: None,
-            loading_frames: 0,
-            first_scene: String::new(),
-            running_scene: String::new(),
-            show_menus_editor: false,
-            hud: crate::hud::Hud::default(),
-            hud_for: PathBuf::new(),
-            hud_sel: 0,
-            show_hud_editor: false,
-            rpg_edit: crate::rpg::Rpg::default(),
-            rpg_edit_for: PathBuf::new(),
-            show_rpg_editor: false,
-            rpg_page: None,
-            rpg_focus: 0,
-            rpg_pick: None,
-            rpg_carry: None,
-            icon_tex: HashMap::new(),
-            editor_fx: crate::fx::Particles::default(),
-            show_mesh_panel: true,
-            anim_graph: None,
-            nav_preview: None,
-            show_nav: false,
-            breakpoints: HashMap::new(),
-            debug_open: false,
-            debug_step: 0,
-            scroll_to_line: None,
-            debug_scrolled: None,
-            show_profiler: false,
-            prefabs: Default::default(),
-            draw_stats: (0, 0),
-            render_cpu_ms: 0.0,
-            tex_mem: (0, 0, 0),
-            preview_fx: true,
-            logs: vec![],
-            undo: vec![],
-            redo: vec![],
-            last_scene: Scene::empty(),
-            last_json: String::new(),
-            saved_json: String::new(),
-            editor: ScriptEditor::default(),
-            browser_dir: String::new(),
-            prop_cache: HashMap::new(),
-            focus_tab: None,
-            show_about: false,
-            mesh_edit: None,
-            timeline: Default::default(),
-            settings,
-            show_tutorials: false,
-            tutorial: None,
-            tab_rects: HashMap::new(),
-            toolbar_rect: egui::Rect::NOTHING,
-            menu_rect: egui::Rect::NOTHING,
-            show_grid: true,
-        };
+        let mut st = State::new(project_dir, game_only, settings);
+        st.renderer = renderer;
+        st.render_error = render_error;
         st.info(tr!("Cryo Engine {} — project: {}", "Cryo Engine {} — projeto: {}", env!("CARGO_PKG_VERSION"), st.project_dir.display()));
         let opened = match &game {
             Some(g) => Ok(g.scene.clone()),
             None => project::ensure_project(&st.project_dir),
         };
         match opened {
-            Ok(rel) => st.load_scene(&rel),
+            Ok(rel) => {
+                if !st.load_scene(&rel) && !game_only {
+                    // never save an empty scene over the one that could not be read
+                    st.new_scene();
+                }
+            }
             Err(e) => {
                 st.error(e);
                 st.reset_history();
@@ -2891,6 +3379,14 @@ impl App {
                 st.cam.frame(centre, 2.6);
             }
         }
+        // CRYO_DEMO=face adds the example of morphs, in the middle of its speech
+        if std::env::var("CRYO_DEMO").as_deref() == Ok("face") {
+            st.add_face_example();
+            if let Some(at) = st.selected.and_then(|id| st.scene.get(id)).map(|e| e.position) {
+                st.cam.frame(at + glam::Vec3::Y * 0.95, 0.85);
+            }
+            st.timeline_seek(1.9);
+        }
         // first launch: start the welcome tour
         if !st.settings.tour_seen && !game_only && !autoplay && std::env::var("CRYO_NO_TOUR").is_err() {
             st.tutorial = Some(("welcome", 0));
@@ -2911,14 +3407,11 @@ impl App {
         match std::env::var("CRYO_DEMO").as_deref() {
             Ok("menus") => st.show_menus_editor = true,
             Ok("profiler") => st.show_profiler = true,
+            // CRYO_DEMO=terrain: a new scene with a terrain being painted
+            Ok("terrain") => st.terrain_demo(),
             // CRYO_DEMO=nav: the scene's walkable area baked and drawn (screenshots)
             Ok("nav") => {
-                let mut copy = st.scene.clone();
-                crate::physics::fill_missing_colliders(&mut copy, &st.project_dir);
-                let nav = crate::navmesh::NavMesh::bake(&copy, &copy.navigation);
-                eprintln!("nav demo: {} spots", nav.count());
-                st.nav_preview = Some(std::sync::Arc::new(nav));
-                st.show_nav = true;
+                st.nav.show = true;
                 st.selected = None;
                 st.cam.pos = glam::Vec3::new(14.0, 26.0, 70.0);
                 st.cam.yaw = 0.25;
@@ -2985,15 +3478,18 @@ impl App {
                 }
             }
             Ok("hud") => st.show_hud_editor = true,
+            Ok("texts") => st.texts.open = true,
             Ok("rpg") => st.show_rpg_editor = true,
             _ => {}
         }
-        if autoplay || game_only {
+        if !game_only {
+            st.look_for_autosave();
+        }
+        st.look_for_updates(ctx);
+        if (autoplay && st.autosaved.found.is_none()) || game_only {
             st.start_play();
         }
-        let gpu = cc
-            .gl
-            .as_ref()
+        let gpu = gl
             .map(|gl| unsafe {
                 use eframe::glow::HasContext;
                 format!("{} ({})", gl.get_parameter_string(eframe::glow::RENDERER), gl.get_parameter_string(eframe::glow::VERSION))
@@ -3007,7 +3503,7 @@ impl App {
             cpu: vec![],
             pixels: [0.0; 2],
         });
-        App { dock: default_layout(), st, frames: 0, fps_at: Instant::now(), fps: 0.0, gpu, bench, show_fps: false, last_frame: Instant::now() }
+        App { dock: default_layout(), st, frames: 0, fps_at: Instant::now(), fps: 0.0, gpu, bench, check: crate::check::Check::new(), show_fps: false, last_frame: Instant::now() }
     }
 
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
@@ -3044,7 +3540,11 @@ impl App {
                 }
                 ui.separator();
                 if ui.button(tr!("New scene", "Nova cena")).clicked() {
-                    st.new_scene();
+                    if st.playing() {
+                        st.info(tr!("Stop the game before opening another scene.", "Pare o jogo antes de abrir outra cena."));
+                    } else {
+                        st.ask(Pending::NewScene);
+                    }
                     ui.close();
                 }
                 if ui.button(tr!("Save scene        Ctrl+S", "Salvar cena        Ctrl+S")).clicked() {
@@ -3076,7 +3576,7 @@ impl App {
                     .clicked()
                 {
                     ui.close();
-                    if let Some(dir) = rfd::FileDialog::new().set_title(tr!("Folder of video frames", "Pasta com os quadros do vídeo")).pick_folder() {
+                    if let Some(dir) = FileDialog::new().set_title(tr!("Folder of video frames", "Pasta com os quadros do vídeo")).pick_folder() {
                         st.import_video(&dir);
                     }
                 }
@@ -3092,9 +3592,17 @@ impl App {
                     ui.close();
                     st.show_rpg_editor = true;
                 }
+                if ui.button(tr!("Texts and languages…", "Textos e idiomas…")).on_hover_text(tr!("Translate the texts of the game: a table that any spreadsheet program opens, and the language is chosen in Options.", "Traduza os textos do jogo: uma tabela que qualquer programa de planilhas abre, e o idioma se escolhe em Opções.")).clicked() {
+                    ui.close();
+                    st.texts.open = true;
+                }
+                if ui.button(tr!("Project settings…", "Configurações do projeto…")).on_hover_text(tr!("Title, icon, version and first scene of the game", "Título, ícone, versão e cena inicial do jogo")).clicked() {
+                    ui.close();
+                    st.project_window.open = true;
+                }
                 if ui.button(tr!("Export game…", "Exportar jogo…")).on_hover_text(tr!("Creates a folder with the game ready to run without the editor", "Gera uma pasta com o jogo pronto para rodar sem o editor")).clicked() {
                     ui.close();
-                    st.export_dialog();
+                    st.export_with(false);
                 }
                 if ui
                     .button(tr!("Export for another system…", "Exportar para outro sistema…"))
@@ -3110,33 +3618,95 @@ impl App {
                 ui.menu_button(tr!("Open scene", "Abrir cena"), |ui| {
                     for rel in project::list_files(&st.project_dir, project::SCENE_EXT) {
                         if ui.button(&rel).clicked() {
-                            st.load_scene(&rel);
+                            if st.playing() {
+                                st.info(tr!("Stop the game before opening another scene.", "Pare o jogo antes de abrir outra cena."));
+                            } else {
+                                st.ask(Pending::Scene(rel.clone()));
+                            }
                             ui.close();
                         }
                     }
                 });
                 ui.separator();
                 if ui.button(tr!("Quit", "Sair")).clicked() {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    ui.close();
+                    st.ask(Pending::Quit);
                 }
             });
             ui.menu_button(tr!("Edit", "Editar"), |ui| {
-                if ui.button(tr!("Undo               Ctrl+Z", "Desfazer           Ctrl+Z")).clicked() {
+                let editing = !st.playing();
+                let by_hand = (!st.without_key().is_empty()).then(|| tr!("Change in the preview", "Mudança na prévia"));
+                let (back, again) = (by_hand.or(st.history.undo_names().next().map(String::from)), st.history.redo_names().next().map(String::from));
+                let undo = egui::Button::new(match &back {
+                    Some(name) => tr!("Undo: {name}", "Desfazer: {name}"),
+                    None => tr!("Undo", "Desfazer"),
+                });
+                if ui.add_enabled(editing && back.is_some(), undo.shortcut_text("Ctrl+Z")).clicked() {
                     st.undo();
                     ui.close();
                 }
-                if ui.button(tr!("Redo         Ctrl+Shift+Z", "Refazer      Ctrl+Shift+Z")).clicked() {
+                let redo = egui::Button::new(match &again {
+                    Some(name) => tr!("Redo: {name}", "Refazer: {name}"),
+                    None => tr!("Redo", "Refazer"),
+                });
+                if ui.add_enabled(editing && again.is_some(), redo.shortcut_text("Ctrl+Shift+Z")).clicked() {
                     st.redo();
                     ui.close();
                 }
+                ui.add_enabled_ui(editing && back.is_some(), |ui| {
+                    ui.menu_button(tr!("History", "Histórico"), |ui| {
+                        ui.label(RichText::new(tr!("Undo up to, and including:", "Desfazer até, inclusive:")).small().weak());
+                        let names: Vec<String> = st.history.undo_names().take(20).map(String::from).collect();
+                        for (i, name) in names.iter().enumerate() {
+                            if ui.button(name).clicked() {
+                                if !st.without_key().is_empty() {
+                                    st.undo(); // (what is not in the list)
+                                }
+                                for _ in 0..=i {
+                                    st.undo();
+                                }
+                                ui.close();
+                            }
+                        }
+                    });
+                });
                 ui.separator();
-                if ui.button(tr!("Duplicate          Ctrl+D", "Duplicar           Ctrl+D")).clicked() {
-                    st.duplicate_selected();
-                    ui.close();
+                let count = if editing { st.selection().len() } else { 0 };
+                for (label, keys, min, act) in [
+                    (tr!("Duplicate", "Duplicar"), "Ctrl+D", 1, "dup"),
+                    (tr!("Delete", "Excluir"), "Del", 1, "del"),
+                    (tr!("Group", "Agrupar"), "Ctrl+G", 1, "group"),
+                    (tr!("Drop to the floor", "Encostar no chão"), "End", 1, "floor"),
+                    (tr!("Select all", "Selecionar tudo"), "Ctrl+A", 0, "all"),
+                    (tr!("Find in scripts…", "Localizar nos scripts…"), "Ctrl+Shift+F", 0, "find"),
+                ] {
+                    if ui.add_enabled(editing && count >= min, egui::Button::new(label).shortcut_text(keys)).clicked() {
+                        match act {
+                            "dup" => st.duplicate_selected(),
+                            "del" => st.delete_selected(),
+                            "group" => st.group_selected(),
+                            "floor" => st.drop_to_floor(),
+                            "find" => st.open_find_all(None),
+                            _ => st.select_all(st.scene.entities.iter().map(|e| e.id).collect()),
+                        }
+                        ui.close();
+                    }
                 }
-                if ui.button(tr!("Delete                Del", "Excluir               Del")).clicked() {
-                    st.delete_selected();
-                    ui.close();
+                for (label, min, spread) in [(tr!("Align with the main one", "Alinhar com o principal"), 2, false), (tr!("Distribute evenly", "Distribuir por igual"), 3, true)] {
+                    ui.add_enabled_ui(count >= min, |ui| {
+                        ui.menu_button(label, |ui| {
+                            for (axis, name) in ["X", "Y", "Z"].into_iter().enumerate() {
+                                if ui.button(name).clicked() {
+                                    if spread {
+                                        st.distribute_selected(axis);
+                                    } else {
+                                        st.align_selected(axis);
+                                    }
+                                    ui.close();
+                                }
+                            }
+                        });
+                    });
                 }
             });
             ui.menu_button(tr!("Object", "Objeto"), |ui| st.create_menu(ui));
@@ -3174,6 +3744,10 @@ impl App {
                     "https://victor-477.github.io/Cryo-Gen/",
                 );
                 ui.separator();
+                if ui.button(tr!("Look for updates…", "Procurar atualizações…")).clicked() {
+                    st.ask_for_updates(ui.ctx(), true);
+                    ui.close();
+                }
                 if ui.button(tr!("About Cryo Engine", "Sobre a Cryo Engine")).clicked() {
                     st.show_about = true;
                     ui.close();
@@ -3190,6 +3764,12 @@ impl App {
                 })
                 .response
                 .on_hover_text("Language / Idioma");
+                if let Some(new) = st.new_version().map(|r| r.version.clone()) {
+                    let hint = tr!("There is a new version: see what is in it", "Há uma versão nova: veja o que ela traz");
+                    if ui.button(RichText::new(format!("⬆ {new}")).color(ACCENT)).on_hover_text(hint).clicked() {
+                        st.updates.open = true;
+                    }
+                }
             });
         });
     }
@@ -3206,6 +3786,26 @@ impl App {
                 if ui.selectable_label(st.tool == tool, label).on_hover_text(tip).clicked() {
                     st.tool = tool;
                 }
+            }
+            let snap = ui.menu_button(RichText::new(tr!("Snap", "Encaixe")).color(if st.settings.snap.on { ACCENT } else { ui.visuals().text_color() }), |ui| {
+                let s = &mut st.settings.snap;
+                ui.checkbox(&mut s.on, tr!("Move by steps", "Mover em passos"));
+                for (name, v, unit, range) in [
+                    (tr!("Move", "Mover"), &mut s.metres, " m", 0.01..=100.0),
+                    (tr!("Rotate", "Girar"), &mut s.degrees, "°", 1.0..=180.0),
+                    (tr!("Scale", "Escala"), &mut s.scale, "×", 0.01..=10.0),
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.add(crate::panels::num(v).range(range).speed(0.05).suffix(unit));
+                        ui.label(name);
+                    });
+                }
+                ui.label(RichText::new(tr!("Hold Ctrl while dragging to do the opposite.", "Segure Ctrl ao arrastar para fazer o contrário.")).small().weak());
+            });
+            snap.response.on_hover_text(tr!("Moves, rotates and scales by steps, so pieces fit together", "Move, gira e escala em passos, para as peças se encaixarem"));
+            if st.settings.snap != st.snap_saved && !ui.input(|i| i.pointer.any_down()) {
+                st.snap_saved = st.settings.snap;
+                st.settings.save();
             }
             ui.separator();
             ui.menu_button(tr!("+ Create", "+ Criar"), |ui| st.create_menu(ui));
@@ -3255,6 +3855,13 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.run_frame(ui);
+    }
+}
+
+impl App {
+    /// One frame: the simulation, then the interface.
+    pub fn run_frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         // frame-rate limit: a running game waits here until its next frame is due. With the
         // screen's sync on, the wait stops a little early and the sync does the exact timing.
@@ -3276,6 +3883,9 @@ impl eframe::App for App {
         }
         self.last_frame = Instant::now();
         let frame_start = Instant::now();
+        for p in project::take_problems() {
+            self.st.error(p);
+        }
 
         self.frames += 1;
         let el = self.fps_at.elapsed().as_secs_f32();
@@ -3297,6 +3907,11 @@ impl eframe::App for App {
                 self.st.finish_mesh_edit(true);
             }
         }
+        if let Some(entity) = self.st.terrain_edit.as_ref().map(|s| s.entity) {
+            if self.st.selected != Some(entity) || self.st.scene.get(entity).is_none() {
+                self.st.leave_modes();
+            }
+        }
 
         let frame_dt = ctx.input(|i| i.stable_dt).min(0.1);
         self.st.timeline_tick(frame_dt);
@@ -3316,13 +3931,19 @@ impl eframe::App for App {
             }
         }
         self.st.collect_input(&ctx);
+        self.st.online_input();
         self.st.shortcuts(&ctx);
         self.st.apply_mouse_lock(&ctx);
         let mut next_scene = None;
+        let mut language_request = None;
         let mut menu_request = None;
         let menu_open = self.st.menu_screen.is_some();
+        self.st.reload_tick();
         self.st.debug_sync();
-        if let Some(play) = &mut self.st.play {
+        if self.st.is_guest() {
+            self.st.online_follow();
+            ctx.request_repaint();
+        } else if let Some(play) = &mut self.st.play {
             play.rt.set_menu_open(menu_open);
             // stopped at a breakpoint: the game waits for the debugger
             if !play.paused && play.rt.debug_hit.is_none() {
@@ -3338,7 +3959,8 @@ impl eframe::App for App {
                     }
                 }
                 let st = &self.st.settings;
-                play.rt.audio.set_mix(st.volume_master.unwrap_or(1.0), st.volume_music.unwrap_or(1.0), st.volume_effects.unwrap_or(1.0));
+                let channels = [st.volume_effects, st.volume_music, st.volume_voices, st.volume_ambience];
+                play.rt.audio.set_mix(st.volume_master.unwrap_or(1.0), channels.map(|v| v.unwrap_or(1.0)));
                 play.rt.update(&mut self.st.scene, &self.st.input, dt, &mut self.st.logs);
                 // scene.load(...) from a script: the next level replaces this one
                 next_scene = play.rt.take_scene_request();
@@ -3347,6 +3969,7 @@ impl eframe::App for App {
                     self.st.rpg_carry = play.rt.rpg_state();
                 }
                 menu_request = play.rt.take_menu_request();
+                language_request = play.rt.take_language_request();
                 // CRYO_DEMO=qte shows a quick time event shortly after Play (for screenshots)
                 if play.rt.qte.is_none() && play.rt.real_time > 1.0 && play.rt.qte_result.is_none() {
                     if std::env::var("CRYO_DEMO").as_deref() == Ok("qte") {
@@ -3363,6 +3986,8 @@ impl eframe::App for App {
             }
             ctx.request_repaint();
         }
+        self.st.keep_up_with_areas();
+        self.st.online_tell();
         if let Some(next) = next_scene {
             self.st.switch_scene(&next);
         }
@@ -3375,6 +4000,9 @@ impl eframe::App for App {
             }
             None => {}
         }
+        if let Some(code) = language_request {
+            self.st.set_game_language(&code);
+        }
         self.st.update_loading();
 
         // --- exported game: only the game screen ---
@@ -3382,10 +4010,12 @@ impl eframe::App for App {
             egui::CentralPanel::no_frame().show(ui, |ui| self.st.game_view(ui));
             // the menus: main, pause, options, credits (Esc or the gamepad's Start)
             let rect = ctx.content_rect();
-            egui::Area::new(egui::Id::new("menus_area")).order(egui::Order::Foreground).fixed_pos(rect.min).show(&ctx, |ui| {
+            let covered = self.st.menu_screen.is_some() || self.st.loading.is_some() || self.st.rpg_page.is_some();
+            egui::Area::new(egui::Id::new("menus_area")).order(egui::Order::Foreground).fixed_pos(rect.min).interactable(covered).show(&ctx, |ui| {
                 ui.set_min_size(rect.size());
                 self.st.menus_ui(ui, rect);
             });
+            self.st.online_ui(&ctx);
             if ctx.input(|i| i.key_pressed(Key::F3)) {
                 self.show_fps = !self.show_fps;
             }
@@ -3399,6 +4029,7 @@ impl eframe::App for App {
                 painter.text(pos, egui::Align2::RIGHT_TOP, &text, font, Color32::from_rgb(140, 255, 140));
             }
             self.bench_frame(&ctx, frame_start);
+            self.check_frame(&ctx);
             return;
         }
 
@@ -3419,6 +4050,9 @@ impl eframe::App for App {
             let mut style = Style::from_egui(ui.style());
             style.tab_bar.bg_fill = Color32::from_rgb(21, 21, 23);
             style.separator.width = 3.0;
+            // egui_dock gives the scroll bars of two windows of tabs the same id, so that dragging one
+            // would move both (the mouse wheel over the tabs scrolls them all the same)
+            style.tab_bar.show_scroll_bar_on_overflow = self.dock.iter_surfaces().count() < 2;
             DockArea::new(&mut self.dock)
                 .style(style)
                 .show_close_buttons(false)
@@ -3427,13 +4061,20 @@ impl eframe::App for App {
                 .show_inside(ui, &mut self.st);
         });
 
+        let timeline = std::mem::take(&mut self.st.timeline.drawn);
+        self.st.watch_preview(timeline);
+        self.st.watch_sound();
+
         if ctx.input(|i| i.key_pressed(Key::F1)) {
             self.st.show_tutorials = !self.st.show_tutorials;
         }
         self.st.tutorial_ui(&ctx);
         self.st.menus_editor_ui(&ctx);
+        self.st.project_window_ui(&ctx);
         self.st.hud_editor_ui(&ctx);
         self.st.rpg_editor_ui(&ctx);
+        self.st.texts_window_ui(&ctx);
+        self.st.updates_ui(&ctx);
         self.st.animator_ui(&ctx);
         self.st.debugger_ui(&ctx);
         self.st.profiler_ui(&ctx);
@@ -3441,8 +4082,10 @@ impl eframe::App for App {
             self.st.show_profiler = !self.st.show_profiler;
         }
         // what drawing this frame cost, for the profiler
-        let (gpu, tex) = self.st.renderer.as_ref().and_then(|r| r.lock().ok().map(|r| (r.gpu_ms, r.tex_bytes))).unwrap_or((0.0, (0, 0, 0)));
-        self.st.tex_mem = tex;
+        let mut gpu = 0.0;
+        if let Some(mut r) = self.st.renderer.as_ref().and_then(|r| r.lock().ok()) {
+            (gpu, self.st.tex_mem, self.st.drawn) = (r.gpu_ms(), r.tex_bytes(), std::mem::take(&mut r.stats));
+        }
         let cpu = std::mem::take(&mut self.st.render_cpu_ms);
         if let Some(p) = &mut self.st.play {
             p.rt.prof.add_render(cpu, gpu);
@@ -3467,8 +4110,28 @@ impl eframe::App for App {
                 });
         }
 
+        self.st.find_all_ui(&ctx);
         self.st.watch_prefabs();
+        self.st.watch_terrains();
+        self.st.watch_files(&ctx);
+        self.st.watch_areas(&ctx);
+        self.st.watch_navigation(&ctx);
+        self.st.watch_scripts();
+        self.st.keep_prefab_top();
         self.st.track_history(&ctx);
+        self.st.autosave(false);
+        self.st.autosave_ui(&ctx);
+        // closing the window asks about unsaved work first
+        if ctx.input(|i| i.viewport().close_requested()) && !self.st.quit_now {
+            self.st.ask(Pending::Quit);
+            if !self.st.quit_now {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+        }
+        self.st.pending_ui(&ctx);
+        if self.st.quit_now {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
     }
 }
 
@@ -3493,7 +4156,7 @@ impl App {
         println!("{report}");
         let path = self.st.project_dir.join("bench-report.txt");
         if std::fs::write(&path, &report).is_ok() {
-            println!("written to {}", path.display());
+            println!("{}", tr!("written to {}", "gravado em {}", path.display()));
         }
         self.bench = None;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -3512,7 +4175,7 @@ impl egui_dock::TabViewer for State {
             Tab::Scene => tr!("🌐 Scene", "🌐 Cena").into(),
             Tab::Game => tr!("🎮 Game", "🎮 Jogo").into(),
             Tab::Script => {
-                let star = if self.editor.dirty() { " *" } else { "" };
+                let star = if self.dirty_scripts().is_empty() { "" } else { " *" };
                 let name = self.editor.path.as_deref().and_then(|p| p.rsplit('/').next()).unwrap_or("Script");
                 format!("📜 {name}{star}").into()
             }
@@ -3554,7 +4217,16 @@ impl egui_dock::TabViewer for State {
     }
 }
 
+/// The fonts of egui. The one of the code, which has arrows and other signs, also draws what
+/// the one of the interface does not have.
+pub fn fonts() -> egui::FontDefinitions {
+    let mut defs = egui::FontDefinitions::default();
+    defs.families.entry(egui::FontFamily::Proportional).or_default().push("Hack".into());
+    defs
+}
+
 fn apply_theme(ctx: &egui::Context) {
+    ctx.set_fonts(fonts());
     let mut v = egui::Visuals::dark();
     let panel = Color32::from_rgb(36, 36, 39);
     v.panel_fill = panel;
