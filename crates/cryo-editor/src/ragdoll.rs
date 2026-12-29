@@ -340,6 +340,12 @@ pub struct Limp {
     pub mark: u64,
 }
 
+impl Limp {
+    pub fn new(bones: Vec<Mat4>) -> Limp {
+        Limp { bones: Arc::new(bones), mark: new_mark() }
+    }
+}
+
 fn new_mark() -> u64 {
     static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     LAST.fetch_add(1, std::sync::atomic::Ordering::Relaxed)

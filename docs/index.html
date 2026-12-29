@@ -879,6 +879,11 @@ self.set_morph(<span class="s">"Smile"</span>, <span class="k">nil</span>, <span
   <li>An element of the <a href="#hud">HUD</a> can belong to a player too (<b>Screen</b>): it hangs from the part of that player. Sounds with a place are heard from the nearest camera.</li>
   <li><code>on key_down</code>, quick time events and the menus of the RPG answer to the first player; the game's menus, to everyone.</li>
 </ul>
+<h3>On several computers (an experiment)</h3>
+<p>A game made for several players on one screen can also be played on up to four computers of the same network, each player with a screen of their own, without any change in its scripts. For now it is only started from the command line, and what it does may change in the next versions:</p>
+<pre><code>cryo MyGame --host                  <span class="c"># on the first computer: it shows its address</span>
+cryo MyGame --join 192.168.0.10     <span class="c"># on the others, that need the same project (or the same exported game)</span></code></pre>
+<p>The first computer runs the game, and the others send what their players do and show what happens: <code>input.player(2)</code> is who came in first. Use it in networks that you trust: anyone in the same network can come in while the game is open. How it works, what was measured and what is still missing are in <a href="https://github.com/Victor-477/Cryo-Gen/blob/main/docs/multijogador.md">docs/multijogador.md</a> (in Portuguese).</p>
 
 <h2 id="prefabs">Prefabs and levels</h2>
 <ul>

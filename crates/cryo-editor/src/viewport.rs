@@ -1210,7 +1210,7 @@ impl State {
         let views = match title_cam {
             Some(camera) => vec![crate::scene::View { camera, player: 0, area: [0.0, 0.0, 1.0, 1.0] }],
             // a cutscene or a script may have switched to another camera
-            None => self.scene.views(self.play.as_ref().and_then(|p| p.rt.active_camera)),
+            None => self.scene.views_for(self.play.as_ref().and_then(|p| p.rt.active_camera), self.play.as_ref().and_then(|p| p.rt.seat)),
         };
         if views.is_empty() {
             painter.rect_filled(rect, 0.0, Color32::from_rgb(12, 12, 14));
@@ -1354,6 +1354,8 @@ impl State {
                     }
                 }
             }
+            // (a game that is looking for the one of somebody else)
+            None if self.game_only => {}
             None => {
                 painter.text(
                     rect.center_bottom() + egui::vec2(0.0, -14.0),

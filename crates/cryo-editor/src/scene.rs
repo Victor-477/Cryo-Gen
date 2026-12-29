@@ -1233,6 +1233,18 @@ impl Scene {
         players.into_iter().zip(areas).map(|((player, camera), area)| View { camera, player, area }).collect()
     }
 
+    /// The same, for a screen that has only one of the players (`seat`).
+    pub fn views_for(&self, chosen: Option<u64>, seat: Option<u8>) -> Vec<View> {
+        let views = self.views(chosen);
+        match seat {
+            Some(seat) if views.len() > 1 => {
+                let own = views.iter().find(|v| v.player == seat).unwrap_or(&views[0]);
+                vec![View { area: [0.0, 0.0, 1.0, 1.0], ..*own }]
+            }
+            _ => views,
+        }
+    }
+
     pub fn to_json(&self) -> String {
         serde_json::to_string_pretty(self).unwrap_or_default()
     }

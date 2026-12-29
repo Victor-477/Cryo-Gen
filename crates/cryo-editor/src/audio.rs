@@ -1,6 +1,7 @@
 //! Audio: sound effects and music (.wav, .ogg, .mp3) through rodio.
 
 use crate::bus::{Desk, Dials};
+use crate::runtime::Event;
 use crate::sound::Echoes;
 use glam::{Mat4, Vec3};
 use rodio::mixer::Mixer;
@@ -77,7 +78,7 @@ struct Effect {
 }
 
 /// How a sound effect is played.
-#[derive(Clone)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Way {
     pub volume: f32,
     /// 1 is the sound as it is, 2 twice as fast and an octave higher.
@@ -136,6 +137,10 @@ struct Fader {
 }
 
 pub struct Audio {
+    /// The music of the game: its file and volume.
+    pub tune: Option<(String, f32)>,
+    /// What was played and changed, kept when somebody else shows this game too.
+    pub diary: Option<Vec<Event>>,
     project_dir: PathBuf,
     sink: Option<Output>,
     desk: Option<Desk>,
@@ -165,6 +170,8 @@ pub struct Audio {
 impl Audio {
     pub fn new(project_dir: PathBuf) -> Self {
         Audio {
+            tune: None,
+            diary: None,
             project_dir,
             sink: None,
             desk: None,
@@ -237,11 +244,24 @@ impl Audio {
 
     /// Plays once a sound of the screen: menus, buttons.
     pub fn play(&mut self, rel: &str, volume: f32) -> Result<u64, String> {
-        self.play_as(rel, Way { volume, echoes: false, ..Default::default() })
+        self.start(rel, Way { volume, echoes: false, ..Default::default() })
     }
 
     /// Plays a sound effect in some way. Returns its number, for the functions that change it.
     pub fn play_as(&mut self, rel: &str, way: Way) -> Result<u64, String> {
+        let told = self.diary.is_some().then(|| way.clone());
+        let key = self.start(rel, way)?;
+        if let Some(way) = told {
+            self.note(Event::Sound { key, file: rel.into(), way });
+        }
+        Ok(key)
+    }
+
+    fn note(&mut self, what: Event) {
+        self.diary.iter_mut().for_each(|d| d.push(what.clone()));
+    }
+
+    fn start(&mut self, rel: &str, way: Way) -> Result<u64, String> {
         let data = self.bytes(rel)?;
         self.played += 1;
         self.last_id += 1;
@@ -264,7 +284,7 @@ impl Audio {
         if self.playing.iter().filter(|p| !p.way.looped).count() > 48 {
             let level = |p: &Effect| p.dials.level.iter().map(|d| d.get()).sum::<f32>();
             let least = self.playing.iter().filter(|p| !p.way.looped).min_by(|a, b| level(a).total_cmp(&level(b))).map(|p| p.id);
-            self.stop(least.unwrap_or_default());
+            self.stop_some(|p| Some(p.id) == least);
         }
         Ok(self.last_id)
     }
@@ -345,16 +365,19 @@ impl Audio {
         if let Some(i) = self.playing.iter().position(|p| p.id == id) {
             change(&mut self.playing[i].way);
             self.turn(&self.playing[i]);
+            self.note(Event::Change { key: id, way: self.playing[i].way.clone() });
         }
     }
 
     pub fn stop(&mut self, id: u64) {
         self.stop_some(|p| p.id == id);
+        self.note(Event::Stop { key: id });
     }
 
     /// Ends the sounds that a clip of the Timeline started.
     pub fn stop_clip(&mut self, clip: usize) {
         self.stop_some(|p| p.way.clip == Some(clip));
+        self.note(Event::StopClip { clip });
     }
 
     fn stop_some(&mut self, which: impl Fn(&Effect) -> bool) {
@@ -369,6 +392,7 @@ impl Audio {
 
     /// Changes the volume of a channel, for scripts: at once, or in some seconds.
     pub fn set_channel(&mut self, channel: Channel, volume: f32, seconds: f32) {
+        self.note(Event::Channel { channel, volume, seconds });
         let f = &mut self.faders[channel as usize];
         f.to = volume.clamp(0.0, 2.0);
         f.speed = (f.to - f.now).abs() / seconds.max(1e-3);
@@ -385,6 +409,7 @@ impl Audio {
             p.pause(); // heard when the menu closes
         }
         self.music = track;
+        self.tune = Some((rel.to_string(), volume));
         Ok(())
     }
 
@@ -457,10 +482,12 @@ impl Audio {
 
     pub fn stop_music(&mut self) {
         self.music = None;
+        self.tune = None;
     }
 
     pub fn stop_all(&mut self) {
-        self.music = None;
+        self.note(Event::Silence);
+        self.stop_music();
         self.menu_music = None;
         self.film = None;
         self.stop_some(|_| true);

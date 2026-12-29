@@ -47,6 +47,8 @@ mod fx;
 mod fbx;
 mod texcomp;
 mod nav;
+mod net;
+mod online;
 #[cfg(all(test, target_os = "linux"))]
 mod offscreen;
 mod nav_ui;
@@ -119,6 +121,9 @@ struct Args {
     /// Folder for the files that the packages of the engine take (see scripts/package.sh).
     package: Option<PathBuf>,
     version: bool,
+    /// The game is open to other computers, at this port; or it is played in the one of another.
+    host: Option<u16>,
+    join: Option<String>,
 }
 
 fn usage() -> String {
@@ -140,6 +145,9 @@ Usage: cryo [project_folder] [--play | --game | --bench[=seconds] | --check[=sec
   --runtime file   with --export: the `cryo` program of another system, to export for it
   --ashen          creates the Ashen Keep example game in the folder (if it has no scene) and opens it
   --outpost        the same with the Outpost Kestrel example
+  --host[=port]    runs the game and lets other computers of the network in, as the players after
+                   the first one (an experiment: see docs/multijogador.md)
+  --join address   plays in the game of the computer at that address, with the same project
   --version        says which version this is",
         "Cryo Engine
 
@@ -158,6 +166,9 @@ Uso: cryo [pasta_do_projeto] [--play | --game | --bench[=segundos] | --check[=se
   --runtime arquivo  com --export: o programa `cryo` de outro sistema, para exportar para ele
   --ashen            cria o jogo de exemplo Ashen Keep na pasta (se ela não tem cena) e abre
   --outpost          o mesmo com o exemplo Outpost Kestrel
+  --host[=porta]     roda o jogo e deixa outros computadores da rede entrarem, como os jogadores
+                     depois do primeiro (um experimento: veja docs/multijogador.md)
+  --join endereço    joga no jogo do computador com esse endereço, com o mesmo projeto
   --version          diz que versão é esta"
     )
 }
@@ -188,6 +199,14 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--outpost" => out.outpost = true,
             "-h" | "--help" => out.help = true,
             "-V" | "--version" => out.version = true,
+            h if h == "--host" || h.starts_with("--host=") => {
+                let port = h.strip_prefix("--host=").map_or(Ok(net::PORT), |p| p.parse());
+                out.host = Some(port.map_err(|_| tr!("`{h}`: the port is a number up to 65535", "`{h}`: a porta é um número até 65535"))?);
+            }
+            j if j == "--join" || j.starts_with("--join=") => {
+                let address = path(j, "--join", &mut args).map_err(|_| tr!("`--join` needs the address of the host after it, like 192.168.0.10", "falta o endereço do anfitrião depois de `--join`, como 192.168.0.10"))?;
+                out.join = Some(address.to_string_lossy().into_owned());
+            }
             b if b == "--bench" || b.starts_with("--bench=") => out.bench = Some(seconds(b, "--bench", 20.0)?),
             c if c == "--check" || c.starts_with("--check=") => out.check = Some(seconds(c, "--check", 10.0)?),
             e if e == "--export" || e.starts_with("--export=") => out.export = Some(path(e, "--export", &mut args)?),
@@ -202,6 +221,9 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     }
     if out.export.is_some() && out.project.is_none() {
         return Err(tr!("`--export` needs the folder of the project: cryo project_folder --export folder", "`--export` precisa da pasta do projeto: cryo pasta_do_projeto --export pasta"));
+    }
+    if out.host.is_some() && out.join.is_some() {
+        return Err(tr!("choose between `--host` and `--join`", "escolha entre `--host` e `--join`"));
     }
     if out.runtime.is_some() && out.export.is_none() {
         return Err(tr!("`--runtime` goes with `--export`", "`--runtime` é usado com `--export`"));
@@ -292,7 +314,8 @@ fn main() -> eframe::Result {
         let _ = check::SECONDS.set(secs);
     }
     let mut project_dir = args.project;
-    let (autoplay, game_flag) = (args.play, args.game || args.bench.is_some() || args.check.is_some());
+    let (host, join) = (args.host, args.join);
+    let (autoplay, game_flag) = (args.play, args.game || args.bench.is_some() || args.check.is_some() || host.is_some() || join.is_some());
     let (ashen_flag, outpost_flag) = (args.ashen, args.outpost);
     if ashen_flag {
         let dir = project_dir.clone().unwrap_or_else(|| settings::default_project_dir().with_file_name("AshenKeep"));
@@ -361,7 +384,15 @@ fn main() -> eframe::Result {
     let result = eframe::run_native(
         "Cryo Engine",
         options,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, project_dir, autoplay, game, settings)))),
+        Box::new(move |cc| {
+            let mut app = app::App::new(cc, project_dir, autoplay, game, settings);
+            if let Some(port) = host {
+                app.st.host_game(port);
+            } else if let Some(address) = join {
+                app.st.join_game(&address);
+            }
+            Ok(Box::new(app))
+        }),
     );
     if result.is_ok() {
         // what `--check` found
@@ -396,7 +427,10 @@ mod tests {
         assert!(args(&["x", "--export"]).is_err() && args(&["x", "--export", "--play"]).is_err(), "needs a folder");
         assert!(args(&["--export", "out"]).is_err(), "needs a project");
         assert!(args(&["x", "--runtime", "cryo.exe"]).is_err(), "only with --export");
-        for flag in ["--play", "--game", "--bench", "--check", "--export", "--runtime", "--ashen", "--outpost"] {
+        assert_eq!((args(&["x", "--host"]).unwrap().host, args(&["--host=5000"]).unwrap().host), (Some(net::PORT), Some(5000)));
+        assert_eq!(args(&["x", "--join", "10.0.0.2:5000"]).unwrap().join, Some("10.0.0.2:5000".into()));
+        assert!(args(&["--host=70000"]).is_err() && args(&["--join"]).unwrap_err().contains("192.168.0.10") && args(&["--host", "--join=a"]).is_err());
+        for flag in ["--play", "--game", "--bench", "--check", "--export", "--runtime", "--ashen", "--outpost", "--host", "--join"] {
             for lang in i18n::Lang::ALL {
                 i18n::set_lang(lang);
                 assert!(usage().contains(flag), "{flag} is explained in {}", lang.name());

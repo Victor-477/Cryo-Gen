@@ -59,6 +59,13 @@ pub(crate) fn over_the_game(ui: &mut egui::Ui, rect: egui::Rect, name: &str) -> 
     ui.new_child(if own { place } else { place.layer_id(egui::LayerId::new(egui::Order::Foreground, egui::Id::new(name))) })
 }
 
+impl Play {
+    /// A game that runs in another computer, and is only shown here.
+    pub fn watching(scene: &Scene, rt: Runtime) -> Play {
+        Play { backup: scene.clone(), backup_selected: None, rt, paused: false }
+    }
+}
+
 /// Something asked for that replaces the open scene or script.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pending {
@@ -171,7 +178,7 @@ pub struct State {
     area_wait: (usize, u32),
     /// The scene the game started with, and the one running now.
     first_scene: String,
-    running_scene: String,
+    pub running_scene: String,
     pub show_menus_editor: bool,
     pub project_window: crate::project_ui::ProjectWindow,
     /// The game's HUD (hud.json) and the element picked in its editor.
@@ -181,6 +188,8 @@ pub struct State {
     pub show_hud_editor: bool,
     pub texts: crate::texts_ui::GameTexts,
     pub updates: crate::updates::Updates,
+    /// The other computers that play this game.
+    pub online: Option<crate::online::Online>,
     /// The RPG data being edited (Game > RPG).
     rpg_edit: crate::rpg::Rpg,
     rpg_edit_for: PathBuf,
@@ -312,6 +321,7 @@ impl State {
             show_hud_editor: false,
             texts: Default::default(),
             updates: Default::default(),
+            online: None,
             rpg_edit: crate::rpg::Rpg::default(),
             rpg_edit_for: PathBuf::new(),
             show_rpg_editor: false,
@@ -1706,6 +1716,7 @@ impl State {
         self.drag = None;
         self.first_scene = self.scene_path.clone();
         self.running_scene = self.scene_path.clone();
+        self.online_level();
         self.menu_screen = None;
         self.menu_confirm = None;
         self.loading = None;
@@ -1745,6 +1756,12 @@ impl State {
             };
         }
         self.menu_screen = screen;
+    }
+
+    /// Takes every menu off the screen.
+    pub fn leave_menus(&mut self) {
+        self.set_screen(None);
+        (self.menu_confirm, self.loading) = (None, None);
     }
 
     /// Leaves the menus and lets the game run.
@@ -1817,6 +1834,9 @@ impl State {
             return;
         }
         self.menu_confirm = None;
+        if self.only_for_the_host(&b.action) {
+            return;
+        }
         let from = self.menu_screen.unwrap_or(Screen::Pause);
         match b.action.as_str() {
             "start" => {
@@ -1925,6 +1945,8 @@ impl State {
             return;
         }
         match self.menu_screen {
+            // (a guest that is not in a game)
+            None if self.play.is_none() => {}
             None => {
                 self.set_screen(Some(Screen::Pause));
                 if let Some(p) = &mut self.play {
@@ -2247,21 +2269,28 @@ impl State {
         }
     }
 
+    /// A scene of the project, to be played.
+    pub fn scene_from_file(&mut self, rel: &str) -> Option<Scene> {
+        match std::fs::read_to_string(self.project_dir.join(rel)).map_err(|e| e.to_string()).and_then(|s| Scene::from_json(&s)) {
+            Ok(mut scene) => {
+                // copies of prefabs take the changes made to them since this scene was saved
+                for p in scene.sync_prefabs(&self.project_dir) {
+                    self.error(p);
+                }
+                Some(scene)
+            }
+            Err(e) => {
+                self.error(tr!("Could not load {rel}: {e}", "Não foi possível carregar {rel}: {e}"));
+                None
+            }
+        }
+    }
+
     /// While playing: replaces the scene with another one of the project and starts it.
     /// Stop still brings back the scene the game started from.
     pub fn switch_scene_now(&mut self, rel: &str) {
-        let scene = match std::fs::read_to_string(self.project_dir.join(rel)).map_err(|e| e.to_string()).and_then(|s| Scene::from_json(&s)) {
-            Ok(s) => s,
-            Err(e) => {
-                self.error(tr!("Could not load {rel}: {e}", "Não foi possível carregar {rel}: {e}"));
-                return;
-            }
-        };
+        let Some(scene) = self.scene_from_file(rel) else { return };
         self.scene = scene;
-        // copies of prefabs take the changes made to them since this scene was saved
-        for p in self.scene.sync_prefabs(&self.project_dir) {
-            self.error(p);
-        }
         self.selected = None;
         self.running_scene = rel.to_string();
         if self.game_only {
@@ -2278,6 +2307,7 @@ impl State {
         if let Some(p) = &mut self.play {
             p.rt = rt;
         }
+        self.online_level();
         self.keep_up_with_areas();
         self.info(tr!("Scene loaded: {rel}", "Cena carregada: {rel}"));
     }
@@ -2983,7 +3013,9 @@ impl State {
             self.input.scroll = 0.0;
         }
         // each player: the first one has the keyboard and the mouse
-        let share = crate::input::share(self.pad_places.len(), self.play.as_ref().map_or(1, |p| p.rt.players()));
+        // (with others in the network, there is one player at each computer)
+        let here = if self.online.is_some() { 1 } else { self.play.as_ref().map_or(1, |p| p.rt.players()) };
+        let share = crate::input::share(self.pad_places.len(), here);
         let dt = ctx.input(|i| i.stable_dt.min(0.1));
         let mut keys = crate::input::Keys { down: held.clone(), pressed: raw_pressed.clone(), released: raw_released };
         let mut others = vec![];
@@ -3173,7 +3205,7 @@ pub struct App {
     /// F3 in a game: frame rate and frame time in the corner.
     show_fps: bool,
     /// When the last frame of a running game started (for the frame-rate limit).
-    last_frame: Instant,
+    pub last_frame: Instant,
 }
 
 /// Seconds the benchmark measures (`cryo <project> --bench[=seconds]`), after 3 s of warm-up.
@@ -3899,6 +3931,7 @@ impl App {
             }
         }
         self.st.collect_input(&ctx);
+        self.st.online_input();
         self.st.shortcuts(&ctx);
         self.st.apply_mouse_lock(&ctx);
         let mut next_scene = None;
@@ -3907,7 +3940,10 @@ impl App {
         let menu_open = self.st.menu_screen.is_some();
         self.st.reload_tick();
         self.st.debug_sync();
-        if let Some(play) = &mut self.st.play {
+        if self.st.is_guest() {
+            self.st.online_follow();
+            ctx.request_repaint();
+        } else if let Some(play) = &mut self.st.play {
             play.rt.set_menu_open(menu_open);
             // stopped at a breakpoint: the game waits for the debugger
             if !play.paused && play.rt.debug_hit.is_none() {
@@ -3951,6 +3987,7 @@ impl App {
             ctx.request_repaint();
         }
         self.st.keep_up_with_areas();
+        self.st.online_tell();
         if let Some(next) = next_scene {
             self.st.switch_scene(&next);
         }
@@ -3978,6 +4015,7 @@ impl App {
                 ui.set_min_size(rect.size());
                 self.st.menus_ui(ui, rect);
             });
+            self.st.online_ui(&ctx);
             if ctx.input(|i| i.key_pressed(Key::F3)) {
                 self.show_fps = !self.show_fps;
             }

@@ -1,6 +1,8 @@
 //! Play mode: connects Cryo scripts to the scene (`self`, `input`, `scene`, `time` API).
 
 mod live;
+mod watch;
+pub use watch::{face, inside, read, same_face, Event, Motion, News, Screen};
 
 pub use live::{read_file, read_script, Breakpoints};
 
@@ -209,6 +211,8 @@ struct Queues {
     rpg: crate::rpg::RpgState,
     /// Sounds the RPG asks for (level up, item, talent).
     rpg_sounds: Vec<String>,
+    /// What happens and is not seen in the scene, kept when somebody else shows this game too.
+    told: Option<Vec<Event>>,
 }
 
 impl Queues {
@@ -1264,6 +1268,7 @@ impl Host for EngineHost<'_> {
                         _ => return Err(api::wrong_call(o, name, args)),
                     };
                     self.fx.burst(p, preset, count, tint, toward)?;
+                    self.queues.tell(|| Event::Burst { at: p, preset: preset.to_string(), count, tint, toward });
                     Ok(Value::Nil)
                 }
                 // video.play("videos/intro.cryovid"): the game waits while the film is on screen
@@ -1277,6 +1282,7 @@ impl Host for EngineHost<'_> {
                 }
                 ("fx", "clear", []) => {
                     self.fx.clear();
+                    self.queues.tell(|| Event::ClearEffects);
                     Ok(Value::Nil)
                 }
                 // fx.play("torch", position) or fx.play("effects/smoke.cryofx", position): one
@@ -1289,6 +1295,7 @@ impl Host for EngineHost<'_> {
                         [Value::Num(secs)] => e.duration = (*secs as f32).max(0.05),
                         _ => return Err(api::wrong_call(o, name, args)),
                     }
+                    self.queues.tell(|| Event::Effect { effect: Box::new(e.clone()), at: p });
                     self.fx.play(e, glam::Mat4::from_translation(p));
                     Ok(Value::Nil)
                 }
@@ -1315,12 +1322,15 @@ impl Host for EngineHost<'_> {
                         }
                     }
                     if !matches!(hit, Value::Nil) {
-                        self.marks.leave(self.scene, look, spot_of(hit)?, size, turn, seconds);
+                        let spot = spot_of(hit)?;
+                        self.queues.tell(|| Event::Mark { look: look.clone(), on: spot.on, point: spot.point, normal: spot.normal, toward: spot.toward, size, turn, seconds });
+                        self.marks.leave(self.scene, look, spot, size, turn, seconds);
                     }
                     Ok(Value::Nil)
                 }
                 ("fx", "clear_marks", []) => {
                     self.marks.clear();
+                    self.queues.tell(|| Event::ClearMarks);
                     Ok(Value::Nil)
                 }
                 ("save", "set", [Value::Text(k), v]) => {
@@ -1761,6 +1771,8 @@ pub struct Runtime {
     pub audio: Audio,
     /// What the objects with a Sound are playing.
     sources: crate::sound::Sources,
+    /// The player at this screen, when the others have a screen of their own.
+    pub seat: Option<u8>,
     /// Particles started by scripts.
     pub fx: crate::fx::Particles,
     /// Marks that scripts left on things.
@@ -1850,6 +1862,7 @@ impl Runtime {
             hud: String::new(),
             audio: Audio::new(project_dir.to_path_buf()),
             sources: Default::default(),
+            seat: None,
             queues: Queues { time_scale: 1.0, options, rpg_def, rpg, texts, ..Default::default() },
             playing: vec![],
             active_camera: None,
@@ -2442,9 +2455,12 @@ impl Runtime {
             self.flush(scene, &InputState::default(), 0.0, logs);
         }
         let ears = self.ears(scene);
+        // (who shows this game too plays the sounds of the objects by themselves)
+        let diary = self.audio.diary.take();
         for problem in self.sources.update(scene, &mut self.audio, ears, dt) {
             log(logs, LogLevel::Warn, problem);
         }
+        self.audio.diary = diary;
     }
 
     /// Brings the areas that are near and takes away the ones that are far. `start`: the game is
@@ -2487,7 +2503,7 @@ impl Runtime {
 
     /// Where the game is heard from: the cameras that it is seen through.
     fn ears(&self, scene: &Scene) -> Vec<Mat4> {
-        scene.views(self.active_camera).iter().map(|v| scene.world_matrix(v.camera)).collect()
+        scene.views_for(self.active_camera, self.seat).iter().map(|v| scene.world_matrix(v.camera)).collect()
     }
 
     fn advance(&mut self, scene: &mut Scene, input: &InputState, dt: f32, logs: &mut Vec<LogLine>) {
