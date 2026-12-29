@@ -15,6 +15,7 @@ mod areas;
 mod ashen;
 mod assets;
 mod audio;
+mod bench;
 mod bus;
 mod autosave;
 mod check;
@@ -113,6 +114,8 @@ struct Args {
     help: bool,
     /// Seconds to measure for, with `--bench`.
     bench: Option<f32>,
+    /// Then also what each part of the picture costs.
+    costs: bool,
     /// Seconds to play for, with `--check`.
     check: Option<f32>,
     /// Folder to export the game to, and the engine program to put in it.
@@ -138,6 +141,8 @@ Usage: cryo [project_folder] [--play | --game | --bench[=seconds] | --check[=sec
   --play           opens the editor with the game running
   --game           runs only the game, as when exported
   --bench[=secs]   runs the game, measures it, writes bench-report.txt in the project and quits
+  --costs          with --bench: also measures what each part of the picture costs (about a
+                   minute more)
   --check[=secs]   plays the game by itself (10 seconds) and tells if something is wrong: errors
                    in the Console or a black screen; ends with code 1 then, for automatic tests
   --export folder  writes the game to that folder, ready to run without the editor, with the
@@ -159,6 +164,8 @@ Uso: cryo [pasta_do_projeto] [--play | --game | --bench[=segundos] | --check[=se
   --play             abre o editor com o jogo rodando
   --game             roda só o jogo, como quando exportado
   --bench[=seg]      roda o jogo, mede, escreve bench-report.txt no projeto e sai
+  --costs            com --bench: mede também quanto custa cada parte da imagem (cerca de um
+                     minuto a mais)
   --check[=seg]      joga sozinho (10 segundos) e diz se algo está errado: erros no Console ou
                      uma tela preta; nesse caso termina com o código 1, para testes automáticos
   --export pasta     grava o jogo nessa pasta, pronto para rodar sem o editor, com o título, o
@@ -208,6 +215,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
                 out.join = Some(address.to_string_lossy().into_owned());
             }
             b if b == "--bench" || b.starts_with("--bench=") => out.bench = Some(seconds(b, "--bench", 20.0)?),
+            "--costs" => out.costs = true,
             c if c == "--check" || c.starts_with("--check=") => out.check = Some(seconds(c, "--check", 10.0)?),
             e if e == "--export" || e.starts_with("--export=") => out.export = Some(path(e, "--export", &mut args)?),
             p if p == "--package-files" || p.starts_with("--package-files=") => out.package = Some(path(p, "--package-files", &mut args)?),
@@ -224,6 +232,9 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     }
     if out.host.is_some() && out.join.is_some() {
         return Err(tr!("choose between `--host` and `--join`", "escolha entre `--host` e `--join`"));
+    }
+    if out.costs && out.bench.is_none() {
+        return Err(tr!("`--costs` goes with `--bench`", "`--costs` é usado com `--bench`"));
     }
     if out.runtime.is_some() && out.export.is_none() {
         return Err(tr!("`--runtime` goes with `--export`", "`--runtime` é usado com `--export`"));
@@ -308,7 +319,10 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     if let Some(secs) = args.bench {
-        let _ = app::BENCH_SECONDS.set(secs);
+        let _ = bench::SECONDS.set(secs);
+        if args.costs {
+            let _ = bench::COSTS.set(());
+        }
     }
     if let Some(secs) = args.check {
         let _ = check::SECONDS.set(secs);
@@ -381,7 +395,7 @@ fn main() -> eframe::Result {
             .with_min_inner_size(least),
         depth_buffer: 24,
         // the benchmark measures how fast frames can be made, not the screen's refresh rate
-        glow_options: eframe::egui_glow::GlowConfiguration { vsync: app::BENCH_SECONDS.get().is_none() && settings.fps() != 0, ..Default::default() },
+        glow_options: eframe::egui_glow::GlowConfiguration { vsync: bench::SECONDS.get().is_none() && settings.fps() != 0, ..Default::default() },
         ..Default::default()
     };
     let result = eframe::run_native(
@@ -419,6 +433,7 @@ mod tests {
         assert_eq!(args(&["--bench"]).unwrap().bench, Some(20.0));
         assert_eq!(args(&["--bench=5", "x"]).unwrap(), Args { project: Some("x".into()), bench: Some(5.0), ..Default::default() });
         assert!(args(&["--bench=soon"]).is_err());
+        assert!(args(&["x", "--bench", "--costs"]).unwrap().costs && args(&["x", "--costs"]).is_err());
         assert!(args(&["--pley"]).is_err(), "not a folder called --pley");
         assert_eq!(args(&["-psn_0_12345"]).unwrap(), Args::default());
         assert_eq!(args(&["--", "--odd-folder"]).unwrap().project, Some("--odd-folder".into()));
@@ -433,7 +448,7 @@ mod tests {
         assert_eq!((args(&["x", "--host"]).unwrap().host, args(&["--host=5000"]).unwrap().host), (Some(net::PORT), Some(5000)));
         assert_eq!(args(&["x", "--join", "10.0.0.2:5000"]).unwrap().join, Some("10.0.0.2:5000".into()));
         assert!(args(&["--host=70000"]).is_err() && args(&["--join"]).unwrap_err().contains("192.168.0.10") && args(&["--host", "--join=a"]).is_err());
-        for flag in ["--play", "--game", "--bench", "--check", "--export", "--runtime", "--ashen", "--outpost", "--host", "--join"] {
+        for flag in ["--play", "--game", "--bench", "--costs", "--check", "--export", "--runtime", "--ashen", "--outpost", "--host", "--join"] {
             for lang in i18n::Lang::ALL {
                 i18n::set_lang(lang);
                 assert!(usage().contains(flag), "{flag} is explained in {}", lang.name());

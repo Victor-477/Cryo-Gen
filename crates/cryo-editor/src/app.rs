@@ -232,6 +232,8 @@ pub struct State {
     /// Objects drawn and their triangles in the last frame, and the time spent preparing them.
     /// What the graphics card was asked to draw in the last frame.
     pub drawn: crate::render::DrawStats,
+    /// While the benchmark finds out what the parts of the picture cost.
+    pub measured: Option<crate::bench::Measured>,
     /// Objects of the last picture of the game.
     pub objects_drawn: usize,
     pub render_cpu_ms: f32,
@@ -265,7 +267,7 @@ impl State {
             assets: Assets::new(project_dir.clone()),
             film_tex: None,
             game_only,
-            vsync_off: BENCH_SECONDS.get().is_some() || settings.fps() == 0,
+            vsync_off: crate::bench::SECONDS.get().is_some() || settings.fps() == 0,
             project_dir,
             scene_path: format!("scenes/Principal.{}", project::SCENE_EXT),
             scene: Scene::default_scene(),
@@ -348,6 +350,7 @@ impl State {
             show_profiler: false,
             prefabs: Default::default(),
             drawn: Default::default(),
+            measured: None,
             objects_drawn: 0,
             render_cpu_ms: 0.0,
             tex_mem: (0, 0, 0),
@@ -3200,78 +3203,12 @@ pub struct App {
     fps: f32,
     /// Graphics card and driver, as OpenGL reports them (for the benchmark report).
     pub gpu: String,
-    bench: Option<Bench>,
+    pub bench: Option<crate::bench::Bench>,
     pub check: Option<crate::check::Check>,
     /// F3 in a game: frame rate and frame time in the corner.
     show_fps: bool,
     /// When the last frame of a running game started (for the frame-rate limit).
     pub last_frame: Instant,
-}
-
-/// Seconds the benchmark measures (`cryo <project> --bench[=seconds]`), after 3 s of warm-up.
-pub static BENCH_SECONDS: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-
-/// Measures how long frames take while the game runs, then writes a report and quits.
-struct Bench {
-    started: Instant,
-    last: Option<Instant>,
-    seconds: f32,
-    /// Time between frames (everything: game, drawing, the graphics card), in ms.
-    frames: Vec<f32>,
-    /// Time the main thread spent on the game and on preparing the frame, in ms.
-    cpu: Vec<f32>,
-    pixels: [f32; 2],
-}
-
-impl Bench {
-    const WARMUP: f32 = 3.0;
-
-    fn report(&self, gpu: &str, st: &State) -> String {
-        let mut f = self.frames.clone();
-        f.sort_by(|a, b| a.total_cmp(b));
-        let pct = |p: f32| if f.is_empty() { 0.0 } else { f[((f.len() - 1) as f32 * p).round() as usize] };
-        let mean = f.iter().sum::<f32>() / f.len().max(1) as f32;
-        let cpu = self.cpu.iter().sum::<f32>() / self.cpu.len().max(1) as f32;
-        let tris: usize = st
-            .scene
-            .entities
-            .iter()
-            .filter_map(|e| e.mesh.as_ref().and_then(|m| m.model.as_ref()))
-            .filter_map(|p| st.assets.cached_model(p))
-            .map(|m| m.triangles)
-            .sum();
-        format!(
-            "Cryo Engine {} benchmark\n\
-             project: {}\n\
-             system: {} {}\n\
-             graphics card: {gpu}\n\
-             resolution: {:.0} x {:.0}\n\
-             graphics quality: {}\n\
-             entities: {}, model triangles in the scene: {tris}\n\
-             frames measured: {} over {:.1} s (after {:.0} s warm-up), vsync off\n\
-             average: {:.1} fps ({mean:.2} ms per frame)\n\
-             frame time: median {:.2} ms, 95% {:.2} ms, 99% {:.2} ms, worst {:.2} ms\n\
-             1% low: {:.1} fps\n\
-             main thread (game + preparing the frame): {cpu:.2} ms per frame\n",
-            env!("CARGO_PKG_VERSION"),
-            st.project_dir.display(),
-            std::env::consts::OS,
-            std::env::consts::ARCH,
-            self.pixels[0],
-            self.pixels[1],
-            if st.settings.graphics.is_empty() { "high" } else { &st.settings.graphics },
-            st.scene.entities.len(),
-            f.len(),
-            f.iter().sum::<f32>() / 1000.0,
-            Self::WARMUP,
-            1000.0 / mean.max(1e-3),
-            pct(0.5),
-            pct(0.95),
-            pct(0.99),
-            f.last().copied().unwrap_or(0.0),
-            1000.0 / pct(0.99).max(1e-3),
-        )
-    }
 }
 
 fn default_layout() -> DockState<Tab> {
@@ -3495,15 +3432,7 @@ impl App {
                 format!("{} ({})", gl.get_parameter_string(eframe::glow::RENDERER), gl.get_parameter_string(eframe::glow::VERSION))
             })
             .unwrap_or_default();
-        let bench = BENCH_SECONDS.get().map(|&seconds| Bench {
-            started: Instant::now(),
-            last: None,
-            seconds,
-            frames: vec![],
-            cpu: vec![],
-            pixels: [0.0; 2],
-        });
-        App { dock: default_layout(), st, frames: 0, fps_at: Instant::now(), fps: 0.0, gpu, bench, check: crate::check::Check::new(), show_fps: false, last_frame: Instant::now() }
+        App { dock: default_layout(), st, frames: 0, fps_at: Instant::now(), fps: 0.0, gpu, bench: crate::bench::Bench::new(), check: crate::check::Check::new(), show_fps: false, last_frame: Instant::now() }
     }
 
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
@@ -4132,34 +4061,6 @@ impl App {
         if self.st.quit_now {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-    }
-}
-
-impl App {
-    /// Records one frame of the benchmark; when it is over, writes the report and quits.
-    fn bench_frame(&mut self, ctx: &egui::Context, frame_start: Instant) {
-        let Some(b) = &mut self.bench else { return };
-        let now = Instant::now();
-        let warm = b.started.elapsed().as_secs_f32() > Bench::WARMUP;
-        if let (Some(last), true) = (b.last, warm) {
-            b.frames.push((frame_start - last).as_secs_f32() * 1000.0);
-            b.cpu.push((now - frame_start).as_secs_f32() * 1000.0);
-        }
-        b.last = Some(frame_start);
-        let r = ctx.content_rect();
-        b.pixels = [r.width() * ctx.pixels_per_point(), r.height() * ctx.pixels_per_point()];
-        ctx.request_repaint();
-        if b.started.elapsed().as_secs_f32() < Bench::WARMUP + b.seconds {
-            return;
-        }
-        let report = b.report(&self.gpu, &self.st);
-        println!("{report}");
-        let path = self.st.project_dir.join("bench-report.txt");
-        if std::fs::write(&path, &report).is_ok() {
-            println!("{}", tr!("written to {}", "gravado em {}", path.display()));
-        }
-        self.bench = None;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 }
 

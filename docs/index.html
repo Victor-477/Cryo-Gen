@@ -1196,7 +1196,7 @@ planted_squares = 1</code></pre>
   <li>On very dense screens (Retina, 4K) the 3D picture is drawn up to 1500 lines high on High, 1200 on Medium and 900 on Low (Ultra draws every pixel), then enlarged to the window with a sharp filter; the interface stays sharp. Options &gt; Sharpness can raise it. <code>CRYO_RENDER_SCALE=1</code> forces full size.</li>
   <li>Edges are smoothed by adding up what a few pictures in a row see (<b>TAA</b>). It also reaches what is inside a surface, so wire fences, leaves and glints do not flicker, and it asks less of the graphics card than drawing every pixel several times (<b>MSAA</b>), which only smooths the outline of objects but keeps what moves fast a little sharper. Options &gt; Smooth edges chooses one of them; Automatic is TAA, or MSAA on Low. While nothing moves in the editor, the picture gets better for 32 frames and then nothing is drawn.</li>
   <li><kbd>F3</kbd> in a running game shows the frame rate and frame time.</li>
-  <li><code>cryo MyGame --bench</code> runs the game for 20 seconds (or <code>--bench=60</code>), with vsync off, and writes <code>bench-report.txt</code> in the project: graphics card, resolution, average frame rate, median, 95% and 99% frame times, and the 1% low. On macOS, <code>scripts/check-mac.command</code> in the source builds the engine, runs the tests and benchmarks both examples into <code>mac-report.txt</code>.</li>
+  <li><code>cryo MyGame --bench</code> runs the game for 20 seconds (or <code>--bench=60</code>), with vsync off, and writes <code>bench-report.txt</code> in the project: graphics card, resolution, average frame rate, median, 95% and 99% frame times, and the 1% low. With <code>--costs</code> it goes on for about a minute and tells what each part of the picture costs: shadows, lamps, particles, each effect. The main menu closes by itself. On macOS, <code>scripts/check-mac.command</code> in the source builds the engine, runs the tests and benchmarks both examples into <code>mac-report.txt</code>.</li>
 </ul>
 
 <h2 id="example">Example: Frostpeak Isles</h2>
@@ -1293,6 +1293,7 @@ planted_squares = 1</code></pre>
 cryo MyGame --export out --runtime cryo.exe <span class="c"># the same for another system, with its `cryo` program</span>
 cryo MyGame --check=20                      <span class="c"># plays the game by itself for 20 seconds</span>
 cryo MyGame --bench=20                      <span class="c"># measures its speed into bench-report.txt</span>
+cryo MyGame --bench --costs                 <span class="c"># and what each part of the picture costs</span>
 cryo --version                              <span class="c"># says which version it is</span></code></pre>
 <p><code>--check</code> spends half of the time on the main menu and half in the game. It prints what the Console says and ends with code 1 when there is an error or the screen is black, so a test server notices; the last picture stays in <code>.cryo/check.png</code>. It needs a screen: on a Linux server, <code>xvfb-run -a cryo MyGame --check</code>. <code>--export</code> needs none, and also ends with code 1 when it fails. <code>cryo --help</code> lists every option.</p>
 

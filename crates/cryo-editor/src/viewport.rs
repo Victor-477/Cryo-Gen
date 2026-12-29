@@ -382,6 +382,9 @@ impl State {
             "medium" => frame.reflections = 0.0,
             _ => {}
         }
+        if let Some(measured) = &self.measured {
+            measured.change(frame);
+        }
     }
 
     fn paint_3d(&self, ui: &egui::Ui, rect: Rect, frame: RenderFrame) {

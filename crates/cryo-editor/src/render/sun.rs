@@ -91,6 +91,17 @@ fn settle(before: Option<Area>, middle: Vec3, radius: f32, spare: f32, size: i32
     Area { middle: (middle / step).round() * step, half }
 }
 
+/// Whether what moves in a map is drawn in this frame of a running game: in the near ones always, in
+/// the third every two frames, and in the last one every four. Never in both of these at once: a
+/// frame that takes much longer than the ones around it is seen as a jump.
+fn has_turn(map: usize, turn: usize) -> bool {
+    match map {
+        0 | 1 => true,
+        2 => turn % 2 == 0,
+        _ => turn % 4 == 1,
+    }
+}
+
 /// What a map shows.
 #[derive(Clone, Copy, PartialEq)]
 struct Shown {
@@ -151,8 +162,8 @@ impl Sun {
             };
             let casters = (0..f.items.len()).filter(|i| casts(*i)).fold(0u64, |sum, i| sum.wrapping_add(groups.marks[i]));
             let now = Shown { dir, area, casters };
-            // while a game runs, far away what moves may wait a frame or two
-            let waits = f.live && i > 1 && (self.turn + i) % i != 0 && before.is_some_and(|s| s.area == area);
+            // while a game runs, far away what moves may wait a few frames
+            let waits = f.live && !has_turn(i, self.turn) && before.is_some_and(|s| s.area == area);
             let same = before == Some(now) || waits;
             late |= waits && before != Some(now);
             draw.push((!same).then(|| groups.seen(lists, casts)));
@@ -296,6 +307,12 @@ mod tests {
             }
         }
         assert!(moves[0] > 150 && moves[2] < 40 && moves[3] < 40, "{moves:?}");
+    }
+
+    #[test]
+    fn the_far_maps_never_share_a_frame() {
+        assert!((0..40).all(|turn| (0..4).filter(|map| has_turn(*map, turn)).count() <= 3));
+        assert_eq!([2, 3].map(|map| (0..40).filter(|turn| has_turn(map, *turn)).count()), [20, 10]);
     }
 
     #[test]
