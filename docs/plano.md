@@ -82,7 +82,7 @@ Se só der para fazer cinco coisas, sugiro: **1.1** (salvamento automático), **
 | 5.2 ✅ | **Carregar o mundo por partes** (novo) | A cena inteira fica na memória | Cenas aditivas (`scene.add`) carregadas em segundo plano pela distância | Andar entre duas áreas sem tela de carregamento | G |
 | 5.3 ✅ | **Navegação por blocos** (melhoria) | A área é calculada inteira; porta que abre exige recalcular tudo | Blocos recalculados ao mudar; ligações para pular e descer | Uma porta aberta no jogo vira caminho | G |
 | 5.4 ✅ | **Editor de UV** (novo) | As coordenadas vêm de projeções | Costuras, desdobrar e uma janela para mover as ilhas | Texturizar uma caixa como se fosse papelão aberto | G |
-| 5.5 | **Booleanas que mantêm UV** (melhoria) | O resultado perde as coordenadas e pode deixar lascas finas | Interpolar UV nos cortes; limpar faces degeneradas | Furar uma parede texturizada sem refazer a textura | M |
+| 5.5 ✅ | **Booleanas que mantêm UV** (melhoria) | O resultado perde as coordenadas e pode deixar lascas finas | Interpolar UV nos cortes; limpar faces degeneradas | Furar uma parede texturizada sem refazer a textura | M |
 
 ## 1.0: publicação
 

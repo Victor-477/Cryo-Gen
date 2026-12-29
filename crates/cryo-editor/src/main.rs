@@ -21,6 +21,7 @@ mod check;
 mod clips;
 mod mesh_edit;
 mod mesh_ops;
+mod csg;
 mod rereading;
 mod unfold;
 mod uv_ui;

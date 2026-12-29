@@ -54,7 +54,7 @@ cargo test                              # language, physics, import and example-
 | **Quick time events** | `qte.press("e", 1.5)` shows the prompt and answers with `on qte_success` / `on qte_fail`; also mash, hold and sequences, from scripts or from the Timeline. |
 | **First person** | One menu item creates a first-person player: mouse look, walk, run, jump. |
 | **Several players** | Up to four people on one computer: `input.player(2)` reads what the second one does, gamepads are shared out, and the screen is divided among the cameras of the players, with a HUD for each. One menu item creates two players. |
-| **Modelling** | Edit Mesh mode: select vertices, edges or faces, move, extrude, inset, subdivide, merge, fill, loop cut, bevel, edge loops and rings, live mirror, booleans (union, subtract, intersect), several materials per mesh, texture projection (box, planar, cylinder, sphere) and a UV window that unfolds the mesh at its seams, to place it on the picture by hand and paint over its outline; saved as `.obj` + `.mtl`. |
+| **Modelling** | Edit Mesh mode: select vertices, edges or faces, move, extrude, inset, subdivide, merge, fill, loop cut, bevel, edge loops and rings, live mirror, booleans (union, subtract, intersect) that keep the texture, several materials per mesh, texture projection (box, planar, cylinder, sphere) and a UV window that unfolds the mesh at its seams, to place it on the picture by hand and paint over its outline; saved as `.obj` + `.mtl`. |
 | **Audio** | Sounds that go along with objects, heard from their side and distance while they play, with pitch and loops; echo zones (cave, hall, tunnel...); channels for effects, music, voices and ambience, with sliders for who plays and fades for scripts (`.wav`, `.ogg`, `.mp3`). |
 | **Effects** | Particles: sparks, smoke, dust, fire, embers, magic, explosions. Decals: pictures projected onto surfaces (bullet holes, blood, cracks, puddles, signs), placed in the editor or left by scripts. |
 | **Gameplay** | Navigation baked from the level (slopes, steps, several floors) with Nav Agents that walk, chase, steer around each other, jump gaps and drop from ledges; a door that opens in the game becomes a way at once; saving values between sessions. |
@@ -165,6 +165,7 @@ crates/
     src/qte.rs       quick time events
     src/timeline.rs  Timeline panel
     src/mesh_edit.rs editable polygon mesh and modelling operations
+    src/csg.rs       booleans between solids
     src/meshmode.rs  Edit Mesh mode in the Scene
     src/unfold.rs    laying a mesh flat for its texture (seams, parts, arranging)
     src/uv_ui.rs     the UV window
@@ -206,7 +207,7 @@ The example games ship free fonts (Cinzel Decorative, Alegreya Sans, Orbitron, R
 What comes next is in the [development plan](docs/plano.md) (in Portuguese).
 
 - Skeletal animation: up to 1,024 joints on the graphics card (more fall back to the CPU). IK is two-bone (legs and arms) plus the head; no full-body solver, and bones are found by name unless chosen in the Inspector.
-- Modelling: `.obj` models. Booleans work on closed solids and may leave thin slivers on faces that touch exactly.
+- Modelling: `.obj` models. Booleans are meant for closed solids. A face has no holes in it: a wall with a window is made of several faces.
 - Bounced light is screen-space: light from things outside the view, or hidden behind others, does not bounce.
 - Terrains have one height for each place (no caves), and the plants on them do not move with the wind.
 - Shadows: the first directional light, point lights and spotlights; not the other directional lights nor the lights of effects.

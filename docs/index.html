@@ -370,8 +370,11 @@ fade(<span class="n">1</span>, <span class="n">0.5</span>)   <span class="c">// 
 <ul>
   <li><b>Materials</b>: a list with colour, texture, roughness and metal. Select faces and click <b>Give to selected faces</b>. The model is saved as <code>.obj</code> + <code>.mtl</code> (readable by other programs) plus a <code>.cryomesh</code> file that keeps the materials, texture coordinates and mirror exactly.</li>
   <li><b>Texture on the selected faces</b>: Auto (box), Planar, Cylinder, Sphere or Per face, with a size in metres per repeat, then buttons to move, rotate and scale the texture. To place it by hand, see <a href="#uv">the UV window</a>.</li>
-  <li><b>Boolean with another object</b>: choose an object of the scene (a primitive, another <code>.obj</code> or any model) and Union, Subtract or Intersect. It works on closed solids; the other object is hidden afterwards.</li>
+  <li><b>Boolean with another object</b>: choose an object of the scene (a primitive, another <code>.obj</code> or any model) and Union, Subtract or Intersect. The other object is hidden afterwards, and the faces that came from it are chosen, to get a material of their own. It is meant for closed solids; small holes in them do not matter.</li>
 </ul>
+<figure><img src="img/booleans.png" alt="A brick wall with a painted sign, cut by a door, a round window and a ball">
+<figcaption>A door, a round window and a ball taken out of a painted wall: the bricks and the letters stay where they were.</figcaption></figure>
+<p>Booleans cut the texture with the faces, so a wall can be painted first and get its windows later. Seams stay too, and only the faces that the other object touches are divided.</p>
 <h3 id="uv">Unfolding: the UV window</h3>
 <p>To paint a crate, a sword or a house, the surface has to lie flat on a picture. <b>UV window</b>, on the tool bar of Edit Mesh, shows the picture of the material with the faces on it. <b>Unfold</b> opens the chosen faces (or all of them) like cardboard:</p>
 <ul>

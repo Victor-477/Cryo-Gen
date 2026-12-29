@@ -219,14 +219,42 @@ impl EditMesh {
         out.into_iter().map(|n| n.normalize_or_zero()).collect()
     }
 
+    /// A face in triangles, by the places of its corners in it. Faces that go inwards, and
+    /// corners in the middle of a side, are taken into account.
+    pub fn triangles(&self, f: usize) -> Vec<[usize; 3]> {
+        let at: Vec<Vec3> = self.faces[f].iter().map(|v| self.positions[*v as usize]).collect();
+        let (count, n) = (at.len(), self.face_normal(f));
+        let double = |a: usize, b: usize, c: usize| (at[b] - at[a]).cross(at[c] - at[a]).dot(n);
+        // twice the area over the longest side squared: 0 is a line
+        let shape = |a: usize, b: usize, c: usize| double(a, b, c) / at[a].distance_squared(at[b]).max(at[b].distance_squared(at[c])).max(at[c].distance_squared(at[a])).max(1e-20);
+        const LINE: f32 = 1e-5;
+        if count < 4 || (0..count).all(|i| shape(i, (i + 1) % count, (i + 2) % count) > LINE) {
+            return (1..count.max(2) - 1).map(|i| [0, i, i + 1]).collect();
+        }
+        let (mut left, mut out): (Vec<usize>, _) = ((0..count).collect(), vec![]);
+        while left.len() > 3 {
+            let many = left.len();
+            let ear = |i: usize| {
+                let [a, b, c] = [left[(i + many - 1) % many], left[i], left[(i + 1) % many]];
+                let good = shape(a, b, c);
+                let inside = |p: usize| ![a, b, c].contains(&p) && shape(a, b, p) >= -LINE && shape(b, c, p) >= -LINE && shape(c, a, p) >= -LINE;
+                (good > LINE && !left.iter().any(|p| inside(*p))).then_some((good, i))
+            };
+            let Some((_, i)) = (0..many).filter_map(ear).max_by(|a, b| a.0.total_cmp(&b.0)) else { break };
+            out.push([left[(i + many - 1) % many], left[i], left[(i + 1) % many]]);
+            left.remove(i);
+        }
+        // (more than one is left only when the face crosses itself)
+        out.extend((1..left.len() - 1).map(|i| [left[0], left[i], left[i + 1]]));
+        out
+    }
+
     /// Nearest face hit by a ray (in the mesh's local space): (face index, distance).
     pub fn pick_face(&self, origin: Vec3, dir: Vec3) -> Option<(usize, f32)> {
         let mut best: Option<(usize, f32)> = None;
         for (f, face) in self.faces.iter().enumerate() {
-            for i in 1..face.len().saturating_sub(1) {
-                let a = self.positions[face[0] as usize];
-                let b = self.positions[face[i] as usize];
-                let c = self.positions[face[i + 1] as usize];
+            for t in self.triangles(f) {
+                let [a, b, c] = t.map(|i| self.positions[face[i] as usize]);
                 // Möller–Trumbore, both sides
                 let (e1, e2) = (b - a, c - a);
                 let p = dir.cross(e2);
@@ -619,9 +647,7 @@ impl EditMesh {
                 min = min.min(p);
                 max = max.max(p);
             }
-            for i in 1..face.len() as u32 - 1 {
-                indices.extend_from_slice(&[base, base + i, base + i + 1]);
-            }
+            m.triangles(f).iter().for_each(|t| indices.extend(t.map(|i| base + i as u32)));
         }
         if !min.is_finite() {
             min = Vec3::ZERO;
@@ -1104,6 +1130,20 @@ mod tests {
         let mut smooth = EditMesh::from_shape(Shape::Sphere);
         smooth.smooth = true;
         assert!(EditMesh::from_obj(&smooth.to_obj()).unwrap().smooth);
+    }
+
+    #[test]
+    fn faces_that_go_inwards_are_drawn_only_where_they_are() {
+        // an L, with a corner in the middle of one of its sides
+        let l = [(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (2.0, 1.0), (1.0, 1.0), (1.0, 2.0), (0.0, 2.0)];
+        for first in 0..l.len() {
+            let m = EditMesh { positions: (0..l.len()).map(|i| l[(first + i) % l.len()]).map(|(x, y)| Vec3::new(x, y, 0.0)).collect(), faces: vec![(0..l.len() as u32).collect()], ..Default::default() };
+            let sizes: Vec<f32> = m.triangles(0).into_iter().map(|t| t.map(|i| m.positions[i])).map(|[a, b, c]| (b - a).cross(c - a).z * 0.5).collect();
+            assert_eq!(sizes.len(), 5);
+            assert!(sizes.iter().all(|s| *s > 0.1) && (sizes.iter().sum::<f32>() - 3.0).abs() < 1e-5, "{sizes:?}");
+            assert!(m.pick_face(Vec3::new(1.5, 1.5, 5.0), -Vec3::Z).is_none(), "nothing in the corner of the L");
+            assert!(m.pick_face(Vec3::new(0.5, 1.5, 5.0), -Vec3::Z).is_some());
+        }
     }
 
     #[test]

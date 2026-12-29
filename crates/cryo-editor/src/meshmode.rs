@@ -382,17 +382,19 @@ impl State {
             Some(path) => match self.assets.model(path) {
                 Some(model) => {
                     let mut pts = vec![];
+                    let mut uvs = vec![];
                     let mut tris = vec![];
                     for sub in &model.subs {
                         let base = pts.len() as u32;
                         for v in sub.vertices.chunks(8) {
                             pts.push(Vec3::new(v[0], v[1], v[2]));
+                            uvs.push([v[6], v[7]]);
                         }
                         for t in sub.indices.chunks(3) {
                             tris.push([base + t[0], base + t[1], base + t[2]]);
                         }
                     }
-                    EditMesh::from_triangles(&pts, &tris)
+                    EditMesh::from_triangles(&pts, &uvs, &tris)
                 }
                 None => return,
             },
@@ -403,8 +405,9 @@ impl State {
         let Some(s) = &mut self.mesh_edit else { return };
         s.checkpoint();
         let mat = if s.mesh.materials.is_empty() { 0 } else { s.material };
-        s.mesh.boolean(&other_mesh, xf, op, mat);
-        s.selection.clear();
+        let new = s.mesh.boolean(&other_mesh, xf, op, mat);
+        // (the new faces are chosen, to be given a material or unfolded)
+        s.selection = if s.mode == SelectMode::Face { new } else { BTreeSet::new() };
         if s.mesh.faces.is_empty() {
             self.info(tr!("Nothing is left: the objects do not overlap that way.", "Não sobrou nada: os objetos não se sobrepõem desse jeito."));
         }

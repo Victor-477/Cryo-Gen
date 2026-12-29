@@ -83,6 +83,8 @@ struct Work<'a> {
     faces: Vec<usize>,
     normals: Vec<Vec3>,
     areas: Vec<f32>,
+    /// The triangles of each face, by its corners.
+    split: Vec<Vec<[usize; 3]>>,
     joints: Vec<Joint>,
     /// The joints of each face.
     around: Vec<Vec<usize>>,
@@ -125,8 +127,9 @@ fn area(t: &[DVec2; 3]) -> f64 {
     (t[1] - t[0]).perp_dot(t[2] - t[0]) * 0.5
 }
 
-fn triangles(at: &[Vec<DVec2>]) -> impl Iterator<Item = [DVec2; 3]> + '_ {
-    at.iter().flat_map(|c| (1..c.len().max(2) - 1).map(move |i| [c[0], c[i], c[i + 1]]))
+/// Faces that were laid down, in triangles. `split` is how each one is divided.
+fn triangles<'a>(split: impl Iterator<Item = &'a Vec<[usize; 3]>> + 'a, at: &'a [Vec<DVec2>]) -> impl Iterator<Item = [DVec2; 3]> + 'a {
+    split.zip(at).flat_map(|(s, c)| s.iter().map(move |t| t.map(|i| c[i])))
 }
 
 fn bounds(points: impl Iterator<Item = DVec2>) -> (DVec2, DVec2) {
@@ -216,8 +219,8 @@ impl Sheet {
         let mut list = vec![];
         for (f, own) in faces.iter().zip(&points) {
             let corner = |i: usize| work.position((*f, i)).as_dvec3();
-            for i in 1..own.len() - 1 {
-                let (a, b, c) = (corner(0), corner(i), corner(i + 1));
+            for t in &work.split[*f] {
+                let [a, b, c] = t.map(corner);
                 let x = (b - a).normalize_or_zero();
                 let along = (c - a).dot(x);
                 let rest = [DVec2::ZERO, DVec2::new((b - a).length(), 0.0), DVec2::new(along, ((c - a).length_squared() - along * along).max(0.0).sqrt())];
@@ -226,7 +229,7 @@ impl Sheet {
                     (p.dot(q) / p.perp_dot(q).abs().max(1e-12)).clamp(0.02, 20.0)
                 };
                 let w = [weight(0), weight(1), weight(2)];
-                let at = [own[0], own[i], own[i + 1]];
+                let at = t.map(|i| own[i]);
                 (0..3).for_each(|k| list.push((at[(k + 1) % 3], at[(k + 2) % 3], w[k])));
                 tris.push((at, rest, w));
             }
@@ -335,6 +338,7 @@ impl<'a> Work<'a> {
     fn new(mesh: &'a EditMesh, faces: Vec<usize>) -> Work<'a> {
         let normals: Vec<Vec3> = faces.iter().map(|f| mesh.face_normal(*f)).collect();
         let areas = faces.iter().map(|f| mesh.face_area(*f)).collect();
+        let split = faces.iter().map(|f| mesh.triangles(*f)).collect();
         let mut sides: HashMap<Edge, Vec<Side>> = HashMap::new();
         let mut order = vec![];
         for (i, f) in faces.iter().enumerate() {
@@ -362,7 +366,7 @@ impl<'a> Work<'a> {
             joints.push(Joint { a, b, edge, length, bend: normals[a.0].angle_between(normals[b.0]).to_degrees() });
         }
         let (lo, hi) = faces.iter().flat_map(|f| &mesh.faces[*f]).map(|v| mesh.positions[*v as usize]).fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(lo, hi), p| (lo.min(p), hi.max(p)));
-        Work { mesh, faces, normals, areas, joints, around, slack: (hi - lo).length().max(1e-6) as f64 * 1e-4 }
+        Work { mesh, faces, normals, areas, split, joints, around, slack: (hi - lo).length().max(1e-6) as f64 * 1e-4 }
     }
 
     fn corners(&self, f: usize) -> &[u32] {
@@ -448,7 +452,7 @@ impl<'a> Work<'a> {
         }
         // round: from how the faces came to lie, or from a circle when that folds
         let mut turns = vec![DVec2::X; sheet.tris.len()];
-        let laid = triangles(&at).collect::<Vec<_>>();
+        let laid = triangles(faces.iter().map(|f| &self.split[*f]), &at).collect::<Vec<_>>();
         for ((t, now), r) in sheet.tris.iter().zip(&laid).zip(&mut turns) {
             *r = best_turn((0..3).map(|k| (t.1[(k + 1) % 3] - t.1[k], now[(k + 1) % 3] - now[k], 1.0)));
         }
@@ -707,7 +711,7 @@ impl<'a> Work<'a> {
                 continue;
             }
             let mut part = pieces[root].clone();
-            let mut tris: Vec<([DVec2; 3], (DVec2, DVec2))> = triangles(&part.at).map(|t| (t, bounds(t.into_iter()))).collect();
+            let mut tris: Vec<([DVec2; 3], (DVec2, DVec2))> = triangles(part.faces.iter().map(|f| &self.split[*f]), &part.at).map(|t| (t, bounds(t.into_iter()))).collect();
             // where each of its pieces begins in it
             let mut queue = VecDeque::from([(root, 0)]);
             while let Some((p, start)) = queue.pop_front() {
@@ -735,7 +739,7 @@ impl<'a> Work<'a> {
                         let Joint { a, b, .. } = &self.joints[j];
                         let (here, there) = if home[a.0].0 == p { (*a, *b) } else { (*b, *a) };
                         let at = self.beside(&part.at[start + home[here.0].1], here, &pieces[q].at, home[there.0].1, there);
-                        let new: Vec<_> = triangles(&at).map(|t| (t, bounds(t.into_iter()))).collect();
+                        let new: Vec<_> = triangles(pieces[q].faces.iter().map(|f| &self.split[*f]), &at).map(|t| (t, bounds(t.into_iter()))).collect();
                         let apart = |a: &(DVec2, DVec2), b: &(DVec2, DVec2)| a.1.x <= b.0.x || b.1.x <= a.0.x || a.1.y <= b.0.y || b.1.y <= a.0.y;
                         if new.iter().any(|(t, b)| tris.iter().any(|(u, c)| !apart(b, c) && cross(t, u, self.slack))) {
                             continue;
@@ -962,7 +966,8 @@ mod tests {
     /// is certain that nothing lies over something else, inside out or outside the picture.
     fn stretch(m: &EditMesh) -> f32 {
         let at: Vec<Vec<DVec2>> = (0..m.faces.len()).map(|f| m.uv_of(f).iter().map(|p| DVec2::new(p.x as f64, 1.0 - p.y as f64)).collect()).collect();
-        let tris: Vec<_> = triangles(&at).collect();
+        let split: Vec<_> = (0..m.faces.len()).map(|f| m.triangles(f)).collect();
+        let tris: Vec<_> = triangles(split.iter(), &at).collect();
         assert!(tris.iter().all(|t| area(t) > 0.0), "inside out");
         assert!(!folds_over(&tris, 1e-4), "over one another");
         let (lo, hi) = m.uv_box(0..m.faces.len()).unwrap();
