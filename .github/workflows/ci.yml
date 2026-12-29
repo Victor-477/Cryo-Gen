@@ -43,9 +43,11 @@ jobs:
         if: runner.os == 'macOS'
         run: bash scripts/check-examples.sh target/debug/cryo 6
         env:
-          # (there is no graphics card: Apple's software draws a small window in the time of a frame
-          # or two of a large one)
+          # (there is no graphics card, and Apple's software needs minutes for a few frames, more on
+          # some machines than on others)
           CRYO_WINDOW: 640x400
+          CRYO_RENDER_SCALE: 0.5
+          CRYO_CHECK_LIMIT: 900
       - uses: actions/upload-artifact@v4
         if: always() && runner.os == 'macOS'
         with:
@@ -72,6 +74,7 @@ jobs:
           bash scripts/check-package.sh v0.0.1-test $name
         env:
           CRYO_WINDOW: 640x400
+          CRYO_RENDER_SCALE: 0.5
 
   examples:
     name: Play the examples (Linux, software graphics)

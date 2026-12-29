@@ -5,6 +5,8 @@
 #
 #   bash scripts/check-examples.sh [program] [seconds]
 #
+# A game that did not end after 5 minutes counts as stuck (CRYO_CHECK_LIMIT: other seconds).
+#
 # The pictures and what each one said stay in target/check.
 cd "$(dirname "$0")/.." || exit 1
 CRYO=${1:-target/debug/cryo}; SECS=${2:-16}
@@ -20,7 +22,7 @@ FAILED=0
 # play NAME PROGRAM ARGS... : --check, with the picture kept
 play() {
   local name=$1; shift
-  timeout 300 "${SCREEN[@]}" "$@" "--check=$SECS" > "$OUT/$name.log" 2>&1
+  timeout "${CRYO_CHECK_LIMIT:-300}" "${SCREEN[@]}" "$@" "--check=$SECS" > "$OUT/$name.log" 2>&1
   local code=$?
   grep -v ALSA "$OUT/$name.log" | grep -E "^(check|error|warning)|panicked" -A1 | sed "s/^/  /"
   if [ $code -ne 0 ]; then
