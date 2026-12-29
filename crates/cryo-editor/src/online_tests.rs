@@ -119,7 +119,7 @@ fn a_game(name: &str) -> PathBuf {
         std::fs::create_dir_all(dir.join(folder)).unwrap();
     }
     std::fs::write(dir.join("scripts/Walker.cryo"), WALKER).unwrap();
-    std::fs::write(dir.join("sounds/beep.wav"), "(there is no sound card here)").unwrap();
+    std::fs::write(dir.join("sounds/beep.wav"), crate::audio::synth_wav(0.1, |t| (t * 2000.0).sin() * 0.1)).unwrap();
     let mut scene = Scene::default_scene();
     scene.entities.retain(|e| e.camera.is_none());
     let twin = scene.add_mesh(crate::scene::Shape::Sphere);
@@ -224,6 +224,7 @@ fn a_guest_plays_in_the_game_of_the_host() {
     guest.key(egui::Key::Space, false);
     until(&mut host, &mut guest, |_, g| g.play().rt.hud == "player 2 jumped 1" && !g.play().rt.fx.list.is_empty());
     let color = |s: &Side, name: &str| s.app.st.scene.get(s.app.st.scene.find_by_name(name).unwrap()).unwrap().mesh.as_ref().unwrap().color;
+    assert_eq!((host.errors(), guest.errors()), (vec![], vec![]));
     assert_eq!(color(&guest, "P2"), [1.0, 0.0, 0.1]);
     assert_eq!(guest.at("Twin 1"), Vec3::new(1.0, 5.0, 0.0));
     assert!(guest.sees("Hop: again!") && host.sees("Hop: again!"));
