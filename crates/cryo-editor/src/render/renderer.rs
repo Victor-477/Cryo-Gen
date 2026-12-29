@@ -624,14 +624,15 @@ impl Renderer {
         p.int(gl, "u_cells", light.cells.first[0] as i32);
         p.int(gl, "u_marks", light.marks.map_or(-1, |first| first as i32));
         p.int(gl, "u_mark_cells", light.cells.first[1] as i32);
-        p.pile(gl, "u_mark_map", 11, self.store.pile.texture());
-        p.pile(gl, "u_layer_map", 13, None);
-        p.pile(gl, "u_layer_pile", 14, self.store.grounds.texture());
+        let none = Some(self.store.white_pile);
+        p.pile(gl, "u_mark_map", 11, self.store.pile.texture().or(none));
+        p.pile(gl, "u_layer_map", 13, none);
+        p.pile(gl, "u_layer_pile", 14, self.store.grounds.texture().or(none));
         p.vec4(gl, "u_picture", picture.map(|v| v as f32));
         p.vec4(gl, "u_ahead", light.cells.ahead.to_array());
         p.vec3(gl, "u_cuts", light.cells.cuts.to_array());
-        p.picture(gl, "u_lamp_map", 2, panel.lamps.texture());
-        p.pile(gl, "u_sun_map", 1, panel.sun.texture());
+        p.picture(gl, "u_lamp_map", 2, panel.lamps.texture().or(Some(self.store.no_shadows)));
+        p.pile(gl, "u_sun_map", 1, panel.sun.texture().or(Some(self.store.no_shadows_pile)));
         p.int(gl, "u_sun_maps", light.sun.as_ref().map_or(0, |s| s.areas.len() as i32));
         if let Some(s) = &light.sun {
             p.mat3(gl, "u_sun_axes", &s.axes);

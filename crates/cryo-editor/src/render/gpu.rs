@@ -137,17 +137,30 @@ pub struct Timer {
     pub ms: f32,
 }
 
+/// What the card answers about a query. The plainer functions of glow for it (0.17) choose what to
+/// call by looking for a function of OpenGL 4.5, and end the program where there is none, as on
+/// every Mac; this one looks for the one that it calls. As no buffer is there for the answers, the
+/// "offset" is the place in memory where the answer goes.
+unsafe fn answer(gl: &glow::Context, query: glow::Query, what: u32) -> u64 {
+    let mut out = 0u64;
+    gl.get_query_parameter_u64_with_offset(query, what, &mut out as *mut u64 as usize);
+    out
+}
+
 impl Timer {
     /// Times what `draw` asks of the card, unless the last answer is still on its way.
     pub unsafe fn time(&mut self, gl: &glow::Context, draw: impl FnOnce()) {
         if let (Some(q), true) = (self.query, self.waiting) {
-            if gl.get_query_parameter_u32(q, glow::QUERY_RESULT_AVAILABLE) != 0 {
-                self.ms = gl.get_query_parameter_u64(q, glow::QUERY_RESULT) as f32 / 1.0e6;
+            if answer(gl, q, glow::QUERY_RESULT_AVAILABLE) != 0 {
+                self.ms = answer(gl, q, glow::QUERY_RESULT) as f32 / 1.0e6;
                 self.waiting = false;
             }
         }
         if self.query.is_none() && !self.failed {
-            self.query = gl.create_query().ok();
+            // (they came with OpenGL 3.3)
+            let version = gl.version();
+            let able = (version.major, version.minor) >= (3, 3) || gl.supported_extensions().contains("GL_ARB_timer_query");
+            self.query = gl.create_query().ok().filter(|_| able);
             self.failed = self.query.is_none();
         }
         let query = self.query.filter(|_| !self.waiting);
@@ -376,6 +389,33 @@ pub struct Store {
     /// One white pixel, put where a mesh has no texture: some drivers (notably on macOS) complain
     /// about a sampler with nothing bound even if it is never read.
     pub white: glow::Texture,
+    /// The same for the piles of pictures, and for the maps of the shadows of lamps and of the sun
+    /// (that shade nothing).
+    pub white_pile: glow::Texture,
+    pub no_shadows: glow::Texture,
+    pub no_shadows_pile: glow::Texture,
+}
+
+/// A picture of one pixel, all in ones: white, or as far as can be if it is a map of shadows.
+unsafe fn pixel(gl: &glow::Context, kind: u32, shadows: bool) -> Result<glow::Texture, String> {
+    let picture = gl.create_texture()?;
+    gl.bind_texture(kind, Some(picture));
+    let (format, layout) = if shadows { (glow::DEPTH_COMPONENT16, glow::DEPTH_COMPONENT) } else { (glow::RGBA8, glow::RGBA) };
+    let ty = if shadows { glow::UNSIGNED_SHORT } else { glow::UNSIGNED_BYTE };
+    let ones = glow::PixelUnpackData::Slice(Some(&[255; 4]));
+    if kind == glow::TEXTURE_2D_ARRAY {
+        gl.tex_image_3d(kind, 0, format as i32, 1, 1, 1, 0, layout, ty, ones);
+    } else {
+        gl.tex_image_2d(kind, 0, format as i32, 1, 1, 0, layout, ty, ones);
+    }
+    if shadows {
+        compares(gl, kind);
+    } else {
+        gl.tex_parameter_i32(kind, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
+        gl.tex_parameter_i32(kind, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
+    }
+    gl.bind_texture(kind, None);
+    Ok(picture)
 }
 
 /// Something to send to the card before a frame needs it, so that no frame waits for all of it.
@@ -421,13 +461,6 @@ impl Store {
             bptc: (!version.is_embedded && (version.major, version.minor) >= (4, 2))
                 || has(&["GL_ARB_texture_compression_bptc", "GL_EXT_texture_compression_bptc"]),
         };
-        let white = gl.create_texture()?;
-        gl.bind_texture(glow::TEXTURE_2D, Some(white));
-        let pixel = glow::PixelUnpackData::Slice(Some(&[255; 4]));
-        gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, 1, 1, 0, glow::RGBA, glow::UNSIGNED_BYTE, pixel);
-        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
-        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
-        gl.bind_texture(glow::TEXTURE_2D, None);
         Ok(Store {
             shapes,
             models: HashMap::new(),
@@ -439,7 +472,10 @@ impl Store {
             grounds: Pile::repeating(),
             maps: HashMap::new(),
             tex_bytes: (0, 0, 0),
-            white,
+            white: pixel(gl, glow::TEXTURE_2D, false)?,
+            white_pile: pixel(gl, glow::TEXTURE_2D_ARRAY, false)?,
+            no_shadows: pixel(gl, glow::TEXTURE_2D, true)?,
+            no_shadows_pile: pixel(gl, glow::TEXTURE_2D_ARRAY, true)?,
         })
     }
 
