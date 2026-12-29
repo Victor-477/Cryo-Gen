@@ -4,13 +4,39 @@ Cryo Engine is a native 3D game engine with a visual editor, scripted in the Cry
 
 | System | File |
 |---|---|
-| Windows 10/11 (64-bit) | `CryoEngine-v0.29.0-beta-windows-x86_64.zip` |
-| macOS 11+ (Apple Silicon and Intel) | `CryoEngine-v0.29.0-beta-macos-universal.zip` |
-| Linux (x86_64) | `CryoEngine-v0.29.0-beta-linux-x86_64.zip` |
+| Windows 10/11 (64-bit) | `CryoEngine-v0.30.0-beta-windows-x86_64.zip` |
+| macOS 11+ (Apple Silicon and Intel) | `CryoEngine-v0.30.0-beta-macos-universal.zip` |
+| Linux (x86_64) | `CryoEngine-v0.30.0-beta-linux-x86_64.zip` |
 
 Unzip and run. On first launch the editor creates the example game in `~/CryoProjects/FrostpeakIsles` and starts a welcome tour.
 
 **macOS:** the app is not signed. Right-click **Cryo Engine.app** and choose **Open** the first time. If macOS still refuses, run `xattr -dr com.apple.quarantine "Cryo Engine.app"` in a terminal.
+
+## New in 0.30.0-beta
+
+**Large worlds**
+- **Terrain brush**: **✏ Edit terrain**, in the Inspector, sculpts the ground with the mouse (raise, lower, smooth, flatten), paints up to 8 layers over it (six ready grounds, pictures of the project or only a colour) and plants grass, bushes, trees or any model. Plants are drawn many at a time and go away little by little with the distance; trunks stop characters, objects, rays and paths, in both physics engines. Undo by strokes, Ctrl+S, and the automatic saving keeps what was not saved.
+- **Large worlds without loading screens**: an Area (**+ Create > Area**) brings another scene when a camera of the game gets near, and lets it go when everybody is far. It is read, prepared and sent to the graphics card in the background: in a test with two areas of a hundred objects and a terrain each, no part of the work of a frame took more than 3 ms. The Scene tab shows what areas bring, to be placed. From scripts: `scene.add(file, position)`, `scene.added(file)`, `on scene_added(file)`, `on scene_removed(file)`.
+- **Navigation that follows the game**: a door that opens, a bridge that comes down or an area that arrives becomes a way at once, and agents without a way go on when there is one. Only the pieces of ground around what changed are worked out, in the background (about 3 ms for a gate of Ashen Keep; the whole level took 860 ms before and takes 65 ms now, in our tests). The Scene tab shows the walkable area live, also while the game runs.
+- **Agents that jump**: they let themselves fall from ledges and jump over gaps, up to the sizes in **Scene settings > Navigation**, and take **jump links** (**+ Create > Jump link**) made by hand. Scripts hear `on jump(to, time)`.
+
+**Modelling**
+- **UV window**: in Edit Mesh, the faces lie on the picture of their material, to be unfolded, moved, turned and scaled by hand. **Unfold** opens a shape like cardboard, cut at the seams (**K** on edges); boxes, cylinders and cones are not stretched at all. **Save outline** gives a picture to paint over, and **Test pattern** shows where the texture is stretched.
+- **Booleans keep the texture**: a door or a window in a painted wall leaves the bricks and the letters where they were. Faces that are not touched stay whole, the pieces of the others are joined, and no thin slivers or open edges are left (36,000 cuts between solids placed at random, all closed). They are fast with many faces too: 0.3 s for two balls of 4,224 faces each.
+- **Modelling keeps the texture**: loop cuts, bevels, insets, subdivisions and extrusions left the faces they touched without their texture coordinates. An `.obj` with a texture made in another program also lost its coordinates when it was edited here; it keeps them now.
+
+**Files**
+- **Pictures and models changed by another program** are read again by the editor as soon as they are saved.
+- **Terrain files changed by another program** (height map, painted layers, textures, the `.terrain` itself) are read again by the editor. The manual said so, but it did not happen.
+- **`CRYO_LOG=1`** also writes what the Console says to the terminal, for exported games, that have no Console.
+
+**Corrected**
+- **Height maps of 513 × 513** are used whole. They were read with half of their places, 257.
+- **Faces that go inwards**, such as an L, were drawn and clicked beyond their edges.
+- **An agent without a way** looked for one in every frame; now it does when something changes or a few times a second.
+- **Static models with many triangles start faster** with the Rapier engine: their weight, that nothing uses, was being worked out (up to 20 ms for a scene).
+
+445 tests of the engine and 45 of the language, the code of the manual included.
 
 ## New in 0.29.0-beta
 
