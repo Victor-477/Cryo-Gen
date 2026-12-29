@@ -3140,6 +3140,37 @@ fn an_exported_game_speaks_the_language_it_was_written_in() {
     b.frames(3);
     assert!(b.sees("Gráficos") && !b.sees("Idioma"), "{:?}", b.texts);
 }
+
+/// In the window of an exported game the menus are not in a tab of the editor: they answer to the
+/// mouse all the same.
+#[test]
+fn the_menus_of_an_exported_game_answer_to_the_mouse() {
+    let dir = folder("mouse_menus");
+    crate::ashen::create(&dir).unwrap();
+    let scene = project::ensure_project(&dir).unwrap();
+    let mut b = Bot::on(dir, Some(project::GameConfig { title: "Game".into(), scene }));
+    let screen = |b: &mut Bot| b.st().menu_screen.clone();
+    use crate::menus::Screen;
+    assert_eq!(screen(&mut b), Some(Screen::Main));
+    b.click("OPTIONS");
+    assert_eq!(screen(&mut b), Some(Screen::Options));
+    b.click("High");
+    assert_eq!(b.st().settings.graphics, "high");
+    b.click("BACK");
+    b.click("BEGIN");
+    until(&mut b, |b| b.st().menu_screen.is_none() && b.st().loading.is_none() && !b.st().play.as_ref().unwrap().paused);
+    b.key(Key::Escape);
+    assert_eq!(screen(&mut b), Some(Screen::Pause));
+    b.click("RESUME");
+    assert_eq!(screen(&mut b), None);
+    // the pages of the character too
+    b.st().open_menu("talents");
+    b.frames(3);
+    assert!(b.st().rpg_page.is_some());
+    b.click("Inventory  [I]");
+    assert_eq!(b.st().rpg_page, Some(crate::rpg::Page::Inventory));
+}
+
 /// The examples come in Portuguese too: a text that is new, gone or without translation shows here.
 #[test]
 fn the_examples_are_translated() {

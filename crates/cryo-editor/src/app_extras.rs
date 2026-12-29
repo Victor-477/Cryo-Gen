@@ -145,7 +145,7 @@ impl State {
         };
         let Some(play) = &mut self.play else { return };
         let st = play.rt.rpg().map(|(_, s)| s.clone()).unwrap_or_default();
-        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).layer_id(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("rpg_screen"))));
+        let mut ui = super::over_the_game(ui, rect, "rpg_screen");
         ui.set_clip_rect(rect);
         let acts = match page {
             Page::Inventory => crate::rpg::inventory_screen(&mut ui, rect, &def, &st, &skin, &mut self.rpg_focus, &mut self.rpg_pick, steps),

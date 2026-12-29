@@ -50,6 +50,15 @@ pub struct Play {
     pub paused: bool,
 }
 
+/// Where the menus and the screens of a game are drawn: over everything else of the editor. The window
+/// of an exported game already has an area for them, and what is in another layer gets nothing from
+/// the mouse, for the area is in front of it.
+pub(crate) fn over_the_game(ui: &mut egui::Ui, rect: egui::Rect, name: &str) -> egui::Ui {
+    let place = egui::UiBuilder::new().max_rect(rect);
+    let own = ui.layer_id().order == egui::Order::Foreground;
+    ui.new_child(if own { place } else { place.layer_id(egui::LayerId::new(egui::Order::Foreground, egui::Id::new(name))) })
+}
+
 /// Something asked for that replaces the open scene or script.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pending {
@@ -2062,7 +2071,7 @@ impl State {
             let pic = self.menu_texture(&ctx, 2);
             let (_, started, tip) = self.loading.clone().unwrap();
             let menus = self.menus.clone();
-            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).layer_id(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("game_loading"))));
+            let mut ui = over_the_game(ui, rect, "game_loading");
             crate::menus::loading_screen(&mut ui, rect, &menus, &look, &pic, &tip, started.elapsed().as_secs_f32());
             return;
         }
@@ -2107,7 +2116,7 @@ impl State {
         let logo = self.menu_texture(&ctx, 0);
         let bg = self.menu_texture(&ctx, 1);
         let menus = self.menus.clone();
-        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).layer_id(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("game_menus"))));
+        let mut ui = over_the_game(ui, rect, "game_menus");
         // "Are you sure?" over any screen
         if let Some(asked) = self.menu_confirm.clone() {
             let yes = crate::menus::button(&tr!("Yes", "Sim"), "confirm_yes", "");
@@ -3964,7 +3973,8 @@ impl App {
             egui::CentralPanel::no_frame().show(ui, |ui| self.st.game_view(ui));
             // the menus: main, pause, options, credits (Esc or the gamepad's Start)
             let rect = ctx.content_rect();
-            egui::Area::new(egui::Id::new("menus_area")).order(egui::Order::Foreground).fixed_pos(rect.min).show(&ctx, |ui| {
+            let covered = self.st.menu_screen.is_some() || self.st.loading.is_some() || self.st.rpg_page.is_some();
+            egui::Area::new(egui::Id::new("menus_area")).order(egui::Order::Foreground).fixed_pos(rect.min).interactable(covered).show(&ctx, |ui| {
                 ui.set_min_size(rect.size());
                 self.st.menus_ui(ui, rect);
             });
