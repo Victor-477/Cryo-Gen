@@ -154,6 +154,11 @@ open(screen: text<screen>) | Opens a menu: "main", "pause", "options", "credits"
 close() | Closes the menus | Fecha os menus
 is_open: bool, read-only | Whether a menu is open | Se há um menu aberto
 
+[language]
+current: text, read-only | The code of the language the player reads: "en", "pt" | O código do idioma que o jogador lê: "en", "pt"
+list(): list<text> | The languages of the game (File > Texts and languages) | Os idiomas do jogo (Arquivo > Textos e idiomas)
+set(code: text<language>) | Changes the language of the game, and keeps it as the player's choice | Muda o idioma do jogo, e o guarda como escolha do jogador
+
 [hud]
 set(key: text, value: num, max?: num) | A value shown by the Game HUD: `{key}` in a text, or a bar | Um valor mostrado pelo HUD do jogo: `{key}` em um texto, ou uma barra
 get(key: text): num | A value set before, or `nil` | Um valor definido antes, ou `nil`
@@ -281,6 +286,7 @@ hud(...) | Writes on the game screen (the "Script text" of the Game HUD) | Escre
 bar(name: text, value: num, color?: vec3) | A bar on the game screen, from 0 to 1; a negative value removes it | Uma barra na tela do jogo, de 0 a 1; um valor negativo a remove
 banner(text: text, seconds: num) | Large text in the middle of the screen | Texto grande no meio da tela
 subtitle(text: text, seconds: num) | A line of dialogue at the bottom of the screen | Uma linha de diálogo no pé da tela
+translate(text: text, ...): text | A text of the game in the player's language; `{1}`, `{2}` in it become the values. What `hud`, `bar`, `banner` and `subtitle` show is translated without it | Um texto do jogo no idioma do jogador; `{1}`, `{2}` nele viram os valores. O que `hud`, `bar`, `banner` e `subtitle` mostram é traduzido sem ela
 crosshair(on: bool) | Draws an aiming mark in the middle of the screen | Desenha uma mira no meio da tela
 fade(amount: num, seconds: num) | `fade(1, 0.5)` goes to black in half a second, `fade(0, 1)` comes back | `fade(1, 0.5)` escurece em meio segundo, `fade(0, 1)` volta
 option(id: text<option>, if_not_set?: any): any | What the player chose for an option of the game | O que o jogador escolheu em uma opção do jogo
@@ -356,6 +362,7 @@ qte_success(name: text) | The player answered a quick time event | O jogador ace
 qte_fail(name: text) | The player missed it | O jogador errou
 menu(arg: text) | A menu button with the action "Send event to scripts" | Um botão de menu com a ação "Enviar evento aos scripts"
 option_changed(id: text<option>, value: any) | The player changed an option of the game | O jogador mudou uma opção do jogo
+language_changed(code: text) | The player chose another language | O jogador escolheu outro idioma
 level_up(level: num) | The player reached a level | O jogador chegou a um nível
 item_added(id: text<item>, count: num) | Items went into the bag | Itens entraram na bolsa
 item_used(id: text<item>) | An item was used | Um item foi usado

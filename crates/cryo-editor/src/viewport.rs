@@ -1,5 +1,6 @@
 //! 3D viewports: Scene tab (editor camera, selection, gizmos) and Game tab.
 
+use crate::i18n::shown;
 use crate::app::{State, ACCENT};
 use crate::render::{ortho, Edges, Quality, RenderFrame};
 use crate::scene::LightKind;
@@ -1160,7 +1161,10 @@ impl State {
 
     pub fn game_view(&mut self, ui: &mut egui::Ui) {
         let rect = ui.available_rect_before_wrap();
+        // (without the game running, it is the editor that speaks)
+        let game = self.play.is_some().then(|| crate::i18n::in_game(&self.texts.now));
         self.game_view_inner(ui);
+        drop(game);
         // in the editor (with "Also when pressing Play"), the menus show in the Game tab
         if !self.game_only && self.menu_screen.is_some() {
             self.menus_ui(ui, rect);
@@ -1278,10 +1282,10 @@ impl State {
         }
         match self.play.as_ref() {
             Some(play) => {
-                if let Some(text) = play.rt.banner() {
+                if let Some(text) = play.rt.banner().map(shown) {
                     let pos = Pos2::new(rect.center().x, rect.top() + rect.height() * 0.36);
                     let size = (rect.width() * 0.055).clamp(24.0, 64.0);
-                    painter.text(pos + egui::vec2(3.0, 3.0), Align2::CENTER_CENTER, text, FontId::proportional(size), Color32::from_black_alpha(220));
+                    painter.text(pos + egui::vec2(3.0, 3.0), Align2::CENTER_CENTER, &text, FontId::proportional(size), Color32::from_black_alpha(220));
                     painter.text(pos, Align2::CENTER_CENTER, text, FontId::proportional(size), Color32::from_rgb(240, 225, 190));
                 }
                 if let Some(q) = &play.rt.qte {
@@ -1304,10 +1308,10 @@ impl State {
                 if play.rt.fade > 0.003 {
                     painter.rect_filled(rect, 0.0, Color32::from_black_alpha((play.rt.fade.clamp(0.0, 1.0) * 255.0) as u8));
                 }
-                if let Some(text) = play.rt.subtitle() {
+                if let Some(text) = play.rt.subtitle().map(shown) {
                     let size = (rect.height() * 0.034).clamp(15.0, 30.0);
                     let pos = Pos2::new(rect.center().x, rect.bottom() - rect.height() * 0.13);
-                    let galley = painter.layout(text.to_string(), FontId::proportional(size), Color32::WHITE, rect.width() * 0.8);
+                    let galley = painter.layout(text, FontId::proportional(size), Color32::WHITE, rect.width() * 0.8);
                     let r = Rect::from_center_size(pos, galley.size()).expand2(egui::vec2(12.0, 6.0));
                     painter.rect_filled(r, 4.0, Color32::from_black_alpha(150));
                     painter.galley(r.min + egui::vec2(12.0, 6.0), galley, Color32::WHITE);

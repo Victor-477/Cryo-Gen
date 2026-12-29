@@ -12,6 +12,7 @@ mod extras;
 
 use crate::areas::Areas;
 use crate::assets::{self, Assets};
+use crate::i18n::{self, shown};
 use crate::project;
 use crate::script_ui::ScriptEditor;
 use crate::settings::Settings;
@@ -169,6 +170,7 @@ pub struct State {
     hud_for: PathBuf,
     hud_sel: usize,
     pub show_hud_editor: bool,
+    pub texts: crate::texts_ui::GameTexts,
     /// The RPG data being edited (Game > RPG).
     rpg_edit: crate::rpg::Rpg,
     rpg_edit_for: PathBuf,
@@ -298,6 +300,7 @@ impl State {
             hud_for: PathBuf::new(),
             hud_sel: 0,
             show_hud_editor: false,
+            texts: Default::default(),
             rpg_edit: crate::rpg::Rpg::default(),
             rpg_edit_for: PathBuf::new(),
             show_rpg_editor: false,
@@ -1070,6 +1073,7 @@ impl State {
                             ui.label(tr!("Built-in parts of the Options screen", "Partes prontas da tela de Opções"));
                             let os = &mut m.options_screen;
                             ui.horizontal_wrapped(|ui| {
+                                ui.checkbox(&mut os.language, tr!("Language", "Idioma")).on_hover_text(tr!("Appears when the game has a translation (File > Texts and languages)", "Aparece quando o jogo tem tradução (Arquivo > Textos e idiomas)"));
                                 ui.checkbox(&mut os.graphics, tr!("Graphics", "Gráficos"));
                                 ui.checkbox(&mut os.frame_rate, tr!("Frame rate", "FPS"));
                                 ui.checkbox(&mut os.volume, tr!("Volume", "Volume"));
@@ -1371,7 +1375,7 @@ impl State {
                 ui.add_space(4.0);
                 egui::Grid::new("controls").num_columns(3).striped(true).show(ui, |ui| {
                     for (i, b) in self.bindings.iter().enumerate() {
-                        ui.label(if b.label.is_empty() { b.name.clone() } else { b.label.clone() });
+                        ui.label(shown(if b.label.is_empty() { &b.name } else { &b.label }));
                         for pad in [false, true] {
                             let current = b.inputs.iter().find(|x| x.starts_with("pad_") == pad).map(|x| crate::input::label(x)).unwrap_or_else(|| "—".into());
                             let waiting = self.rebinding == Some((i, pad));
@@ -1666,6 +1670,7 @@ impl State {
         let backup = self.scene.clone();
         self.fill_mesh_colliders();
         self.info(tr!("▶ Game started", "▶ Jogo iniciado"));
+        self.read_texts();
         self.menus = crate::menus::Menus::load(&self.project_dir);
         self.menus_for = self.project_dir.clone();
         self.hud = crate::hud::Hud::load(&self.project_dir);
@@ -1677,7 +1682,7 @@ impl State {
         // only what this start says decides which tab opens, not old errors
         let mut said = vec![];
         let known = Areas::knowing(self.assets.share());
-        let rt = Runtime::start_carrying(&mut self.scene, &self.project_dir, values, None, known, &mut said);
+        let rt = Runtime::start_carrying(&mut self.scene, &self.project_dir, values, None, self.texts.now.clone(), known, &mut said);
         let failed = said.iter().any(|l| l.level == LogLevel::Error);
         self.logs.extend(said);
         if failed {
@@ -1793,6 +1798,7 @@ impl State {
     /// Does what a menu button says (after "Are you sure?" when the button asks for it).
     pub fn menu_action(&mut self, b: &crate::menus::MenuButton, ctx: &egui::Context) {
         use crate::menus::Screen;
+        let _console = i18n::in_editor();
         if b.confirm && self.menu_confirm.is_none() {
             self.menu_confirm = Some(b.clone());
             self.menu_confirm_from = self.menu_focus;
@@ -1937,7 +1943,7 @@ impl State {
 
     /// The fonts the menus ask for (project .ttf/.otf files). A font becomes usable the frame
     /// after it is added, so until then the menus use the normal one.
-    fn menu_look(&mut self, ctx: &egui::Context) -> crate::menus::Look {
+    pub fn menu_look(&mut self, ctx: &egui::Context) -> crate::menus::Look {
         use egui::FontFamily;
         let want = (self.menus.style.title_font.clone(), self.menus.style.text_font.clone());
         if want != self.menu_fonts.0 {
@@ -1957,6 +1963,11 @@ impl State {
                     }
                     Err(e) => self.error(format!("{file}: {e}")),
                 }
+            }
+            // the letters that the engine's fonts do not have (Japanese, Arabic…) come from the
+            // game's, wherever they are written
+            if ok.1 {
+                defs.families.entry(FontFamily::Proportional).or_default().push("menu_text".into());
             }
             ctx.set_fonts(defs);
             self.menu_fonts = (want, ok, self.frame_count);
@@ -1988,7 +1999,7 @@ impl State {
             for o in self.menus.options.clone() {
                 let stored = self.settings.game_options.get(&key).and_then(|m| m.get(&o.id)).copied();
                 let mut v = stored.unwrap_or(o.default);
-                ui.label(&o.label);
+                ui.label(shown(&o.label));
                 let resp = match o.kind.as_str() {
                     "toggle" => {
                         let mut on = v >= 0.5;
@@ -2001,7 +2012,7 @@ impl State {
                         let r = ui.horizontal(|ui| {
                             let mut c = false;
                             for (n, name) in o.choices.iter().enumerate() {
-                                c |= ui.selectable_value(&mut i, n, name).changed();
+                                c |= ui.selectable_value(&mut i, n, shown(name)).changed();
                             }
                             c
                         });
@@ -2041,6 +2052,7 @@ impl State {
     /// Draws the open menu screen over the game, and answers keyboard and gamepad.
     pub fn menus_ui(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
         use crate::menus::{Header, Nav, Screen};
+        let _game = i18n::in_game(&self.texts.now);
         let ctx = ui.ctx().clone();
         // a level loading covers everything
         if self.loading.is_some() {
@@ -2153,6 +2165,10 @@ impl State {
             Screen::Options => {
                 let os = menus.options_screen.clone();
                 let back = crate::menus::panel(&mut ui, rect, &menus, &look, &tr!("Options", "Opções"), 520.0, |ui| {
+                    if os.language && self.texts.now.codes.len() > 1 {
+                        self.language_choice(ui);
+                        ui.add_space(6.0);
+                    }
                     if os.graphics {
                         self.graphics_choice(ui);
                         ui.add_space(6.0);
@@ -2243,7 +2259,7 @@ impl State {
         self.fill_mesh_colliders();
         let values = self.option_values();
         let known = Areas::knowing(self.assets.share());
-        let mut rt = Runtime::start_carrying(&mut self.scene, &self.project_dir, values, self.rpg_carry.take(), known, &mut self.logs);
+        let mut rt = Runtime::start_carrying(&mut self.scene, &self.project_dir, values, self.rpg_carry.take(), self.texts.now.clone(), known, &mut self.logs);
         self.rpg_page = None;
         if self.menu_screen == Some(crate::menus::Screen::Main) && !self.menus.music.is_empty() {
             let _ = rt.audio.play_menu_music(&self.menus.music, 0.8);
@@ -2846,8 +2862,10 @@ impl State {
         project::project_key(&self.project_dir)
     }
 
-    fn reload_bindings(&mut self) {
+    pub fn reload_bindings(&mut self) {
         let key = self.controls_key();
+        // (the usual ones are named in the language of who reads them)
+        let _game = self.game_only.then(|| i18n::in_game(&self.texts.now));
         self.bindings = crate::input::load(&self.project_dir, self.settings.bindings.get(&key));
         self.bindings_for = self.project_dir.clone();
     }
@@ -3414,6 +3432,7 @@ impl App {
                 }
             }
             Ok("hud") => st.show_hud_editor = true,
+            Ok("texts") => st.texts.open = true,
             Ok("rpg") => st.show_rpg_editor = true,
             _ => {}
         }
@@ -3525,6 +3544,10 @@ impl App {
                 if ui.button(tr!("RPG: items, skills, talents…", "RPG: itens, habilidades, talentos…")).on_hover_text(tr!("Inventory and equipment, levels and experience, a skill bar and a talent tree.", "Inventário e equipamento, níveis e experiência, barra de habilidades e árvore de talentos.")).clicked() {
                     ui.close();
                     st.show_rpg_editor = true;
+                }
+                if ui.button(tr!("Texts and languages…", "Textos e idiomas…")).on_hover_text(tr!("Translate the texts of the game: a table that any spreadsheet program opens, and the language is chosen in Options.", "Traduza os textos do jogo: uma tabela que qualquer programa de planilhas abre, e o idioma se escolhe em Opções.")).clicked() {
+                    ui.close();
+                    st.texts.open = true;
                 }
                 if ui.button(tr!("Project settings…", "Configurações do projeto…")).on_hover_text(tr!("Title, icon, version and first scene of the game", "Título, ícone, versão e cena inicial do jogo")).clicked() {
                     ui.close();
@@ -3854,6 +3877,7 @@ impl App {
         self.st.shortcuts(&ctx);
         self.st.apply_mouse_lock(&ctx);
         let mut next_scene = None;
+        let mut language_request = None;
         let mut menu_request = None;
         let menu_open = self.st.menu_screen.is_some();
         self.st.reload_tick();
@@ -3884,6 +3908,7 @@ impl App {
                     self.st.rpg_carry = play.rt.rpg_state();
                 }
                 menu_request = play.rt.take_menu_request();
+                language_request = play.rt.take_language_request();
                 // CRYO_DEMO=qte shows a quick time event shortly after Play (for screenshots)
                 if play.rt.qte.is_none() && play.rt.real_time > 1.0 && play.rt.qte_result.is_none() {
                     if std::env::var("CRYO_DEMO").as_deref() == Ok("qte") {
@@ -3912,6 +3937,9 @@ impl App {
                 self.st.open_menu(&id);
             }
             None => {}
+        }
+        if let Some(code) = language_request {
+            self.st.set_game_language(&code);
         }
         self.st.update_loading();
 
@@ -3981,6 +4009,7 @@ impl App {
         self.st.project_window_ui(&ctx);
         self.st.hud_editor_ui(&ctx);
         self.st.rpg_editor_ui(&ctx);
+        self.st.texts_window_ui(&ctx);
         self.st.animator_ui(&ctx);
         self.st.debugger_ui(&ctx);
         self.st.profiler_ui(&ctx);

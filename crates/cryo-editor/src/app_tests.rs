@@ -2958,3 +2958,206 @@ fn the_walkable_area_follows_the_editor_and_the_game() {
     assert!(count(&mut b) > 100);
     assert_eq!(b.errors(), Vec::<String>::new());
 }
+
+/// The table of a game in a language that does not exist: each text between « and ».
+fn marked(dir: &std::path::Path) -> crate::texts::Texts {
+    let mut t = crate::texts::Texts { original: "en".into(), ..Default::default() };
+    t.add_language("eo");
+    let found: Vec<String> = crate::texts::collect(dir).into_iter().chain(crate::texts::of_the_engine()).map(|f| f.text).collect();
+    t.add(found.iter().map(|f| f.as_str()));
+    t.rows.iter_mut().for_each(|r| r.to[0] = format!("«{}»", r.text));
+    t
+}
+
+/// The texts on the screen of a game that were not translated: what is left between the marks
+/// (and what they have inside) has letters.
+fn not_marked(b: &Bot) -> Vec<String> {
+    let names = ["TAA", "MSAA", "English", "eo", "Mouse L", "Mouse R", "Mouse M", "LB", "RB", "LT", "RT", "Start", "Space", "SPACE", "Shift", "SHIFT", "ENTER", "ESCAPE", "Enter", "Esc", "TAB"];
+    let mut out: Vec<String> = b.texts.iter().flat_map(|(t, _)| t.lines()).map(|t| t.replace('\u{2009}', "")).filter(|t| {
+        let mut deep = 0;
+        let rest: String = t.chars().filter(|c| {
+            deep += (*c == '«') as i32;
+            let keep = deep == 0;
+            deep -= (*c == '»') as i32;
+            keep
+        }).collect();
+        // (the keys: "[I]", "D-pad", "A")
+        rest.chars().filter(|c| c.is_alphabetic()).count() > 1 && !names.contains(&rest.trim()) && !rest.contains("D-pad") && !rest.contains("OpenGL")
+    }).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn played_in_another_language(dir: PathBuf, scene: String) {
+    let t = marked(&dir);
+    t.save(&dir).unwrap();
+    let mut b = Bot::on(dir, Some(project::GameConfig { title: "Game".into(), scene }));
+    b.st().set_game_language("eo");
+    b.frames(2);
+    let look = |b: &mut Bot, what: &str| {
+        b.frames(3);
+        assert_eq!(not_marked(b), Vec::<String>::new(), "{what}");
+    };
+    look(&mut b, "main menu");
+    for screen in ["options", "credits", "pause", "inventory", "talents"] {
+        let ok = b.st().open_menu(screen);
+        assert!(ok || ["inventory", "talents"].contains(&screen));
+        look(&mut b, screen);
+        b.st().close_menus();
+        b.st().rpg_page = None;
+    }
+    for i in 0..b.st().menus.screens.len() {
+        let id = b.st().menus.screens[i].id.clone();
+        b.st().open_menu(&id);
+        look(&mut b, &id);
+    }
+    b.st().close_menus();
+    b.st().show_controls = true;
+    b.st().open_menu("pause");
+    look(&mut b, "controls");
+    b.st().show_controls = false;
+    let quit = b.st().menus.pause.iter().find(|p| p.confirm).cloned();
+    if let Some(q) = quit {
+        let ctx = b.ctx.clone();
+        b.st().menu_action(&q, &ctx);
+        look(&mut b, "are you sure");
+        b.st().menu_confirm = None;
+    }
+    b.st().close_menus();
+    for _ in 0..40 {
+        b.frames(4);
+        assert_eq!(not_marked(&b), Vec::<String>::new(), "playing");
+    }
+    // (the tests have no graphics card)
+    let mut new = b.st().texts.now.take_new();
+    new.retain(|t| t != "Renderer unavailable");
+    assert_eq!(new, Vec::<String>::new());
+    assert_eq!(b.errors(), Vec::<String>::new());
+}
+
+#[test]
+fn every_text_of_a_game_can_be_translated() {
+    let dir = folder("eo");
+    let scene = project::ensure_project(&dir).unwrap();
+    played_in_another_language(dir, scene);
+}
+
+#[test]
+fn every_text_of_ashen_keep_can_be_translated() {
+    let dir = folder("eo_ashen");
+    crate::ashen::create(&dir).unwrap();
+    let scene = project::list_files(&dir, project::SCENE_EXT).remove(0);
+    played_in_another_language(dir, scene);
+}
+
+#[test]
+fn every_text_of_the_outpost_can_be_translated() {
+    let dir = folder("eo_outpost");
+    crate::outpost::create(&dir).unwrap();
+    let scene = project::list_files(&dir, project::SCENE_EXT).remove(0);
+    played_in_another_language(dir, scene);
+}
+
+#[test]
+fn a_game_is_translated_in_the_editor_and_its_player_chooses_the_language() {
+    let dir = folder("languages");
+    project::ensure_project(&dir).unwrap();
+    std::fs::remove_file(dir.join("texts.csv")).unwrap();
+    let mut b = Bot::on(dir.clone(), None);
+    std::fs::write(dir.join("scripts/Talk.cryo"), "script Talk {\n  on start() {\n    log(\"in \" + language.current + \" of \" + len(language.list()))\n    hud(\"Find the lost key\\nKeys: \" + 3)\n    log(translate(\"Keys: {1}\", 5))\n  }\n  on language_changed(code: text) { log(\"now \" + code) }\n  on update(dt: num) { if input.pressed(\"l\") { language.set(\"en\") }\n  if input.pressed(\"m\") { language.set(\"xx\") } }\n}\n").unwrap();
+    // (alone on the screen)
+    b.st().scene.entities.iter_mut().for_each(|e| e.script = None);
+    b.st().scene.animations.clear();
+    let id = b.st().scene.add_empty("Talker");
+    b.st().scene.get_mut(id).unwrap().script = Some(crate::scene::ScriptRef { path: "scripts/Talk.cryo".into(), props: Default::default() });
+    b.st().texts.open = true;
+    b.frames(3);
+    assert!(b.sees("This game is in one language") && !dir.join("texts.csv").exists(), "looking changes nothing");
+    b.click("➕ Language");
+    b.click("Português");
+    b.frames(3);
+    let table = |b: &Bot| crate::texts::Texts::load(&b.dir);
+    let t = table(&b);
+    assert_eq!((t.original.as_str(), &t.languages[..]), ("en", &["pt".to_string()][..]));
+    let row = |t: &crate::texts::Texts, text: &str| t.rows.iter().find(|r| r.text == text).unwrap_or_else(|| panic!("{text}: {t:?}")).to[0].clone();
+    assert_eq!((row(&t, "New game"), row(&t, "Keys: {1}")), ("Novo jogo".to_string(), String::new()), "the usual words come translated");
+    // what is typed in the window is written
+    b.st().texts.table.rows.iter_mut().find(|r| r.text == "Keys: {1}").unwrap().to[0] = "Chaves: {1}".into();
+    b.frames(2);
+    assert_eq!(b.errors(), Vec::<String>::new());
+    // (the frame before the change is the one compared: the file has what the table has)
+    let mut now = table(&b);
+    now.rows.iter_mut().find(|r| r.text == "Keys: {1}").unwrap().to[0] = "Chaves: {1}".into();
+    now.rows.iter_mut().find(|r| r.text == "Find the lost key").unwrap().to[0] = "Ache a chave perdida".into();
+    // as a spreadsheet writes it, while the editor is open
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    now.save(&dir).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1010));
+    b.frames(2);
+    assert_eq!(row(&b.st().texts.table, "Find the lost key"), "Ache a chave perdida");
+    // here it is played as it was written, until another language is chosen
+    b.st().texts.open = false;
+    b.st().start_play();
+    b.frames(3);
+    assert!(b.sees("Find the lost key"), "{:?}", b.texts);
+    assert_eq!(b.st().texts.now.code, "en");
+    b.st().open_menu("options");
+    b.frames(3);
+    assert!(b.sees("Language") && b.sees("Graphics"));
+    b.click("Português");
+    b.frames(2);
+    assert!(b.sees("Idioma") && b.sees("Gráficos") && b.sees("Voltar"), "{:?}", b.texts);
+    assert!(b.sees("Hierarchy") || b.sees("File"), "the editor stays in its own");
+    b.st().close_menus();
+    b.frames(3);
+    assert!(b.sees("Ache a chave perdida\nChaves: 3"), "{:?}", b.texts);
+    let logs = |b: &mut Bot| b.st().logs.iter().filter_map(|l| l.text.strip_prefix("[Talk] ").map(String::from)).collect::<Vec<_>>();
+    assert_eq!(logs(&mut b), ["in en of 2", "Keys: 5", "now pt"]);
+    // it is kept, also for the next time
+    b.st().stop_play();
+    b.st().start_play();
+    b.frames(3);
+    assert_eq!(logs(&mut b)[3..], ["in pt of 2", "Chaves: 5"]);
+    // and a script can ask for it
+    b.key(Key::L);
+    b.frames(3);
+    assert!(b.sees("Find the lost key"), "{:?}", b.texts);
+    assert_eq!(b.st().texts.now.code, "en");
+    assert_eq!(b.errors(), Vec::<String>::new());
+    b.key(Key::M);
+    assert!(b.errors()[0].contains("the game is not in the language `xx`; it is in: en, pt"), "{:?}", b.errors());
+}
+
+#[test]
+fn an_exported_game_speaks_the_language_it_was_written_in() {
+    let dir = folder("own_language");
+    let scene = project::ensure_project(&dir).unwrap();
+    std::fs::write(dir.join("texts.csv"), "pt\r\n").unwrap();
+    let mut b = Bot::on(dir, Some(project::GameConfig { title: "Game".into(), scene }));
+    b.st().open_menu("options");
+    b.frames(3);
+    assert!(b.sees("Gráficos") && !b.sees("Idioma"), "{:?}", b.texts);
+}
+/// The examples come in Portuguese too: a text that is new, gone or without translation shows here.
+#[test]
+fn the_examples_are_translated() {
+    for (name, make) in [("frostpeak", 0), ("ashen", 1), ("outpost", 2)] {
+        let dir = folder(&format!("translated_{name}"));
+        match make {
+            0 => project::ensure_project(&dir).map(|_| ()).unwrap(),
+            1 => crate::ashen::create(&dir).map(|_| ()).unwrap(),
+            _ => crate::outpost::create(&dir).map(|_| ()).unwrap(),
+        }
+        let t = crate::texts::Texts::load(&dir);
+        assert_eq!((t.original.as_str(), &t.languages[..], t.done(0)), ("en", &["pt".to_string()][..], t.rows.len()), "{name}");
+        let found: Vec<String> = crate::texts::collect(&dir).into_iter().map(|f| f.text).collect();
+        let missing: Vec<&String> = found.iter().filter(|f| !t.rows.iter().any(|r| r.text == **f)).collect();
+        let gone: Vec<&String> = t.rows.iter().map(|r| &r.text).filter(|r| !found.contains(r)).collect();
+        assert!(missing.is_empty() && gone.is_empty(), "{name}: not in the table {missing:#?}, not in the game {gone:#?}");
+        // the same numbered parts on both sides
+        let parts = |t: &str| (1..9).filter(|n| t.contains(&format!("{{{n}}}"))).collect::<Vec<_>>();
+        t.rows.iter().for_each(|r| assert_eq!(parts(&r.text), parts(&r.to[0]), "{}", r.text));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

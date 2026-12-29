@@ -83,6 +83,8 @@ mod hud;
 mod rpg;
 mod free_assets;
 mod terrain;
+mod texts;
+mod texts_ui;
 mod terrain_mode;
 mod ground;
 mod plants;

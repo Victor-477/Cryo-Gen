@@ -51,6 +51,9 @@ pub struct Settings {
     /// The game's own options (menus.json), per project: id -> value.
     #[serde(default)]
     pub game_options: std::collections::HashMap<String, std::collections::HashMap<String, f64>>,
+    /// The language the player chose for a game that has several, per project.
+    #[serde(default)]
+    pub game_language: std::collections::HashMap<String, String>,
 }
 
 /// Moving, rotating and scaling by steps (Ctrl does the opposite of `on` while held).

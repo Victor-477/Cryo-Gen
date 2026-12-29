@@ -85,6 +85,7 @@ pub fn create(dir: &Path) -> Result<String, String> {
     let scene = build_scene(dir);
     std::fs::write(dir.join(SCENE), scene.to_json()).map_err(err)?;
     menus().save(dir)?;
+    std::fs::write(dir.join(crate::texts::FILE), include_str!("../template/ashen_texts.csv")).map_err(|e| e.to_string())?;
     Ok(SCENE.to_string())
 }
 
@@ -1081,7 +1082,7 @@ mod tests {
         assert!(st2.learn_talent(&def, "t_whirlwind").contains(&RpgEvent::SkillLearned("whirlwind".into())));
         g.rt = {
             let mut scene = std::mem::replace(&mut g.scene, Scene::empty());
-            let rt = Runtime::start_carrying(&mut scene, &g.dir, Default::default(), Some(st2), Default::default(), &mut g.logs);
+            let rt = Runtime::start_carrying(&mut scene, &g.dir, Default::default(), Some(st2), Default::default(), Default::default(), &mut g.logs);
             g.scene = scene;
             rt
         };

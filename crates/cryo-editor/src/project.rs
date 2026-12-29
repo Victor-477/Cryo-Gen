@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 pub const SCENE_EXT: &str = "cryoscene";
 pub const SCRIPT_EXT: &str = "cryo";
 pub const FIRST_PERSON: &str = include_str!("../template/scripts/FirstPerson.cryo");
+/// What the example says, in Portuguese (File > Texts and languages).
+const TEXTS: &str = include_str!("../template/frostpeak_texts.csv");
 pub const TALKING_FACE: &str = include_str!("../template/scripts/TalkingFace.cryo");
 pub const NEW_SCRIPT: &str = include_str!("../template/NewScript.cryo");
 
@@ -96,6 +98,7 @@ pub fn ensure_project(dir: &Path) -> Result<String, String> {
     });
     checker.save(dir.join("textures/checker.png")).map_err(|e| tr!("example texture: {e}", "textura do exemplo: {e}"))?;
     std::fs::write(dir.join("models/crystal.obj"), CRYSTAL_OBJ).map_err(err)?;
+    std::fs::write(dir.join(crate::texts::FILE), TEXTS).map_err(err)?;
 
     let rel = "scenes/Platformer.cryoscene".to_string();
     std::fs::write(dir.join(&rel), template_scene().to_json()).map_err(err)?;

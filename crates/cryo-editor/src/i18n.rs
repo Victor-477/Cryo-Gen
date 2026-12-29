@@ -2,7 +2,13 @@
 //!
 //! Every user-facing string goes through the [`tr!`] macro, which carries both versions:
 //! `tr!("Scene saved: {}", "Cena salva: {}", path)`.
+//!
+//! What is written on the screen of a game is for its player, who may read another language than
+//! whoever makes it: see [`in_game`].
 
+use crate::texts::Table;
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -51,7 +57,50 @@ fn with<R>(f: impl FnOnce(&AtomicU8) -> R) -> R {
     LANG.with(f)
 }
 
+thread_local!(static GAME: RefCell<Option<Rc<Table>>> = const { RefCell::new(None) });
+
+/// Puts back what it was before.
+#[must_use]
+pub struct Until(Option<Rc<Table>>);
+
+impl Drop for Until {
+    fn drop(&mut self) {
+        GAME.replace(self.0.take());
+    }
+}
+
+/// From now until the end of what is returned, everything is written for the player of a game: in
+/// their language, and with the game's translations.
+pub fn in_game(table: &Rc<Table>) -> Until {
+    Until(GAME.replace(Some(table.clone())))
+}
+
+/// The opposite: what goes to the Console from the middle of the drawing of a game.
+pub fn in_editor() -> Until {
+    Until(GAME.take())
+}
+
+/// A text of the game (a title, the name of an item), as the player reads it.
+pub fn shown(text: &str) -> String {
+    GAME.with_borrow(|g| g.as_ref().map_or_else(|| text.to_string(), |t| t.of(text)))
+}
+
+/// The engine's own texts have two languages; in others, the game's table may bring them.
+pub fn finish(text: String) -> String {
+    GAME.with_borrow(|g| match g {
+        Some(t) => {
+            let text = if t.foreign() { t.of(&text) } else { text };
+            t.is_ready(&text);
+            text
+        }
+        None => text,
+    })
+}
+
 pub fn lang() -> Lang {
+    if let Some(l) = GAME.with_borrow(|g| g.as_ref().filter(|t| !t.code.is_empty()).map(|t| t.lang())) {
+        return l;
+    }
     if with(|l| l.load(Ordering::Relaxed)) == 1 {
         Lang::Pt
     } else {
@@ -74,9 +123,9 @@ pub fn pick(en: &str, pt: &str) -> String {
 macro_rules! tr {
     ($en:literal, $pt:literal $(, $arg:expr)* $(,)?) => {
         if $crate::i18n::lang() == $crate::i18n::Lang::Pt {
-            format!($pt $(, $arg)*)
+            $crate::i18n::finish(format!($pt $(, $arg)*))
         } else {
-            format!($en $(, $arg)*)
+            $crate::i18n::finish(format!($en $(, $arg)*))
         }
     };
 }

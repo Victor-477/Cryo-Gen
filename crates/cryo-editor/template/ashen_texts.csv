@@ -1,0 +1,103 @@
+﻿en,pt
+ASHEN KEEP,A FORTALEZA DE CINZAS
+Reclaim the keep from the restless dead,Retome a fortaleza dos mortos sem descanso
+A Cryo Engine example,Um exemplo da Cryo Engine
+"Level, models, textures, sounds and music made from code","Cenário, modelos, texturas, sons e música feitos por código"
+with Cryo Engine and its asset tools.,com a Cryo Engine e suas ferramentas.
+Thanks for playing.,Obrigado por jogar.
+The gates groan open…,Os portões rangem ao abrir…
+Hold Shift to raise your shield: blocking costs stamina instead of health.,Segure Shift para erguer o escudo: bloquear gasta vigor em vez de vida.
+Space rolls through an attack. Skeletons are slow to recover after a missed blow.,Espaço rola através de um ataque. Os esqueletos demoram a se recompor depois de errar um golpe.
+"Shrines refill your potions. Drink with Q, away from enemies.","Os santuários enchem suas poções. Beba com Q, longe dos inimigos."
+"Archers keep their distance: close in fast, or roll between their arrows.",Os arqueiros mantêm distância: chegue perto depressa ou role entre as flechas.
+Begin,Começar
+Enter the bailey. Clear each area to open the next gate.,Entre no pátio. Limpe cada área para abrir o próximo portão.
+Options,Opções
+Controls,Controles
+Credits,Créditos
+Quit,Sair
+Resume,Voltar ao jogo
+Main menu,Menu inicial
+Restart,Reiniciar
+Difficulty,Dificuldade
+Easy,Fácil
+Normal,Normal
+Hard,Difícil
+Health,Vida
+Stamina,Vigor
+Potions (Q): {potions},Poções (Q): {potions}
+Healing Draught,Poção de Cura
+Restores 45 health. Q drinks one in battle.,Recupera 45 de vida. Q bebe uma no combate.
+Ember Shard,Fragmento de Brasa
+A sliver of the keep's cursed fire. The dead carry them.,Uma lasca do fogo amaldiçoado da fortaleza. Os mortos os carregam.
+Rusted Sword,Espada Enferrujada
+It has seen better centuries.,Já viu séculos melhores.
+Knight's Blade,Lâmina do Cavaleiro
+Taken from the Bone Brute. Still sharp.,Tomada do Bruto de Ossos. Ainda afiada.
+Warden's Cleaver,Cutelo do Guardião
+"The Ashen Warden's own blade, warm to the touch.","A lâmina do próprio Guardião de Cinzas, morna ao toque."
+Padded Gambeson,Gibão Acolchoado
+Quilted cloth. Better than nothing.,Pano acolchoado. Melhor do que nada.
+Iron Hauberk,Cota de Ferro
+Rings of iron that turn a blade.,Anéis de ferro que desviam uma lâmina.
+Ember Ring,Anel de Brasa
+Burns faintly. Blows land harder; breath comes easier.,Arde de leve. Os golpes pesam mais; o fôlego volta mais fácil.
+Ward Amulet,Amuleto de Proteção
+A charm against the restless dead.,Um talismã contra os mortos sem descanso.
+Whirlwind,Redemoinho
+"Spin with the blade out, striking everything around you.",Gire com a lâmina estendida e acerte tudo ao redor.
+30 stamina,30 de vigor
+Shield Bash,Golpe de Escudo
+"Slam the shield into the foes in front: they reel, stunned.","Bata o escudo nos inimigos à frente: eles cambaleiam, atordoados."
+20 stamina,20 de vigor
+War Cry,Grito de Guerra
+Your blows deal half again as much damage for 8 seconds.,Seus golpes causam 50% mais dano por 8 segundos.
+Ember Burst,Explosão de Brasas
+"The cursed fire bursts from you, burning all nearby.",O fogo amaldiçoado explode de você e queima tudo por perto.
+25 stamina,25 de vigor
+Second Wind,Novo Fôlego
+Recover a third of your health at once.,Recupera um terço da vida de uma vez.
+Keen Edge,Fio Afiado
+Every blow cuts deeper.,Cada golpe corta mais fundo.
+Learn to spin through a crowd.,Aprenda a girar no meio da multidão.
+Executioner,Carrasco
+Heavy blows (right click) hit much harder.,Os golpes fortes (botão direito) acertam com muito mais força.
+A roar that sharpens every blow.,Um rugido que afia cada golpe.
+Thick Hide,Couro Grosso
+More health.,Mais vida.
+Turn the shield into a weapon.,Transforme o escudo em arma.
+Iron Will,Vontade de Ferro
+Blocking costs less stamina and stops more of the blow.,Bloquear gasta menos vigor e detém mais do golpe.
+Find strength when it is needed most.,Encontre forças quando mais precisa.
+Kindled,Aceso
+Stamina returns faster.,O vigor volta mais depressa.
+"Let the curse out, all at once.","Solte a maldição, toda de uma vez."
+Ashen Blood,Sangue de Cinzas
+Each blow that lands heals you a little.,Cada golpe que acerta cura você um pouco.
+Blade,Lâmina
+Bulwark,Baluarte
+Ember,Brasa
+Armor,Armadura
+Damage,Dano
+Guard,Guarda
+Heavy bonus,Bônus do golpe forte
+Lifesteal,Roubo de vida
+Max health,Vida máxima
+Stamina regen,Recuperação de vigor
+The Ashen Warden,O Guardião de Cinzas
+FINISH HIM,ACABE COM ELE
+Clear the outer bailey,Limpe o pátio externo
+The gate is open. Enter the courtyard,O portão está aberto. Entre no pátio
+THE GATE OPENS,O PORTÃO SE ABRE
+Enter the great hall,Entre no grande salão
+THE HALL AWAITS,O SALÃO AGUARDA
+Defeat the Ashen Warden,Derrote o Guardião de Cinzas
+The keep is yours,A fortaleza é sua
+VICTORY,VITÓRIA
+Victories: {1},Vitórias: {1}
+Not enough stamina,Vigor insuficiente
+War Cry: +50% damage,Grito de Guerra: +50% de dano
+YOU DIED,VOCÊ MORREU
+SHRINE KINDLED,SANTUÁRIO ACESO
+"Another knight, come for the crown...","Outro cavaleiro, atrás da coroa..."
+"Turn back. Or stay with us, for ever.","Volte. Ou fique conosco, para sempre."

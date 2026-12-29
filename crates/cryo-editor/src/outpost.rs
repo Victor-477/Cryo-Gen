@@ -42,6 +42,7 @@ pub fn create(dir: &Path) -> Result<String, String> {
     }
     std::fs::write(dir.join(SCENE), build_scene(dir).to_json()).map_err(err)?;
     menus().save(dir)?;
+    std::fs::write(dir.join(crate::texts::FILE), include_str!("../template/outpost_texts.csv")).map_err(|e| e.to_string())?;
     // free fonts and sounds (OFL / CC0) and the HUD
     crate::free_assets::write(dir)?;
     hud().save(dir)?;

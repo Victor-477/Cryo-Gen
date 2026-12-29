@@ -98,6 +98,10 @@ impl State {
                 }
             }
             "option" => crate::menus::Menus::load(&dir).options.iter().for_each(|o| add(&mut out, &o.id, o.label.as_str())),
+            "language" => {
+                let texts = crate::texts::Texts::load(&dir);
+                texts.codes().iter().for_each(|c| add(&mut out, c, crate::texts::name_of(c, |_| true)));
+            }
             "screen" => {
                 words(&mut out, &["main", "pause", "options", "credits"]);
                 crate::menus::Menus::load(&dir).screens.iter().for_each(|s| add(&mut out, &s.id, s.title.as_str()));

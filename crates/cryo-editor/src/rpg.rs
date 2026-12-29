@@ -7,6 +7,7 @@
 //! runtime while the game runs. Scripts reach it through `inventory`, `level`, `skills` and
 //! `talents`, and hear about changes with events (`on level_up(level)`, `on skill(id)`...).
 
+use crate::i18n::shown;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Stroke, Vec2};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -621,7 +622,7 @@ pub fn draw_icon(p: &egui::Painter, r: Rect, icon: &str, color: [u8; 3], name: &
     }
 }
 
-fn stat_label(name: &str) -> String {
+pub fn stat_label(name: &str) -> String {
     let mut s = name.replace('_', " ");
     if let Some(f) = s.get_mut(0..1) {
         f.make_ascii_uppercase();
@@ -640,7 +641,7 @@ fn fmt_num(v: f64) -> String {
 fn stats_text(stats: &BTreeMap<String, f64>, per_rank: bool) -> String {
     stats
         .iter()
-        .map(|(k, v)| format!("{}{} {}{}", if *v >= 0.0 { "+" } else { "" }, fmt_num(*v), stat_label(k), if per_rank { tr!(" per rank", " por nível") } else { String::new() }))
+        .map(|(k, v)| format!("{}{} {}{}", if *v >= 0.0 { "+" } else { "" }, fmt_num(*v), shown(&stat_label(k)), if per_rank { tr!(" per rank", " por nível") } else { String::new() }))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -820,7 +821,7 @@ pub fn inventory_screen(ui: &mut egui::Ui, rect: Rect, rpg: &Rpg, st: &RpgState,
             out.push(Act::UseSlot(*focus));
         }
     }
-    let origin = frame.min + Vec2::new(24.0 * k, 70.0 * k);
+    let origin = frame.min + Vec2::new(24.0 * k, 82.0 * k);
     p.text(origin - Vec2::new(0.0, 8.0 * k), Align2::LEFT_BOTTOM, tr!("Bag — click to use or wear", "Bolsa — clique para usar ou vestir"), FontId::new(13.0 * k, skin.text_font.clone()), skin.text.gamma_multiply(0.7));
     for (i, slot) in st.bag.iter().enumerate() {
         let r = Rect::from_min_size(origin + Vec2::new((i % cols) as f32 * (size + gap), (i / cols) as f32 * (size + gap)), Vec2::splat(size));
@@ -847,8 +848,8 @@ pub fn inventory_screen(ui: &mut egui::Ui, rect: Rect, rpg: &Rpg, st: &RpgState,
                     } else {
                         tr!("Item", "Item")
                     };
-                    let body = [def.description.clone(), stats_text(&def.stats, false)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n");
-                    tooltip(ui, r, &def.name, &kind, &body, skin);
+                    let body = [shown(&def.description), stats_text(&def.stats, false)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n");
+                    tooltip(ui, r, &shown(&def.name), &kind, &body, skin);
                 }
             }
             if resp.clicked() {
@@ -868,9 +869,9 @@ pub fn inventory_screen(ui: &mut egui::Ui, rect: Rect, rpg: &Rpg, st: &RpgState,
         match st.equipped.get(*slot).and_then(|id| rpg.item(id)) {
             Some(def) => {
                 draw_icon(&p, r.shrink(5.0 * k), &def.icon, def.color, &def.name, skin);
-                p.text(r.right_center() + Vec2::new(12.0 * k, 9.0 * k), Align2::LEFT_CENTER, &def.name, FontId::new(15.0 * k, skin.text_font.clone()), skin.text);
+                p.text(r.right_center() + Vec2::new(12.0 * k, 9.0 * k), Align2::LEFT_CENTER, shown(&def.name), FontId::new(15.0 * k, skin.text_font.clone()), skin.text);
                 if resp.hovered() {
-                    tooltip(ui, r, &def.name, &slot_name(slot), &[def.description.clone(), stats_text(&def.stats, false)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n"), skin);
+                    tooltip(ui, r, &shown(&def.name), &slot_name(slot), &[shown(&def.description), stats_text(&def.stats, false)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n"), skin);
                 }
                 if resp.clicked() {
                     out.push(Act::Unequip(slot.to_string()));
@@ -889,7 +890,7 @@ pub fn inventory_screen(ui: &mut egui::Ui, rect: Rect, rpg: &Rpg, st: &RpgState,
         p.text(Pos2::new(side.x, y), Align2::LEFT_TOP, tr!("(nothing yet)", "(nada ainda)"), FontId::new(14.0 * k, skin.text_font.clone()), skin.text.gamma_multiply(0.5));
     }
     for (name, v) in stats {
-        p.text(Pos2::new(side.x, y), Align2::LEFT_TOP, stat_label(&name), FontId::new(14.0 * k, skin.text_font.clone()), skin.text);
+        p.text(Pos2::new(side.x, y), Align2::LEFT_TOP, shown(&stat_label(&name)), FontId::new(14.0 * k, skin.text_font.clone()), skin.text);
         p.text(Pos2::new(frame.right() - 24.0 * k, y), Align2::RIGHT_TOP, format!("{}{}", if v >= 0.0 { "+" } else { "" }, fmt_num(v)), FontId::new(14.0 * k, skin.text_font.clone()), skin.accent);
         y += 20.0 * k;
     }
@@ -909,8 +910,8 @@ pub fn inventory_screen(ui: &mut egui::Ui, rect: Rect, rpg: &Rpg, st: &RpgState,
                 p.rect_stroke(r, 5.0 * k, Stroke::new(2.0, skin.accent), egui::StrokeKind::Inside);
             }
             if resp.hovered() {
-                let sub = [tr!("Cooldown {}s", "Recarga {}s", fmt_num(def.cooldown as f64)), def.cost.clone()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-                tooltip(ui, r, &def.name, &sub, &def.description, skin);
+                let sub = [tr!("Cooldown {}s", "Recarga {}s", fmt_num(def.cooldown as f64)), shown(&def.cost)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+                tooltip(ui, r, &shown(&def.name), &sub, &shown(&def.description), skin);
             }
             if resp.clicked() {
                 *picked_skill = if picked { None } else { Some(id.clone()) };
@@ -942,7 +943,7 @@ pub fn slot_name(slot: &str) -> String {
         "weapon" => tr!("Weapon", "Arma"),
         "armor" => tr!("Armor", "Armadura"),
         "trinket" => tr!("Trinket", "Amuleto"),
-        other => other.to_string(),
+        other => shown(other),
     }
 }
 
@@ -967,7 +968,7 @@ pub fn talents_screen(ui: &mut egui::Ui, rect: Rect, rpg: &Rpg, st: &RpgState, s
     let pos_of = |t: &Talent| Pos2::new(area.left() + col_w * (t.branch.min(branches - 1) as f32 + 0.5), area.top() + 30.0 * k + row_h * (t.tier as f32 + 0.45));
     for (i, name) in rpg.branches.iter().enumerate() {
         let x = area.left() + col_w * (i as f32 + 0.5);
-        p.text(Pos2::new(x, area.top() + 8.0 * k), Align2::CENTER_CENTER, name, FontId::new(19.0 * k, skin.title_font.clone()), skin.accent);
+        p.text(Pos2::new(x, area.top() + 8.0 * k), Align2::CENTER_CENTER, shown(name), FontId::new(19.0 * k, skin.title_font.clone()), skin.accent);
         if i > 0 {
             let lx = area.left() + col_w * i as f32;
             p.line_segment([Pos2::new(lx, area.top()), Pos2::new(lx, area.bottom())], Stroke::new(1.0, skin.text.gamma_multiply(0.12)));
@@ -1018,21 +1019,21 @@ pub fn talents_screen(ui: &mut egui::Ui, rect: Rect, rpg: &Rpg, st: &RpgState, s
         let br = Rect::from_min_size(bp - g.size() - Vec2::new(4.0, 2.0), g.size() + Vec2::new(8.0, 4.0));
         p.rect_filled(br, 4.0, Color32::from_black_alpha(220));
         p.galley(br.min + Vec2::new(4.0, 2.0), g, if rank > 0 { skin.accent } else { Color32::WHITE });
-        p.text(r.center_bottom() + Vec2::new(0.0, 6.0 * k), Align2::CENTER_TOP, &t.name, FontId::new(12.5 * k, skin.text_font.clone()), if rank > 0 { skin.accent } else { skin.text.gamma_multiply(0.85) });
+        p.text(r.center_bottom() + Vec2::new(0.0, 6.0 * k), Align2::CENTER_TOP, shown(&t.name), FontId::new(12.5 * k, skin.text_font.clone()), if rank > 0 { skin.accent } else { skin.text.gamma_multiply(0.85) });
         if *focus == i {
-            let mut body = t.description.clone();
+            let mut body = shown(&t.description);
             let s = stats_text(&t.stats, t.max_rank > 1);
             if !s.is_empty() {
                 body = [body, s].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("\n\n");
             }
             if let Some(sk) = rpg.skill(&t.skill) {
-                body.push_str(&tr!("\n\nTeaches the skill {}.", "\n\nEnsina a habilidade {}.", sk.name));
+                body.push_str(&tr!("\n\nTeaches the skill {}.", "\n\nEnsina a habilidade {}.", shown(&sk.name)));
             }
             body.push_str(&match &blocked {
                 None => tr!("\n\nClick to learn.", "\n\nClique para aprender."),
                 Some(why) => format!("\n\n({why})"),
             });
-            tooltip(ui, r, &t.name, &tr!("Rank {} of {}", "Nível {} de {}", rank, t.max_rank.max(1)), &body, skin);
+            tooltip(ui, r, &shown(&t.name), &tr!("Rank {} of {}", "Nível {} de {}", rank, t.max_rank.max(1)), &body, skin);
         }
         if resp.clicked() {
             out.push(Act::Learn(t.id.clone()));

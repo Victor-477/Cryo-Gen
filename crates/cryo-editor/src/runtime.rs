@@ -4,6 +4,7 @@ mod live;
 
 pub use live::{read_file, read_script, Breakpoints};
 
+use crate::texts::Table;
 use crate::anim::{Action, Playing};
 use crate::api;
 use crate::areas::{Areas, Happened};
@@ -152,6 +153,9 @@ struct Queues {
     areas: Vec<(u64, String)>,
     /// `menu.open(id)` / `menu.close()` (empty text): asked of the game's menus.
     menu_request: Option<String>,
+    /// The texts of the game, in the language of the player; `language.set(code)` asks for another.
+    texts: Rc<Table>,
+    language_request: Option<String>,
     /// A menu screen is on (told by the app each frame).
     menu_open: bool,
     /// The game's own options (menus.json), as scripts read them with `option(id)`.
@@ -226,10 +230,12 @@ impl Queues {
             if !sound.is_empty() && !self.rpg_sounds.contains(sound) {
                 self.rpg_sounds.push(sound.clone());
             }
+            let texts = self.texts.clone();
+            let _game = crate::i18n::in_game(&texts);
             let note = match &e {
-                E::ItemAdded(id, n) => Some(format!("+{n} {}", def.item(id).map(|i| i.name.as_str()).unwrap_or(id))),
+                E::ItemAdded(id, n) => Some(format!("+{n} {}", texts.of(def.item(id).map(|i| i.name.as_str()).unwrap_or(id)))),
                 E::LevelUp(l) => Some(tr!("Level {l}!", "Nível {l}!")),
-                E::SkillLearned(id) => Some(tr!("New skill: {}", "Nova habilidade: {}", def.skill(id).map(|i| i.name.as_str()).unwrap_or(id))),
+                E::SkillLearned(id) => Some(tr!("New skill: {}", "Nova habilidade: {}", texts.of(def.skill(id).map(|i| i.name.as_str()).unwrap_or(id)))),
                 _ => None,
             };
             if let Some(n) = note {
@@ -499,7 +505,7 @@ impl Host for EngineHost<'_> {
     fn global(&mut self, name: &Rc<str>) -> Option<Value> {
         match &**name {
             "self" => Some(Value::Entity(self.me)),
-            "input" | "scene" | "time" | "audio" | "anim" | "qte" | "global" | "fx" | "save" | "video" | "menu" | "hud" | "inventory" | "level" | "skills" | "talents" => Some(Value::Object(name.clone())),
+            "input" | "scene" | "time" | "audio" | "anim" | "qte" | "global" | "fx" | "save" | "video" | "menu" | "language" | "hud" | "inventory" | "level" | "skills" | "talents" => Some(Value::Object(name.clone())),
             _ => None,
         }
     }
@@ -574,6 +580,7 @@ impl Host for EngineHost<'_> {
                 ("audio", "volume") => Ok(Value::Num(self.audio.volume as f64)),
                 ("video", "playing") => Ok(Value::Bool(self.queues.video_active)),
                 ("menu", "is_open") => Ok(Value::Bool(self.queues.menu_open)),
+                ("language", "current") => Ok(Value::text(&self.queues.texts.code)),
                 ("level", "value" | "xp" | "next" | "points") => {
                     let (def, st) = self.queues.rpg_parts()?;
                     Ok(Value::Num(match name {
@@ -766,6 +773,16 @@ impl Host for EngineHost<'_> {
                         None => Err(tr!("there is no game option `{id}` (File > Game menus > Options)", "não existe a opção de jogo `{id}` (Arquivo > Menus do jogo > Opções)")),
                     },
                     [Value::Text(id), fallback] => Ok(self.queues.options.get(&**id).cloned().unwrap_or_else(|| fallback.clone())),
+                    _ => Err(api::wrong_call("functions", name, args)),
+                },
+                // translate("Found: {1}", name): a text of the game in the language of the player
+                "translate" => match args {
+                    [Value::Text(text), rest @ ..] => {
+                        let texts = &self.queues.texts;
+                        let parts: Vec<String> = rest.iter().map(|v| if let Value::Text(t) = v { texts.of(t) } else { v.to_string() }).collect();
+                        let text = texts.of(text);
+                        Ok(Value::text(&if parts.is_empty() { text } else { crate::texts::fill(&text, &parts) }))
+                    }
                     _ => Err(api::wrong_call("functions", name, args)),
                 },
                 // subtitle("text", seconds): a line of dialogue at the bottom of the screen
@@ -1440,6 +1457,17 @@ impl Host for EngineHost<'_> {
                     self.queues.menu_request = Some(String::new());
                     Ok(Value::Nil)
                 }
+                ("language", "list", []) => Ok(Value::list(self.queues.texts.codes.iter().map(|c| Value::text(c)).collect())),
+                // language.set("pt"): what the game shows changes at once, and the player's choice is kept
+                ("language", "set", [Value::Text(code)]) => {
+                    let codes = &self.queues.texts.codes;
+                    if !codes.iter().any(|c| **c == **code) {
+                        let all = codes.join(", ");
+                        return Err(tr!("the game is not in the language `{code}`; it is in: {all} (File > Texts and languages)", "o jogo não está no idioma `{code}`; está em: {all} (Arquivo > Textos e idiomas)"));
+                    }
+                    self.queues.language_request = Some(code.to_string());
+                    Ok(Value::Nil)
+                }
                 // hud.set("potions", 3) or hud.set("Health", 70, 100): a value the HUD shows
                 ("hud", "set", [Value::Text(k), Value::Num(v), rest @ ..]) => {
                     let max = match rest {
@@ -1455,7 +1483,8 @@ impl Host for EngineHost<'_> {
                 }
                 // hud.message("The door is locked"): a line in the HUD's messages for a few seconds
                 ("hud", "message", [v]) => {
-                    self.queues.message(v.to_string());
+                    let text = self.queues.texts.of(&v.to_string());
+                    self.queues.message(text);
                     Ok(Value::Nil)
                 }
                 ("hud", "get", [Value::Text(k)]) => Ok(self.queues.hud_values.get(&**k).map(|v| Value::Num(v.0)).unwrap_or(Value::Nil)),
@@ -1791,16 +1820,19 @@ impl Runtime {
         options: std::collections::BTreeMap<String, Value>,
         logs: &mut Vec<LogLine>,
     ) -> Runtime {
-        Self::start_carrying(scene, project_dir, options, None, Areas::default(), logs)
+        let texts = crate::texts::Texts::load(project_dir);
+        let texts = Table::new(&texts, &texts.original);
+        Self::start_carrying(scene, project_dir, options, None, texts, Areas::default(), logs)
     }
 
-    /// Starts a level with what the player had on the last one (RPG systems), and with what the
-    /// program knows for its areas.
+    /// Starts a level with what the player had on the last one (RPG systems), in their language,
+    /// and with what the program knows for its areas.
     pub fn start_carrying(
         scene: &mut Scene,
         project_dir: &Path,
         options: std::collections::BTreeMap<String, Value>,
         carried: Option<crate::rpg::RpgState>,
+        texts: Rc<Table>,
         areas: Areas,
         logs: &mut Vec<LogLine>,
     ) -> Runtime {
@@ -1818,7 +1850,7 @@ impl Runtime {
             hud: String::new(),
             audio: Audio::new(project_dir.to_path_buf()),
             sources: Default::default(),
-            queues: Queues { time_scale: 1.0, options, rpg_def, rpg, ..Default::default() },
+            queues: Queues { time_scale: 1.0, options, rpg_def, rpg, texts, ..Default::default() },
             playing: vec![],
             active_camera: None,
             qte: None,
@@ -1943,6 +1975,15 @@ impl Runtime {
     /// What a script asked of the menus: a screen to open, or "" to close them.
     pub fn take_menu_request(&mut self) -> Option<String> {
         self.queues.menu_request.take()
+    }
+
+    /// The language a script asked for with `language.set(...)`, once.
+    pub fn take_language_request(&mut self) -> Option<String> {
+        self.queues.language_request.take()
+    }
+
+    pub fn set_texts(&mut self, texts: Rc<Table>) {
+        self.queues.texts = texts;
     }
 
     pub fn set_menu_open(&mut self, open: bool) {

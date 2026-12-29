@@ -61,6 +61,7 @@ cargo test                              # language, physics, import and example-
 | **Camera tools** | Fly, orbit, pan, zoom, trackpad gestures, orthographic axis views, framing, bookmarks. |
 | **Export** | One menu item (or a command line) produces a standalone game with its own icon, for your system or for another one. |
 | **Tutorials** | Twelve guided tours inside the editor (Help > Tutorials, or F1). |
+| **Games in several languages** | The texts of the menus, HUD, scenes and scripts go to a table that any spreadsheet program opens; the game starts in the language of the player's computer, and Options changes it. The examples come in English and Portuguese. |
 | **Languages** | English interface, with Portuguese as a second language (🌐 menu, top right). |
 
 ## The Cryo language

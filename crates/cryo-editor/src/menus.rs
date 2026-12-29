@@ -10,6 +10,7 @@
 //! `main_menu`, `quit`, `scene` (load the scene in `arg`) and `event` (sends `on menu(arg)` to
 //! every script, for anything else).
 
+use crate::i18n::shown;
 use eframe::egui::{self, Align2, Color32, FontFamily, FontId, Pos2, Rect, RichText, Stroke, Vec2};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -139,6 +140,8 @@ impl Default for GameOption {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OptionsScreen {
+    /// (Only games with several languages have what to choose.)
+    pub language: bool,
     pub graphics: bool,
     pub frame_rate: bool,
     pub volume: bool,
@@ -148,7 +151,7 @@ pub struct OptionsScreen {
 
 impl Default for OptionsScreen {
     fn default() -> Self {
-        OptionsScreen { graphics: true, frame_rate: true, volume: true, fullscreen: true, controls: true }
+        OptionsScreen { language: true, graphics: true, frame_rate: true, volume: true, fullscreen: true, controls: true }
     }
 }
 
@@ -353,6 +356,12 @@ fn shadowed(painter: &egui::Painter, st: &Style, pos: Pos2, anchor: Align2, text
     painter.text(pos, anchor, text, font, col);
 }
 
+/// The size that a text needs to fit in a width: a translation may be much longer.
+fn fitting(painter: &egui::Painter, text: &str, font: FontId, width: f32) -> FontId {
+    let wide = painter.layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE).size().x;
+    FontId::new(if wide > width { (font.size * width / wide).floor().max(6.0) } else { font.size }, font.family)
+}
+
 /// Draws a menu over `rect` and says which button was chosen (mouse, or keyboard and
 /// gamepad: up/down move, Enter/Space/A choose; `focus` keeps the highlighted one).
 #[allow(clippy::too_many_arguments)]
@@ -422,25 +431,27 @@ pub fn draw(
                 y += h / 2.0 + 20.0 * k;
             }
             if !menus.title.is_empty() {
-                let title = if st.title_spacing { menus.title.chars().map(|c| c.to_string()).collect::<Vec<_>>().join("\u{2009}") } else { menus.title.clone() };
-                shadowed(&painter, st, Pos2::new(text_x, y), anchor, &title, title_font(st.title_size * k), color(st.accent));
+                let title = shown(&menus.title);
+                let title = if st.title_spacing { title.chars().map(|c| c.to_string()).collect::<Vec<_>>().join("\u{2009}") } else { title };
+                let font = fitting(&painter, &title, title_font(st.title_size * k), rect.width() * 0.88);
+                shadowed(&painter, st, Pos2::new(text_x, y), anchor, &title, font, color(st.accent));
                 y += st.title_size * k * 0.75;
             }
             if !menus.subtitle.is_empty() {
-                shadowed(&painter, st, Pos2::new(text_x, y), anchor, &menus.subtitle, text_font(st.button_size * k * 0.85), color(st.text).gamma_multiply(0.85));
+                shadowed(&painter, st, Pos2::new(text_x, y), anchor, &shown(&menus.subtitle), text_font(st.button_size * k * 0.85), color(st.text).gamma_multiply(0.85));
             }
             if !menus.footer.is_empty() {
-                painter.text(rect.right_bottom() - Vec2::new(14.0, 12.0), Align2::RIGHT_BOTTOM, &menus.footer, text_font(13.0 * k), color(st.text).gamma_multiply(0.55));
+                painter.text(rect.right_bottom() - Vec2::new(14.0, 12.0), Align2::RIGHT_BOTTOM, shown(&menus.footer), text_font(13.0 * k), color(st.text).gamma_multiply(0.55));
             }
         }
         Header::Text(title, text) => {
             // a panel in the middle for the heading and its text
             y = rect.top() + rect.height() * 0.3 + rise;
             if !title.is_empty() {
-                shadowed(&painter, st, Pos2::new(text_x, y), anchor, title, title_font(st.title_size * 0.6 * k), color(st.accent));
+                shadowed(&painter, st, Pos2::new(text_x, y), anchor, &shown(title), title_font(st.title_size * 0.6 * k), color(st.accent));
                 y += st.title_size * 0.6 * k * 0.8;
             }
-            for line in text.lines() {
+            for line in shown(text).lines() {
                 shadowed(&painter, st, Pos2::new(text_x, y), anchor, line, text_font(st.button_size * 0.85 * k), color(st.text));
                 y += st.button_size * 1.2 * k;
             }
@@ -488,8 +499,10 @@ pub fn draw(
             "right" => r.right() - 18.0 * k,
             _ => r.center().x,
         };
-        let label = if st.uppercase { button.label.to_uppercase() } else { button.label.clone() };
-        shadowed(&painter, st, Pos2::new(label_x, r.center().y), anchor, &label, text_font(st.button_size * k), if on { color(st.accent) } else { color(st.text) });
+        let label = shown(&button.label);
+        let label = if st.uppercase { label.to_uppercase() } else { label };
+        let font = fitting(&painter, &label, text_font(st.button_size * k), r.width() - 28.0 * k);
+        shadowed(&painter, st, Pos2::new(label_x, r.center().y), anchor, &label, font, if on { color(st.accent) } else { color(st.text) });
         if resp.clicked() || (on && nav == Nav::Choose) {
             out.chosen = Some(button.clone());
         }
@@ -497,7 +510,7 @@ pub fn draw(
     // the highlighted button's hint
     if let Some(b) = buttons.get(*focus) {
         if !b.hint.is_empty() {
-            shadowed(&painter, st, Pos2::new(rect.center().x, rect.bottom() - 46.0 * k), Align2::CENTER_CENTER, &b.hint, text_font(st.button_size * 0.75 * k), color(st.text).gamma_multiply(0.8));
+            shadowed(&painter, st, Pos2::new(rect.center().x, rect.bottom() - 46.0 * k), Align2::CENTER_CENTER, &shown(&b.hint), text_font(st.button_size * 0.75 * k), color(st.text).gamma_multiply(0.8));
         }
     }
     out.moved = *focus != before.min(n - 1);
@@ -558,7 +571,8 @@ pub fn panel(ui: &mut egui::Ui, rect: Rect, menus: &Menus, look: &Look, heading:
             ui.add_space(10.0 * k);
             egui::ScrollArea::vertical().max_height(height - 150.0 * k).show(ui, |ui| body(ui));
             ui.add_space(12.0 * k);
-            let label = if st.uppercase { tr!("BACK", "VOLTAR") } else { tr!("Back", "Voltar") };
+            let label = tr!("Back", "Voltar");
+            let label = if st.uppercase { label.to_uppercase() } else { label };
             if ui.add_sized([200.0 * k, 34.0 * k], egui::Button::new(label)).clicked() {
                 back = true;
             }
@@ -571,7 +585,7 @@ pub fn panel(ui: &mut egui::Ui, rect: Rect, menus: &Menus, look: &Look, heading:
 pub fn credits_panel(ui: &mut egui::Ui, rect: Rect, menus: &Menus, look: &Look) -> bool {
     let st = menus.style.clone();
     let k = scale(rect);
-    let text = if menus.credits.is_empty() { tr!("Made with Cryo Engine.", "Feito com a Cryo Engine.") } else { menus.credits.clone() };
+    let text = if menus.credits.is_empty() { tr!("Made with Cryo Engine.", "Feito com a Cryo Engine.") } else { shown(&menus.credits) };
     panel(ui, rect, menus, look, &tr!("Credits", "Créditos"), 600.0, |ui| {
         ui.vertical_centered(|ui| {
             for line in text.lines() {
@@ -595,7 +609,7 @@ pub fn loading_screen(ui: &mut egui::Ui, rect: Rect, menus: &Menus, look: &Look,
     let k = scale(rect);
     let font = |size: f32| FontId::new(size, look.text_font.clone());
     let at = rect.right_bottom() - Vec2::new(40.0 * k, 50.0 * k);
-    shadowed(&painter, st, at, Align2::RIGHT_BOTTOM, &menus.loading.text, font(st.button_size * k), color(st.accent));
+    shadowed(&painter, st, at, Align2::RIGHT_BOTTOM, &shown(&menus.loading.text), font(st.button_size * k), color(st.accent));
     // a bar sweeping under the text
     let w = 160.0 * k;
     let bar = Rect::from_min_size(at + Vec2::new(-w, 10.0 * k), Vec2::new(w, 3.0 * k));
@@ -604,7 +618,7 @@ pub fn loading_screen(ui: &mut egui::Ui, rect: Rect, menus: &Menus, look: &Look,
     let seg = Rect::from_min_size(Pos2::new(bar.left() + (w - w * 0.3) * p, bar.top()), Vec2::new(w * 0.3, bar.height()));
     painter.rect_filled(seg, 1.0, color(st.accent));
     if !tip.is_empty() {
-        shadowed(&painter, st, rect.center_bottom() - Vec2::new(0.0, 110.0 * k), Align2::CENTER_CENTER, tip, font(st.button_size * 0.8 * k), color(st.text).gamma_multiply(0.9));
+        shadowed(&painter, st, rect.center_bottom() - Vec2::new(0.0, 110.0 * k), Align2::CENTER_CENTER, &shown(tip), font(st.button_size * 0.8 * k), color(st.text).gamma_multiply(0.9));
     }
 }
 

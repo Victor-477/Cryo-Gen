@@ -3,6 +3,7 @@
 //! minimap), saved in `hud.json`. Scripts feed it with `bar(...)`, `hud(...)` and
 //! `hud.set("key", value)`; texts show values with `{key}`.
 
+use crate::i18n::shown;
 use eframe::egui::{self, Align2, Color32, FontFamily, FontId, Pos2, Rect, Stroke, Vec2};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -208,7 +209,8 @@ fn fmt(v: f64) -> String {
 /// `{level}`, `{xp}`, `{xp_next}`, `{points}`.
 pub fn fill(template: &str, d: &Data) -> String {
     let mut out = String::new();
-    let mut rest = template;
+    let template = shown(template);
+    let mut rest = template.as_str();
     while let Some(i) = rest.find('{') {
         out.push_str(&rest[..i]);
         let after = &rest[i + 1..];
@@ -230,7 +232,7 @@ pub fn fill(template: &str, d: &Data) -> String {
 
 fn value_text(key: &str, d: &Data) -> String {
     if key == "hud" {
-        return if d.preview && d.text.is_empty() { tr!("(text from hud(...))", "(texto de hud(...))") } else { d.text.to_string() };
+        return if d.preview && d.text.is_empty() { tr!("(text from hud(...))", "(texto de hud(...))") } else { shown(d.text) };
     }
     if let Some((rpg, st)) = d.rpg {
         match key {
@@ -272,9 +274,9 @@ pub fn draw(p: &egui::Painter, rect: Rect, hud: &Hud, d: &Data) -> Vec<Rect> {
     let bound: Vec<&str> = hud.elements.iter().filter(|e| e.kind == "bar").map(|e| e.source.as_str()).collect();
     let mut rects = vec![];
     for e in &hud.elements {
-        let shown = d.preview || (e.visible && !d.hidden.iter().any(|h| *h == e.id));
+        let on = d.preview || (e.visible && !d.hidden.iter().any(|h| *h == e.id));
         let part = if e.player == 0 || d.preview { Some(screen) } else { d.parts.iter().find(|(player, _)| *player == e.player).map(|p| p.1) };
-        let Some(rect) = part.filter(|_| shown) else {
+        let Some(rect) = part.filter(|_| on) else {
             rects.push(Rect::NOTHING);
             continue;
         };
@@ -345,7 +347,7 @@ pub fn draw(p: &egui::Painter, rect: Rect, hud: &Hud, d: &Data) -> Vec<Rect> {
                 for (i, (name, v, c)) in list.iter().enumerate() {
                     let r = Rect::from_min_size(all.min + Vec2::new(0.0, (i as f32 * step + 16.0) * k), Vec2::new(e.w, e.h) * k);
                     let f = font(d, &e.font, (13.0 * k).max(9.0));
-                    shadow_text(p, r.left_top() + Vec2::new(0.0, -2.0), Align2::LEFT_BOTTOM, name, f, col(e.text_color), e.shadow);
+                    shadow_text(p, r.left_top() + Vec2::new(0.0, -2.0), Align2::LEFT_BOTTOM, &shown(name), f, col(e.text_color), e.shadow);
                     bar_rect(p, r, *v, Color32::from_rgb((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8), col(e.back), e.rounding);
                 }
                 all
@@ -362,7 +364,7 @@ pub fn draw(p: &egui::Painter, rect: Rect, hud: &Hud, d: &Data) -> Vec<Rect> {
                 for (i, (name, v, c)) in list.iter().enumerate() {
                     let r = first.translate(Vec2::new(0.0, -(i as f32) * 40.0 * k));
                     let f = font(d, &e.font, (15.0 * k).max(9.0));
-                    shadow_text(p, r.center_top() + Vec2::new(0.0, -3.0), Align2::CENTER_BOTTOM, name.trim_start_matches('!'), f, col(e.text_color), e.shadow);
+                    shadow_text(p, r.center_top() + Vec2::new(0.0, -3.0), Align2::CENTER_BOTTOM, &shown(name.trim_start_matches('!')), f, col(e.text_color), e.shadow);
                     bar_rect(p, r, *v, Color32::from_rgb((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8), col(e.back), e.rounding);
                     all = all.union(r);
                 }

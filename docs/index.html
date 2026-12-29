@@ -112,6 +112,7 @@ footer { margin-top: 70px; color: var(--muted); font-size: .86rem; border-top: 1
   <a class="item" href="#sound">Sound</a>
   <a class="item" href="#hud">Game HUD</a>
   <a class="item" href="#rpg">RPG: inventory, levels, skills, talents</a>
+  <a class="item" href="#languages">Games in several languages</a>
   <a class="item" href="#navigation">Navigation and agents</a>
   <a class="item" href="#physics">Physics</a>
   <a class="item" href="#terrain">Terrain</a>
@@ -580,6 +581,7 @@ fade(<span class="n">1</span>, <span class="n">0.5</span>)   <span class="c">// 
 <tr><td><code>on destroy()</code></td><td>When the object is destroyed (or one it is inside of), while it is still there: drop an item, remove what it had created. Not when the game stops or changes scene.</td></tr>
 <tr><td><code>on animation_end(name)</code></td><td>When an animation clip finishes (sent to every script).</td></tr>
 <tr><td><code>on qte_success(name)</code>, <code>on qte_fail(name)</code></td><td>The result of a <a href="#qte">quick time event</a>.</td></tr>
+<tr><td><code>on language_changed(code)</code></td><td>The player chose another <a href="#languages">language</a>.</td></tr>
 <tr><td><code>on anything(args...)</code></td><td>Your own events, fired with <code>entity.send("anything", args...)</code>. Delivered right after the current event finishes.</td></tr>
 </table></div>
 <p>Handlers may declare fewer parameters than the engine sends (<code>on collide(other)</code> is fine), or more: those are <code>nil</code>.</p>
@@ -657,6 +659,7 @@ fade(<span class="n">1</span>, <span class="n">0.5</span>)   <span class="c">// 
 <tr><td><code>save</code></td><td><code>.set(key, value)</code>, <code>.get(key, default)</code>, <code>.has(key)</code>, <code>.remove(key)</code>, <code>.clear()</code>. Values survive closing the game.</td></tr>
 <tr><td><code>bar(name, value)</code>, <code>banner(text, seconds)</code></td><td>Meters and large messages on the game screen: see <a href="#ashen">Ashen Keep</a>.</td></tr>
 <tr><td><code>hud(...)</code></td><td>Text on the game screen (use <code>\n</code> for a second line).</td></tr>
+<tr><td><code>translate(text, values...)</code>, <code>language</code></td><td>The text in the player's language, and which one it is: see <a href="#languages">Games in several languages</a>.</td></tr>
 </table></div>
 
 <h2 id="builtins">Built-in functions</h2>
@@ -1011,6 +1014,31 @@ talents.rank(<span class="s">"keen_edge"</span>)   talents.open()
 <span class="k">on</span> item_used(id) { <span class="k">if</span> id == <span class="s">"potion"</span> { health += <span class="n">45</span> } }</code></pre>
 <p>Other events: <code>item_added(id, count)</code>, <code>equipped(slot, id)</code>, <code>unequipped(slot, id)</code>, <code>talent_learned(id, rank)</code>, <code>skill_learned(id)</code>. Ashen Keep uses all of it: experience and loot from each enemy, gear from the armoury, the Bone Brute and the Warden, and 11 talents in three columns (Blade, Bulwark, Ember) that teach Whirlwind, Shield Bash, War Cry, Ember Burst and Second Wind.</p>
 
+<h2 id="languages">Games in several languages</h2>
+<p>A game is written in one language, and <b>File &gt; Texts and languages…</b> translates it. Nothing changes in the scripts, the menus or the scenes: each text is looked for in a table on its way to the screen, and the player reads the translation.</p>
+<figure><img src="img/languages.png" alt="The Texts and languages window with the texts of Ashen Keep in English and in Portuguese, and the game's options and inventory in Portuguese">
+<figcaption>The table of Ashen Keep, and the game in Portuguese.</figcaption></figure>
+<ol>
+  <li>Choose the language the game is <b>written in</b> and add another with <b>➕ Language</b>. The texts of the menus, the HUD, the RPG lists, the scenes, the prefabs and the scripts come to the table. The usual words of menus come translated between English and Portuguese.</li>
+  <li>Write the translations. One that is empty shows the original. <b>Look for new texts</b> brings what you wrote in the game since then, and what a running game shows that is not in the table is told at the top.</li>
+  <li><b>Play in</b> chooses the language of the game when you play it in the editor, which itself stays in its own.</li>
+</ol>
+<p>In the exported game, the language is the one of the player's computer. If the game does not have it, it is English, or else the original. The player can choose another in <b>Options</b>, and that is kept.</p>
+<p>What a script puts together is a text with numbered parts: <code>"Coins: " + coins + " of " + total</code> is <code>Coins: {1} of {2}</code> in the table, and the translation may put them in another order. A part can be a text of the table too, such as the name of an item.</p>
+<pre><code><span class="k">var</span> coins = <span class="n">3</span>
+hud(<span class="s">"Coins: "</span> + coins)                     <span class="c">// translated by itself, as bar, banner, subtitle and hud.message</span>
+<span class="k">let</span> line = translate(<span class="s">"Found: {1}"</span>, <span class="s">"Key"</span>)    <span class="c">// the text in the player's language, for anything else</span>
+<span class="k">if</span> language.current == <span class="s">"pt"</span> { audio.play(<span class="s">"voices/pt/intro.ogg"</span>) }
+language.set(<span class="s">"es"</span>)                          <span class="c">// what a button of your own menu may do; language.list() has all of them</span>
+<span class="k">on</span> language_changed(code) { log(code) }</code></pre>
+<p>Everything is in <code>texts.csv</code>, in the project: a column for each language, with its code (<code>en</code>, <code>pt-BR</code>) at the top. Any spreadsheet program opens it, and the editor reads it again when it changes. Texts with commas, quotes or several lines follow the usual rules of these files, and <code>;</code> works as separator too.</p>
+<ul>
+  <li>The engine's own texts, such as <i>Options</i> and <i>Press repeatedly!</i>, exist in English and Portuguese. In another language they come to the table with the ones of the game.</li>
+  <li>The options of the game keep their original values in scripts: <code>option("difficulty")</code> is <code>"Hard"</code> in every language.</li>
+  <li>The engine's fonts have the Latin, Greek and Cyrillic letters of most of Europe. For others, such as Japanese or Vietnamese, put a <code>.ttf</code> or <code>.otf</code> font that has them in the project and choose it in <b>Game menus &gt; Look</b> as the font of the texts: ⚠ beside a language says which letters are missing.</li>
+  <li>Texts written from right to left, such as Arabic, are not supported.</li>
+</ul>
+
 <h2 id="navigation">Navigation and agents</h2>
 <p>Characters can find their way around a level by themselves. With nothing selected, <b>Scene settings &gt; Navigation</b> sets the size of the characters (radius, height), the steepest slope and the highest step, and <b>Show where they walk</b> draws in green where they can go. It comes from every static collider (boxes, spheres, mesh colliders, terrains), follows slopes, steps and floors above floors, keeps away from walls by the radius and leaves out specks too small to stand on. What you change in the scene shows at once. Games work it out by themselves when something first walks.</p>
 <figure><img src="img/navigation.png" alt="A yard in the Scene tab with green dots where characters can walk and blue arcs where they jump">
@@ -1263,7 +1291,7 @@ cargo build --profile dist               <span class="c"># the shipped build (th
 <h2 id="limits">Known limits</h2>
 <ul>
   <li>Models with up to 1,024 joints are posed on the graphics card; larger skeletons fall back to the processor. IK is two-bone (legs, arms) plus the head; there is no full-body solver.</li>
-  <li>Modelling works on <code>.obj</code> models. Booleans need closed solids and can leave thin slivers where faces touch exactly; texture coordinates come from projections (no seams or UV editor yet).</li>
+  <li>Modelling works on <code>.obj</code> models. Booleans need closed solids.</li>
   <li>Materials: the maps of a material share one set of texture coordinates; a map that uses another set is left out. Clear coat, cloth, glass that bends light and other extras of glTF are not read.</li>
   <li>Bounced light is computed from what is on screen: light from things outside the view, or hidden behind others, does not bounce.</li>
   <li>Terrains have no caves or overhangs (one height for each place), and the plants on them do not move with the wind.</li>
