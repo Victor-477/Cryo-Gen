@@ -1,0 +1,7 @@
+script Error {
+    on start() {
+        log("before")
+        let who = nil log(who.name)
+        log("after")
+    }
+}

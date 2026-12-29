@@ -1,0 +1,190 @@
+{
+  "main_enabled": true,
+  "preview_in_editor": false,
+  "title": "OUTPOST KESTREL",
+  "subtitle": "Retake the outpost. Shut down the reactor.",
+  "logo": "",
+  "background": "",
+  "camera": "",
+  "music": "",
+  "footer": "A Cryo Engine example",
+  "credits": "OUTPOST KESTREL\n\nLevel, weapon, hands, drones, textures and sounds made from code\nwith Cryo Engine and its asset tools.\n\nThanks for playing.",
+  "main": [
+    {
+      "label": "Deploy",
+      "action": "start",
+      "arg": "",
+      "confirm": false,
+      "hint": "Clear the yard, the warehouse and the reactor. WASD moves, the mouse aims."
+    },
+    {
+      "label": "Options",
+      "action": "options",
+      "arg": "",
+      "confirm": false,
+      "hint": ""
+    },
+    {
+      "label": "Controls",
+      "action": "controls",
+      "arg": "",
+      "confirm": false,
+      "hint": ""
+    },
+    {
+      "label": "Credits",
+      "action": "credits",
+      "arg": "",
+      "confirm": false,
+      "hint": ""
+    },
+    {
+      "label": "Quit",
+      "action": "quit",
+      "arg": "",
+      "confirm": true,
+      "hint": ""
+    }
+  ],
+  "pause": [
+    {
+      "label": "Resume",
+      "action": "resume",
+      "arg": "",
+      "confirm": false,
+      "hint": ""
+    },
+    {
+      "label": "Options",
+      "action": "options",
+      "arg": "",
+      "confirm": false,
+      "hint": ""
+    },
+    {
+      "label": "Controls",
+      "action": "controls",
+      "arg": "",
+      "confirm": false,
+      "hint": ""
+    },
+    {
+      "label": "Restart mission",
+      "action": "restart",
+      "arg": "",
+      "confirm": true,
+      "hint": ""
+    },
+    {
+      "label": "Main menu",
+      "action": "main_menu",
+      "arg": "",
+      "confirm": true,
+      "hint": ""
+    },
+    {
+      "label": "Quit",
+      "action": "quit",
+      "arg": "",
+      "confirm": true,
+      "hint": ""
+    }
+  ],
+  "screens": [],
+  "options_screen": {
+    "graphics": true,
+    "frame_rate": true,
+    "volume": true,
+    "fullscreen": true,
+    "controls": true
+  },
+  "options": [
+    {
+      "id": "sensitivity",
+      "label": "Mouse sensitivity",
+      "kind": "slider",
+      "default": 1.0,
+      "min": 0.3,
+      "max": 2.5,
+      "step": 0.05,
+      "choices": []
+    },
+    {
+      "id": "invert_y",
+      "label": "Invert look",
+      "kind": "toggle",
+      "default": 0.0,
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.0,
+      "choices": []
+    }
+  ],
+  "loading": {
+    "enabled": true,
+    "text": "Deploying…",
+    "picture": "",
+    "tips": [
+      "Drones lose sight of you behind containers: use cover, then lean out to fire.",
+      "R reloads. Count your magazine on the yellow bar.",
+      "Medkits and ammo crates are marked on the floor near each door.",
+      "Heavy drones take more hits: aim for the glowing eye."
+    ],
+    "min_seconds": 1.0
+  },
+  "style": {
+    "align": "left",
+    "accent": [
+      90,
+      220,
+      255,
+      255
+    ],
+    "text": [
+      210,
+      222,
+      230,
+      255
+    ],
+    "button": [
+      10,
+      16,
+      22,
+      190
+    ],
+    "button_hover": [
+      18,
+      60,
+      78,
+      225
+    ],
+    "backdrop": [
+      4,
+      8,
+      12,
+      150
+    ],
+    "panel": [
+      8,
+      14,
+      20,
+      235
+    ],
+    "title_size": 66.0,
+    "button_size": 20.0,
+    "button_width": 320.0,
+    "button_height": 42.0,
+    "spacing": 6.0,
+    "rounding": 2.0,
+    "title_spacing": true,
+    "title_font": "fonts/Orbitron.ttf",
+    "text_font": "fonts/Rajdhani-SemiBold.ttf",
+    "uppercase": true,
+    "shadow": true,
+    "fade_in": 0.6,
+    "hover_slide": 10.0,
+    "sound_move": "sounds/ui_rollover4.wav",
+    "sound_choose": "sounds/ui_switch7.wav",
+    "camera_drift": 0.0
+  }
+}

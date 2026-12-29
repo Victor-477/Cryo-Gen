@@ -4158,6 +4158,32 @@ mod tests {
         logs.iter().filter(|l| l.level == LogLevel::Error).map(|l| l.text.clone()).collect()
     }
 
+    /// What the engine gains in a new version does not take the names of the scripts that exist:
+    /// a script's own fields, functions and events win over functions and objects of the engine.
+    #[test]
+    fn the_names_of_a_script_win_over_the_ones_of_the_engine() {
+        let src = r#"script T {
+            var time = "my time"
+            var language = 3
+            fn translate(x: num) -> num { return x * 2 }
+            fn choose(a: num, b: num) -> num { return a + b }
+            fn log_all(fx: num) { log(time, language, translate(4), choose(1, 2), fx) }
+            on start() {
+                let scene = "my scene"
+                for input in ["my input"] { log(scene, input) }
+                log_all(7)
+            }
+        }"#;
+        let (dir, mut scene, _) = one_script("own_names", src);
+        let script = cryo_lang::parse(src).unwrap();
+        assert!(crate::api::mistakes(&script).is_empty());
+        let mut logs = vec![];
+        let _rt = Runtime::start(&mut scene, &dir, &mut logs);
+        let said: Vec<&str> = logs.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(said, ["[T] my scene my input", "[T] my time 3 8 3 7"]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// The cube of `one_script` becomes a skeleton that walks, with a body of its size, on a floor.
     fn a_walker(dir: &Path, scene: &mut Scene, cube: u64, engine: crate::scene::PhysicsEngine) {
         let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("template/ashen");

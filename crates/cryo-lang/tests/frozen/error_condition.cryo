@@ -1,0 +1,7 @@
+script Error {
+    on start() {
+        log("before")
+        if 1 { log("truthy") }
+        log("after")
+    }
+}

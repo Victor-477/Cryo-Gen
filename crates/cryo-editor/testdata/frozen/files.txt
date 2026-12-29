@@ -1,0 +1,699 @@
+animator.entry: whole
+animator.params[].kind = "Bool"
+animator.params[].kind = "Float"
+animator.params[].kind = "Trigger"
+animator.params[].name: text
+animator.params[].value: num
+animator.states[].blend2d[].clip: text
+animator.states[].blend2d[].x: num
+animator.states[].blend2d[].y: num
+animator.states[].blend_clip: text
+animator.states[].blend_max: num
+animator.states[].blend_min: num
+animator.states[].blend_param: text
+animator.states[].clip: text
+animator.states[].looping: yes or no
+animator.states[].name: text
+animator.states[].param_y: text
+animator.states[].pos[2]: num
+animator.states[].speed: num
+animator.transitions[].conditions[].op = "Greater"
+animator.transitions[].conditions[].op = "IsFalse"
+animator.transitions[].conditions[].op = "IsTrue"
+animator.transitions[].conditions[].op = "Less"
+animator.transitions[].conditions[].op = "Triggered"
+animator.transitions[].conditions[].param: text
+animator.transitions[].conditions[].value: num
+animator.transitions[].duration: num
+animator.transitions[].exit_time: num
+animator.transitions[].from: whole
+animator.transitions[].to: whole
+clips.files[]: text
+clips.format: whole
+effect.alpha: num
+effect.bounce: num
+effect.box_size[3]: num
+effect.burst: whole
+effect.collide: yes or no
+effect.color_end[3]: num
+effect.color_start[3]: num
+effect.cone: num
+effect.drag: num
+effect.duration: num
+effect.flicker: num
+effect.floor: num
+effect.follow: yes or no
+effect.glow: yes or no
+effect.gravity: num
+effect.life[2]: num
+effect.light: num
+effect.light_range: num
+effect.looping: yes or no
+effect.max: whole
+effect.playing: yes or no
+effect.radius: num
+effect.rate: num
+effect.shape: text
+effect.size_end: num
+effect.size_start: num
+effect.speed[2]: num
+effect.spin: num
+effect.sprite: text
+effect.stretch: num
+hud.elements[].anchor: text
+hud.elements[].back[4]: whole
+hud.elements[].color[4]: whole
+hud.elements[].font: text
+hud.elements[].h: num
+hud.elements[].id: text
+hud.elements[].kind: text
+hud.elements[].label: text
+hud.elements[].player: whole
+hud.elements[].range: num
+hud.elements[].rounding: num
+hud.elements[].shadow: yes or no
+hud.elements[].source: text
+hud.elements[].text_color[4]: whole
+hud.elements[].text_size: num
+hud.elements[].visible: yes or no
+hud.elements[].w: num
+hud.elements[].x: num
+hud.elements[].y: num
+input.bindings[].inputs[]: text
+input.bindings[].label: text
+input.bindings[].name: text
+menus.background: text
+menus.camera: text
+menus.credits: text
+menus.footer: text
+menus.loading.enabled: yes or no
+menus.loading.min_seconds: num
+menus.loading.picture: text
+menus.loading.text: text
+menus.loading.tips[]: text
+menus.logo: text
+menus.main[].action: text
+menus.main[].arg: text
+menus.main[].confirm: yes or no
+menus.main[].hint: text
+menus.main[].label: text
+menus.main_enabled: yes or no
+menus.music: text
+menus.options[].choices[]: text
+menus.options[].default: num
+menus.options[].id: text
+menus.options[].kind: text
+menus.options[].label: text
+menus.options[].max: num
+menus.options[].min: num
+menus.options[].step: num
+menus.options_screen.controls: yes or no
+menus.options_screen.frame_rate: yes or no
+menus.options_screen.fullscreen: yes or no
+menus.options_screen.graphics: yes or no
+menus.options_screen.language: yes or no
+menus.options_screen.volume: yes or no
+menus.pause[].action: text
+menus.pause[].arg: text
+menus.pause[].confirm: yes or no
+menus.pause[].hint: text
+menus.pause[].label: text
+menus.preview_in_editor: yes or no
+menus.screens[].buttons[].action: text
+menus.screens[].buttons[].arg: text
+menus.screens[].buttons[].confirm: yes or no
+menus.screens[].buttons[].hint: text
+menus.screens[].buttons[].label: text
+menus.screens[].id: text
+menus.screens[].pauses: yes or no
+menus.screens[].text: text
+menus.screens[].title: text
+menus.style.accent[4]: whole
+menus.style.align: text
+menus.style.backdrop[4]: whole
+menus.style.button[4]: whole
+menus.style.button_height: num
+menus.style.button_hover[4]: whole
+menus.style.button_size: num
+menus.style.button_width: num
+menus.style.camera_drift: num
+menus.style.fade_in: num
+menus.style.hover_slide: num
+menus.style.panel[4]: whole
+menus.style.rounding: num
+menus.style.shadow: yes or no
+menus.style.sound_choose: text
+menus.style.sound_move: text
+menus.style.spacing: num
+menus.style.text[4]: whole
+menus.style.text_font: text
+menus.style.title_font: text
+menus.style.title_size: num
+menus.style.title_spacing: yes or no
+menus.style.uppercase: yes or no
+menus.subtitle: text
+menus.title: text
+prefab.cryo_prefab: whole
+prefab.entities[].agent.avoid: yes or no
+prefab.entities[].agent.radius: num
+prefab.entities[].agent.speed: num
+prefab.entities[].agent.stop_distance: num
+prefab.entities[].agent.turn: yes or no
+prefab.entities[].area.by_distance: yes or no
+prefab.entities[].area.leave: num
+prefab.entities[].area.near: num
+prefab.entities[].area.scene: text
+prefab.entities[].camera.far: num
+prefab.entities[].camera.fov: num
+prefab.entities[].camera.near: num
+prefab.entities[].camera.player: whole
+prefab.entities[].decal.color[3]: num
+prefab.entities[].decal.glow: num
+prefab.entities[].decal.opacity: num
+prefab.entities[].decal.picture: text
+prefab.entities[].decal.shininess: num
+prefab.entities[].echo.amount: anything
+prefab.entities[].echo.edge: num
+prefab.entities[].echo.seconds: anything
+prefab.entities[].echo.soft: anything
+prefab.entities[].emitter.alpha: num
+prefab.entities[].emitter.bounce: num
+prefab.entities[].emitter.box_size[3]: num
+prefab.entities[].emitter.burst: whole
+prefab.entities[].emitter.collide: yes or no
+prefab.entities[].emitter.color_end[3]: num
+prefab.entities[].emitter.color_start[3]: num
+prefab.entities[].emitter.cone: num
+prefab.entities[].emitter.drag: num
+prefab.entities[].emitter.duration: num
+prefab.entities[].emitter.flicker: num
+prefab.entities[].emitter.floor: num
+prefab.entities[].emitter.follow: yes or no
+prefab.entities[].emitter.glow: yes or no
+prefab.entities[].emitter.gravity: num
+prefab.entities[].emitter.life[2]: num
+prefab.entities[].emitter.light: num
+prefab.entities[].emitter.light_range: num
+prefab.entities[].emitter.looping: yes or no
+prefab.entities[].emitter.max: whole
+prefab.entities[].emitter.playing: yes or no
+prefab.entities[].emitter.radius: num
+prefab.entities[].emitter.rate: num
+prefab.entities[].emitter.shape: text
+prefab.entities[].emitter.size_end: num
+prefab.entities[].emitter.size_start: num
+prefab.entities[].emitter.speed[2]: num
+prefab.entities[].emitter.spin: num
+prefab.entities[].emitter.sprite: text
+prefab.entities[].emitter.stretch: num
+prefab.entities[].id: whole
+prefab.entities[].light.angle: num
+prefab.entities[].light.color[3]: num
+prefab.entities[].light.intensity: num
+prefab.entities[].light.kind = "Directional"
+prefab.entities[].light.kind = "Point"
+prefab.entities[].light.kind = "Spot"
+prefab.entities[].light.range: num
+prefab.entities[].light.shadow_distance: num
+prefab.entities[].light.shadows: yes or no
+prefab.entities[].mesh.anim_loop: yes or no
+prefab.entities[].mesh.anim_speed: num
+prefab.entities[].mesh.animation: text
+prefab.entities[].mesh.animator.entry: whole
+prefab.entities[].mesh.animator.params[].kind = "Bool"
+prefab.entities[].mesh.animator.params[].kind = "Float"
+prefab.entities[].mesh.animator.params[].kind = "Trigger"
+prefab.entities[].mesh.animator.params[].name: text
+prefab.entities[].mesh.animator.params[].value: num
+prefab.entities[].mesh.animator.states[].blend2d[].clip: text
+prefab.entities[].mesh.animator.states[].blend2d[].x: num
+prefab.entities[].mesh.animator.states[].blend2d[].y: num
+prefab.entities[].mesh.animator.states[].blend_clip: text
+prefab.entities[].mesh.animator.states[].blend_max: num
+prefab.entities[].mesh.animator.states[].blend_min: num
+prefab.entities[].mesh.animator.states[].blend_param: text
+prefab.entities[].mesh.animator.states[].clip: text
+prefab.entities[].mesh.animator.states[].looping: yes or no
+prefab.entities[].mesh.animator.states[].name: text
+prefab.entities[].mesh.animator.states[].param_y: text
+prefab.entities[].mesh.animator.states[].pos[2]: num
+prefab.entities[].mesh.animator.states[].speed: num
+prefab.entities[].mesh.animator.transitions[].conditions[].op = "Greater"
+prefab.entities[].mesh.animator.transitions[].conditions[].op = "IsFalse"
+prefab.entities[].mesh.animator.transitions[].conditions[].op = "IsTrue"
+prefab.entities[].mesh.animator.transitions[].conditions[].op = "Less"
+prefab.entities[].mesh.animator.transitions[].conditions[].op = "Triggered"
+prefab.entities[].mesh.animator.transitions[].conditions[].param: text
+prefab.entities[].mesh.animator.transitions[].conditions[].value: num
+prefab.entities[].mesh.animator.transitions[].duration: num
+prefab.entities[].mesh.animator.transitions[].exit_time: num
+prefab.entities[].mesh.animator.transitions[].from: whole
+prefab.entities[].mesh.animator.transitions[].to: whole
+prefab.entities[].mesh.blend: num
+prefab.entities[].mesh.blend_clip: text
+prefab.entities[].mesh.cast_shadow: yes or no
+prefab.entities[].mesh.color[3]: num
+prefab.entities[].mesh.decals: yes or no
+prefab.entities[].mesh.ik.feet: yes or no
+prefab.entities[].mesh.ik.foot_height: num
+prefab.entities[].mesh.ik.head: text
+prefab.entities[].mesh.ik.left_foot: text
+prefab.entities[].mesh.ik.look: yes or no
+prefab.entities[].mesh.ik.look_limit: num
+prefab.entities[].mesh.ik.max_step: num
+prefab.entities[].mesh.ik.right_foot: text
+prefab.entities[].mesh.ik.weight: num
+prefab.entities[].mesh.layers[].additive: yes or no
+prefab.entities[].mesh.layers[].clip: text
+prefab.entities[].mesh.layers[].looping: yes or no
+prefab.entities[].mesh.layers[].mask: text
+prefab.entities[].mesh.layers[].speed: num
+prefab.entities[].mesh.layers[].weight: num
+prefab.entities[].mesh.model: text
+prefab.entities[].mesh.model_bounds[2][3]: num
+prefab.entities[].mesh.morphs{}: num
+prefab.entities[].mesh.root_motion: yes or no
+prefab.entities[].mesh.shape = "Capsule"
+prefab.entities[].mesh.shape = "Cone"
+prefab.entities[].mesh.shape = "Cube"
+prefab.entities[].mesh.shape = "Cylinder"
+prefab.entities[].mesh.shape = "Plane"
+prefab.entities[].mesh.shape = "Sphere"
+prefab.entities[].mesh.shininess: num
+prefab.entities[].mesh.texture: text
+prefab.entities[].mesh.unlit: yes or no
+prefab.entities[].name: text
+prefab.entities[].nav_link.both_ways: yes or no
+prefab.entities[].nav_link.to: whole
+prefab.entities[].parent: whole
+prefab.entities[].physics.bounciness: num
+prefab.entities[].physics.can_rotate: yes or no
+prefab.entities[].physics.carries: yes or no
+prefab.entities[].physics.ccd: yes or no
+prefab.entities[].physics.character: yes or no
+prefab.entities[].physics.collider = "Box"
+prefab.entities[].physics.collider = "Mesh"
+prefab.entities[].physics.collider = "Sphere"
+prefab.entities[].physics.friction: num
+prefab.entities[].physics.is_trigger: yes or no
+prefab.entities[].physics.joint.anchor[3]: num
+prefab.entities[].physics.joint.axis[3]: num
+prefab.entities[].physics.joint.damping: num
+prefab.entities[].physics.joint.kind = "Ball"
+prefab.entities[].physics.joint.kind = "Fixed"
+prefab.entities[].physics.joint.kind = "Hinge"
+prefab.entities[].physics.joint.kind = "Rope"
+prefab.entities[].physics.joint.kind = "Spring"
+prefab.entities[].physics.joint.length: num
+prefab.entities[].physics.joint.limits[2]: num
+prefab.entities[].physics.joint.other: whole
+prefab.entities[].physics.joint.stiffness: num
+prefab.entities[].physics.kind = "Dynamic"
+prefab.entities[].physics.kind = "Static"
+prefab.entities[].physics.layer: whole
+prefab.entities[].physics.mask: whole
+prefab.entities[].physics.use_gravity: yes or no
+prefab.entities[].position[3]: num
+prefab.entities[].prefab.file: text
+prefab.entities[].prefab.key: whole
+prefab.entities[].prefab.overrides[]: text
+prefab.entities[].prefab.removed[]: whole
+prefab.entities[].prefab.root: yes or no
+prefab.entities[].rotation[3]: num
+prefab.entities[].scale[3]: num
+prefab.entities[].script.path: text
+prefab.entities[].script.props{} = "Bool"
+prefab.entities[].script.props{} = "Num"
+prefab.entities[].script.props{} = "Text"
+prefab.entities[].script.props{} = "Vec3"
+prefab.entities[].script.props{}.Bool: yes or no
+prefab.entities[].script.props{}.Num: num
+prefab.entities[].script.props{}.Text: text
+prefab.entities[].script.props{}.Vec3[3]: num
+prefab.entities[].sound.channel = "ambience"
+prefab.entities[].sound.channel = "effects"
+prefab.entities[].sound.channel = "music"
+prefab.entities[].sound.channel = "voices"
+prefab.entities[].sound.everywhere: yes or no
+prefab.entities[].sound.file: text
+prefab.entities[].sound.looped: yes or no
+prefab.entities[].sound.pitch: num
+prefab.entities[].sound.playing: yes or no
+prefab.entities[].sound.reach: num
+prefab.entities[].sound.volume: num
+prefab.entities[].tag: text
+prefab.entities[].visible: yes or no
+project.author: text
+project.format: whole
+project.icon: text
+project.start_scene: text
+project.title: text
+project.version: text
+rpg.branches[]: text
+rpg.enabled: yes or no
+rpg.items[].color[3]: whole
+rpg.items[].consumable: yes or no
+rpg.items[].description: text
+rpg.items[].icon: text
+rpg.items[].id: text
+rpg.items[].name: text
+rpg.items[].slot: text
+rpg.items[].stack: whole
+rpg.items[].stats{}: num
+rpg.levels.growth: num
+rpg.levels.max_level: whole
+rpg.levels.points_per_level: whole
+rpg.levels.stats_per_level{}: num
+rpg.levels.xp_first: num
+rpg.screens.bar_keys[]: text
+rpg.screens.inventory_key: text
+rpg.screens.slots: whole
+rpg.screens.sound_item: text
+rpg.screens.sound_level: text
+rpg.screens.sound_open: text
+rpg.screens.sound_talent: text
+rpg.screens.talents_key: text
+rpg.skills[].color[3]: whole
+rpg.skills[].cooldown: num
+rpg.skills[].cost: text
+rpg.skills[].description: text
+rpg.skills[].icon: text
+rpg.skills[].id: text
+rpg.skills[].name: text
+rpg.start_items[].count: whole
+rpg.start_items[].id: text
+rpg.start_skills[]: text
+rpg.talents[].branch: whole
+rpg.talents[].color[3]: whole
+rpg.talents[].description: text
+rpg.talents[].icon: text
+rpg.talents[].id: text
+rpg.talents[].level: whole
+rpg.talents[].max_rank: whole
+rpg.talents[].name: text
+rpg.talents[].requires[]: text
+rpg.talents[].skill: text
+rpg.talents[].stats{}: num
+rpg.talents[].tier: whole
+scene.ambient[3]: num
+scene.animations[].autoplay: yes or no
+scene.animations[].cutscene: yes or no
+scene.animations[].duration: num
+scene.animations[].looping: yes or no
+scene.animations[].markers[].action = "Broadcast"
+scene.animations[].markers[].action = "Camera"
+scene.animations[].markers[].action = "Fade"
+scene.animations[].markers[].action = "Hud"
+scene.animations[].markers[].action = "Play"
+scene.animations[].markers[].action = "Qte"
+scene.animations[].markers[].action = "Send"
+scene.animations[].markers[].action = "Sound"
+scene.animations[].markers[].action = "Subtitle"
+scene.animations[].markers[].action = "TimeScale"
+scene.animations[].markers[].action = "Video"
+scene.animations[].markers[].action.Broadcast.arg: text
+scene.animations[].markers[].action.Broadcast.event: text
+scene.animations[].markers[].action.Camera.entity: whole
+scene.animations[].markers[].action.Fade.seconds: num
+scene.animations[].markers[].action.Fade.to: num
+scene.animations[].markers[].action.Hud.text: text
+scene.animations[].markers[].action.Play.clip: text
+scene.animations[].markers[].action.Qte.count: whole
+scene.animations[].markers[].action.Qte.hold: num
+scene.animations[].markers[].action.Qte.id: text
+scene.animations[].markers[].action.Qte.keys: text
+scene.animations[].markers[].action.Qte.kind = "Hold"
+scene.animations[].markers[].action.Qte.kind = "Mash"
+scene.animations[].markers[].action.Qte.kind = "Press"
+scene.animations[].markers[].action.Qte.kind = "Sequence"
+scene.animations[].markers[].action.Qte.seconds: num
+scene.animations[].markers[].action.Send.arg: text
+scene.animations[].markers[].action.Send.entity: whole
+scene.animations[].markers[].action.Send.event: text
+scene.animations[].markers[].action.Sound.channel = "ambience"
+scene.animations[].markers[].action.Sound.channel = "effects"
+scene.animations[].markers[].action.Sound.channel = "music"
+scene.animations[].markers[].action.Sound.channel = "voices"
+scene.animations[].markers[].action.Sound.file: text
+scene.animations[].markers[].action.Sound.on: whole
+scene.animations[].markers[].action.Sound.volume: num
+scene.animations[].markers[].action.Subtitle.seconds: num
+scene.animations[].markers[].action.Subtitle.text: text
+scene.animations[].markers[].action.TimeScale.scale: num
+scene.animations[].markers[].action.Video.file: text
+scene.animations[].markers[].t: num
+scene.animations[].name: text
+scene.animations[].tracks[].entity: whole
+scene.animations[].tracks[].keys[].ease = "Bounce"
+scene.animations[].tracks[].keys[].ease = "Curve"
+scene.animations[].tracks[].keys[].ease = "EaseIn"
+scene.animations[].tracks[].keys[].ease = "EaseOut"
+scene.animations[].tracks[].keys[].ease = "Linear"
+scene.animations[].tracks[].keys[].ease = "Overshoot"
+scene.animations[].tracks[].keys[].ease = "Smooth"
+scene.animations[].tracks[].keys[].ease = "Step"
+scene.animations[].tracks[].keys[].handles[4]: num
+scene.animations[].tracks[].keys[].t: num
+scene.animations[].tracks[].keys[].value[3]: num
+scene.animations[].tracks[].property = "Color"
+scene.animations[].tracks[].property = "Fov"
+scene.animations[].tracks[].property = "Morph"
+scene.animations[].tracks[].property = "Position"
+scene.animations[].tracks[].property = "Rotation"
+scene.animations[].tracks[].property = "Scale"
+scene.animations[].tracks[].property.Morph: text
+scene.bloom: num
+scene.entities[].agent.avoid: yes or no
+scene.entities[].agent.radius: num
+scene.entities[].agent.speed: num
+scene.entities[].agent.stop_distance: num
+scene.entities[].agent.turn: yes or no
+scene.entities[].area.by_distance: yes or no
+scene.entities[].area.leave: num
+scene.entities[].area.near: num
+scene.entities[].area.scene: text
+scene.entities[].camera.far: num
+scene.entities[].camera.fov: num
+scene.entities[].camera.near: num
+scene.entities[].camera.player: whole
+scene.entities[].decal.color[3]: num
+scene.entities[].decal.glow: num
+scene.entities[].decal.opacity: num
+scene.entities[].decal.picture: text
+scene.entities[].decal.shininess: num
+scene.entities[].echo.amount: anything
+scene.entities[].echo.edge: num
+scene.entities[].echo.seconds: anything
+scene.entities[].echo.soft: anything
+scene.entities[].emitter.alpha: num
+scene.entities[].emitter.bounce: num
+scene.entities[].emitter.box_size[3]: num
+scene.entities[].emitter.burst: whole
+scene.entities[].emitter.collide: yes or no
+scene.entities[].emitter.color_end[3]: num
+scene.entities[].emitter.color_start[3]: num
+scene.entities[].emitter.cone: num
+scene.entities[].emitter.drag: num
+scene.entities[].emitter.duration: num
+scene.entities[].emitter.flicker: num
+scene.entities[].emitter.floor: num
+scene.entities[].emitter.follow: yes or no
+scene.entities[].emitter.glow: yes or no
+scene.entities[].emitter.gravity: num
+scene.entities[].emitter.life[2]: num
+scene.entities[].emitter.light: num
+scene.entities[].emitter.light_range: num
+scene.entities[].emitter.looping: yes or no
+scene.entities[].emitter.max: whole
+scene.entities[].emitter.playing: yes or no
+scene.entities[].emitter.radius: num
+scene.entities[].emitter.rate: num
+scene.entities[].emitter.shape: text
+scene.entities[].emitter.size_end: num
+scene.entities[].emitter.size_start: num
+scene.entities[].emitter.speed[2]: num
+scene.entities[].emitter.spin: num
+scene.entities[].emitter.sprite: text
+scene.entities[].emitter.stretch: num
+scene.entities[].id: whole
+scene.entities[].light.angle: num
+scene.entities[].light.color[3]: num
+scene.entities[].light.intensity: num
+scene.entities[].light.kind = "Directional"
+scene.entities[].light.kind = "Point"
+scene.entities[].light.kind = "Spot"
+scene.entities[].light.range: num
+scene.entities[].light.shadow_distance: num
+scene.entities[].light.shadows: yes or no
+scene.entities[].mesh.anim_loop: yes or no
+scene.entities[].mesh.anim_speed: num
+scene.entities[].mesh.animation: text
+scene.entities[].mesh.animator.entry: whole
+scene.entities[].mesh.animator.params[].kind = "Bool"
+scene.entities[].mesh.animator.params[].kind = "Float"
+scene.entities[].mesh.animator.params[].kind = "Trigger"
+scene.entities[].mesh.animator.params[].name: text
+scene.entities[].mesh.animator.params[].value: num
+scene.entities[].mesh.animator.states[].blend2d[].clip: text
+scene.entities[].mesh.animator.states[].blend2d[].x: num
+scene.entities[].mesh.animator.states[].blend2d[].y: num
+scene.entities[].mesh.animator.states[].blend_clip: text
+scene.entities[].mesh.animator.states[].blend_max: num
+scene.entities[].mesh.animator.states[].blend_min: num
+scene.entities[].mesh.animator.states[].blend_param: text
+scene.entities[].mesh.animator.states[].clip: text
+scene.entities[].mesh.animator.states[].looping: yes or no
+scene.entities[].mesh.animator.states[].name: text
+scene.entities[].mesh.animator.states[].param_y: text
+scene.entities[].mesh.animator.states[].pos[2]: num
+scene.entities[].mesh.animator.states[].speed: num
+scene.entities[].mesh.animator.transitions[].conditions[].op = "Greater"
+scene.entities[].mesh.animator.transitions[].conditions[].op = "IsFalse"
+scene.entities[].mesh.animator.transitions[].conditions[].op = "IsTrue"
+scene.entities[].mesh.animator.transitions[].conditions[].op = "Less"
+scene.entities[].mesh.animator.transitions[].conditions[].op = "Triggered"
+scene.entities[].mesh.animator.transitions[].conditions[].param: text
+scene.entities[].mesh.animator.transitions[].conditions[].value: num
+scene.entities[].mesh.animator.transitions[].duration: num
+scene.entities[].mesh.animator.transitions[].exit_time: num
+scene.entities[].mesh.animator.transitions[].from: whole
+scene.entities[].mesh.animator.transitions[].to: whole
+scene.entities[].mesh.blend: num
+scene.entities[].mesh.blend_clip: text
+scene.entities[].mesh.cast_shadow: yes or no
+scene.entities[].mesh.color[3]: num
+scene.entities[].mesh.decals: yes or no
+scene.entities[].mesh.ik.feet: yes or no
+scene.entities[].mesh.ik.foot_height: num
+scene.entities[].mesh.ik.head: text
+scene.entities[].mesh.ik.left_foot: text
+scene.entities[].mesh.ik.look: yes or no
+scene.entities[].mesh.ik.look_limit: num
+scene.entities[].mesh.ik.max_step: num
+scene.entities[].mesh.ik.right_foot: text
+scene.entities[].mesh.ik.weight: num
+scene.entities[].mesh.layers[].additive: yes or no
+scene.entities[].mesh.layers[].clip: text
+scene.entities[].mesh.layers[].looping: yes or no
+scene.entities[].mesh.layers[].mask: text
+scene.entities[].mesh.layers[].speed: num
+scene.entities[].mesh.layers[].weight: num
+scene.entities[].mesh.model: text
+scene.entities[].mesh.model_bounds[2][3]: num
+scene.entities[].mesh.morphs{}: num
+scene.entities[].mesh.root_motion: yes or no
+scene.entities[].mesh.shape = "Capsule"
+scene.entities[].mesh.shape = "Cone"
+scene.entities[].mesh.shape = "Cube"
+scene.entities[].mesh.shape = "Cylinder"
+scene.entities[].mesh.shape = "Plane"
+scene.entities[].mesh.shape = "Sphere"
+scene.entities[].mesh.shininess: num
+scene.entities[].mesh.texture: text
+scene.entities[].mesh.unlit: yes or no
+scene.entities[].name: text
+scene.entities[].nav_link.both_ways: yes or no
+scene.entities[].nav_link.to: whole
+scene.entities[].parent: whole
+scene.entities[].physics.bounciness: num
+scene.entities[].physics.can_rotate: yes or no
+scene.entities[].physics.carries: yes or no
+scene.entities[].physics.ccd: yes or no
+scene.entities[].physics.character: yes or no
+scene.entities[].physics.collider = "Box"
+scene.entities[].physics.collider = "Mesh"
+scene.entities[].physics.collider = "Sphere"
+scene.entities[].physics.friction: num
+scene.entities[].physics.is_trigger: yes or no
+scene.entities[].physics.joint.anchor[3]: num
+scene.entities[].physics.joint.axis[3]: num
+scene.entities[].physics.joint.damping: num
+scene.entities[].physics.joint.kind = "Ball"
+scene.entities[].physics.joint.kind = "Fixed"
+scene.entities[].physics.joint.kind = "Hinge"
+scene.entities[].physics.joint.kind = "Rope"
+scene.entities[].physics.joint.kind = "Spring"
+scene.entities[].physics.joint.length: num
+scene.entities[].physics.joint.limits[2]: num
+scene.entities[].physics.joint.other: whole
+scene.entities[].physics.joint.stiffness: num
+scene.entities[].physics.kind = "Dynamic"
+scene.entities[].physics.kind = "Static"
+scene.entities[].physics.layer: whole
+scene.entities[].physics.mask: whole
+scene.entities[].physics.use_gravity: yes or no
+scene.entities[].position[3]: num
+scene.entities[].prefab.file: text
+scene.entities[].prefab.key: whole
+scene.entities[].prefab.overrides[]: text
+scene.entities[].prefab.removed[]: whole
+scene.entities[].prefab.root: yes or no
+scene.entities[].rotation[3]: num
+scene.entities[].scale[3]: num
+scene.entities[].script.path: text
+scene.entities[].script.props{} = "Bool"
+scene.entities[].script.props{} = "Num"
+scene.entities[].script.props{} = "Text"
+scene.entities[].script.props{} = "Vec3"
+scene.entities[].script.props{}.Bool: yes or no
+scene.entities[].script.props{}.Num: num
+scene.entities[].script.props{}.Text: text
+scene.entities[].script.props{}.Vec3[3]: num
+scene.entities[].sound.channel = "ambience"
+scene.entities[].sound.channel = "effects"
+scene.entities[].sound.channel = "music"
+scene.entities[].sound.channel = "voices"
+scene.entities[].sound.everywhere: yes or no
+scene.entities[].sound.file: text
+scene.entities[].sound.looped: yes or no
+scene.entities[].sound.pitch: num
+scene.entities[].sound.playing: yes or no
+scene.entities[].sound.reach: num
+scene.entities[].sound.volume: num
+scene.entities[].tag: text
+scene.entities[].visible: yes or no
+scene.fog: num
+scene.gravity: num
+scene.indirect: num
+scene.navigation.agent_height: num
+scene.navigation.agent_radius: num
+scene.navigation.cell: num
+scene.navigation.drop: num
+scene.navigation.jump: num
+scene.navigation.max_slope: num
+scene.navigation.step: num
+scene.next_id: whole
+scene.physics_engine = "Classic"
+scene.physics_engine = "Rapier"
+scene.reflections: num
+scene.relief: num
+scene.sky_horizon[3]: num
+scene.sky_top[3]: num
+scene.ssao: num
+scene.stacked: yes or no
+scene.version: whole
+settings.bindings{}{}[]: text
+settings.edges: text
+settings.fps_limit: whole
+settings.game_language{}: text
+settings.game_options{}{}: num
+settings.graphics: text
+settings.language: text
+settings.last_project: text
+settings.resolution: num
+settings.snap.degrees: num
+settings.snap.metres: num
+settings.snap.on: yes or no
+settings.snap.scale: num
+settings.tour_seen: yes or no
+settings.tutorials_done[]: text
+settings.volume_ambience: num
+settings.volume_effects: num
+settings.volume_master: num
+settings.volume_music: num
+settings.volume_voices: num
+video.audio[2]: whole
+video.fps: num
+video.frames[][2]: whole
+video.height: whole
+video.width: whole

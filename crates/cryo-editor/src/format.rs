@@ -2,7 +2,7 @@
 //! file says which one it is in; an older file goes through one conversion per change made to
 //! the format since, and a newer one is refused, as saving it would lose what is not known here.
 
-use serde::de::DeserializeOwned;
+use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 
 /// One change of format: makes a file of a version into one of the next.
@@ -18,6 +18,14 @@ pub const CLIPS: &[Step] = &[|_| {}];
 pub const SAVE: &[Step] = &[|_| {}];
 /// `project.json`.
 pub const PROJECT: &[Step] = &[|_| {}];
+/// The files that did not say their version until 0.30: `menus.json`, `hud.json`, `rpg.json`,
+/// `input.json`, effects and animators.
+pub const MENUS: &[Step] = &[|_| {}];
+pub const HUD: &[Step] = &[|_| {}];
+pub const RPG: &[Step] = &[|_| {}];
+pub const CONTROLS: &[Step] = &[|_| {}];
+pub const EFFECT: &[Step] = &[|_| {}];
+pub const ANIMATOR: &[Step] = &[|_| {}];
 
 /// Shadows of the sun reached 26 metres unless told otherwise, as farther ones were less sharp.
 /// Where nobody chose, they reach as far as they do now.
@@ -33,6 +41,17 @@ fn farther_shadows(v: &mut Value) {
 /// The version written now: one more for each step.
 pub const fn current(steps: &[Step]) -> u32 {
     steps.len() as u32
+}
+
+/// The text of a file, with the version of now in its `format`.
+pub fn write<T: Serialize>(what: &T, steps: &[Step]) -> Result<String, String> {
+    #[derive(Serialize)]
+    struct Dated<'a, T> {
+        format: u32,
+        #[serde(flatten)]
+        what: &'a T,
+    }
+    serde_json::to_string_pretty(&Dated { format: current(steps), what }).map_err(|e| e.to_string())
 }
 
 /// Reads a file, bringing it to the version of now. `key` is where the file says its version.

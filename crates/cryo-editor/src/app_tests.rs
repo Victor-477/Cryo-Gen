@@ -2,6 +2,7 @@
 //! the widgets by the text they show. (Only the 3D picture needs a graphics card.)
 
 use super::*;
+use std::path::Path;
 use egui::{Event, Modifiers, PointerButton, Pos2, Rect};
 use glam::Vec3;
 use std::cell::RefCell;
@@ -3160,4 +3161,96 @@ fn the_examples_are_translated() {
         t.rows.iter().for_each(|r| assert_eq!(parts(&r.text), parts(&r.to[0]), "{}", r.text));
         std::fs::remove_dir_all(&dir).ok();
     }
+}
+
+/// What a JSON file had and another one does not have the same: where, and both values. (What is
+/// absent now has to be nothing, no, or zero: those are not written.)
+fn lost(then: &serde_json::Value, now: Option<&serde_json::Value>, at: &str, out: &mut Vec<String>) {
+    use serde_json::Value::*;
+    match (then, now) {
+        (Object(a), Some(Object(b))) => a.iter().for_each(|(k, v)| lost(v, b.get(k), &format!("{at}.{k}"), out)),
+        (Array(a), Some(Array(b))) if a.len() == b.len() => a.iter().zip(b).enumerate().for_each(|(i, (v, w))| lost(v, Some(w), &format!("{at}[{i}]"), out)),
+        (Number(a), Some(Number(b))) if (a.as_f64().unwrap() - b.as_f64().unwrap()).abs() < 1e-5 => {}
+        (then, Some(now)) if then == now => {}
+        (Null | Bool(false), None) => {}
+        (Number(n), None) if n.as_f64() == Some(0.0) => {}
+        (String(s), None) if s.is_empty() => {}
+        (Array(a), None) if a.is_empty() => {}
+        (Object(o), None) if o.is_empty() => {}
+        (then, now) => out.push(format!("{at}: {then} is now {}", now.map(|n| n.to_string()).unwrap_or("not there".into()))),
+    }
+}
+
+/// The examples as old versions made them: they open with everything they had, and play.
+#[test]
+fn projects_of_old_versions_open_and_play() {
+    let mut seen = 0;
+    for old in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/old")).unwrap().flatten().map(|f| f.path()) {
+        let name = old.file_name().unwrap().to_string_lossy().to_string();
+        let dir = folder(&format!("old_{name}"));
+        // models, textures and sounds come from the example of now
+        match name.rsplit_once('-').unwrap().1 {
+            "ashen" => crate::ashen::create(&dir).map(|_| ()).unwrap(),
+            "outpost" => crate::outpost::create(&dir).map(|_| ()).unwrap(),
+            _ => project::ensure_project(&dir).map(|_| ()).unwrap(),
+        }
+        for f in std::fs::read_dir(&dir).unwrap().flatten().map(|f| f.path()) {
+            let what = f.file_name().unwrap().to_string_lossy().to_string();
+            if what == "scripts" || what == "scenes" {
+                std::fs::remove_dir_all(&f).unwrap();
+            } else if f.is_file() {
+                std::fs::remove_file(&f).unwrap();
+            }
+        }
+        let files = files_under(&old);
+        for f in &files {
+            let to = dir.join(f);
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::copy(old.join(f), to).unwrap();
+        }
+        let json = |text: String| serde_json::from_str::<serde_json::Value>(&text).unwrap();
+        for f in &files {
+            let text = std::fs::read_to_string(old.join(f)).unwrap();
+            let now = match f.to_string_lossy().replace('\\', "/").as_str() {
+                scene if scene.ends_with(project::SCENE_EXT) => crate::scene::Scene::from_json(&text).unwrap_or_else(|e| panic!("{name}/{scene}: {e}")).to_json(),
+                "menus.json" => crate::format::write(&crate::menus::Menus::load(&dir), crate::format::MENUS).unwrap(),
+                "hud.json" => crate::format::write(&crate::hud::Hud::load(&dir), crate::format::HUD).unwrap(),
+                "rpg.json" => crate::format::write(&crate::rpg::Rpg::load(&dir), crate::format::RPG).unwrap(),
+                _ => continue,
+            };
+            let mut gone = vec![];
+            lost(&json(text), Some(&json(now)), "", &mut gone);
+            // (shadows reach farther on purpose since 0.28: see format.rs)
+            gone.retain(|l| !l.starts_with(".version") && !l.contains("shadow_distance: 26"));
+            assert!(gone.is_empty(), "{name}/{}: {gone:#?}", f.display());
+        }
+        let mut b = Bot::on(dir.clone(), None);
+        b.st().start_play();
+        b.frames(20);
+        for key in [Key::W, Key::Space, Key::Enter, Key::F, Key::E] {
+            b.key(key);
+            b.frames(15);
+        }
+        assert!(b.st().playing(), "{name}");
+        assert_eq!(b.errors(), Vec::<String>::new(), "{name}");
+        drop(b);
+        std::fs::remove_dir_all(&dir).ok();
+        seen += 1;
+    }
+    assert!(seen >= 4, "{seen}");
+}
+
+/// Every file inside of a folder, by its way from it.
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut out = vec![];
+    for f in std::fs::read_dir(dir).unwrap().flatten().map(|f| f.path()) {
+        let name = PathBuf::from(f.file_name().unwrap());
+        if f.is_dir() {
+            out.extend(files_under(&f).into_iter().map(|p| name.join(p)));
+        } else {
+            out.push(name);
+        }
+    }
+    out.sort();
+    out
 }

@@ -19,7 +19,7 @@ const EXTS: [&str; 3] = ["fbx", "glb", "gltf"];
 
 #[derive(serde::Serialize, serde::Deserialize, Default)]
 #[serde(default)]
-struct List {
+pub struct List {
     /// The format of the file (see `format.rs`).
     format: u32,
     /// The way to each file from the folder of the model.

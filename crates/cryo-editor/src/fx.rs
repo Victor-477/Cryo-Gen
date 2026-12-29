@@ -260,7 +260,7 @@ pub fn load_effect(project_dir: &std::path::Path, what: &str) -> Result<Emitter,
         return Ok(e);
     }
     let text = std::fs::read_to_string(project_dir.join(what)).map_err(|_| tr!("there is no effect `{what}` (use {} or a .cryofx file)", "não existe o efeito `{what}` (use {} ou um arquivo .cryofx)", EFFECTS.join(", ")))?;
-    serde_json::from_str(&text).map_err(|e| format!("{what}: {e}"))
+    crate::format::read(&text, "format", crate::format::EFFECT).map_err(|e| format!("{what}: {e}"))
 }
 
 #[derive(Clone, Debug, Default)]

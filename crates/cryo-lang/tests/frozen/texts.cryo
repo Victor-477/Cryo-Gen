@@ -1,0 +1,18 @@
+script Texts {
+    prop title: text = "Ação"
+    on start() {
+        let hp = 7
+        log("one\ntwo", "tab\tend", "quote \" slash \\")
+        log(f"HP: {hp}/{hp * 2} \{no\}", f"{title} {[1, 2]} {hp > 3 ? "ok" : "low"}")
+        log("a" + 1, 1 + "a", "a" + nil, "a" + true, "a" + vec3(1, 2.5, 3))
+        log(title.len(), title.upper(), title.lower(), title[0], title[3])
+        let s = "  the quick, brown fox  "
+        log("[" + s.trim() + "]", s.contains("quick"), s.trim().starts_with("the"), s.trim().ends_with("fox"), s.trim().find("quick"), s.find("cat"))
+        log(s.trim().sub(4, 5), s.trim().split(" "), "a,b,,c".split(","), "banana".replace("an", "AN"))
+        log("a" == "a", "a" != "b", len("ção"), format("{} of {}", 2, 3))
+        // comments /* do not nest here */
+        /* a longer
+           one */
+        log("done"); log("same line")
+    }
+}

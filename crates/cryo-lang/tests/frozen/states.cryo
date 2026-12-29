@@ -1,0 +1,37 @@
+script States {
+    var ticks = 0
+    var time_seen = 0
+
+    on start() { log("start in", current_state()) }
+
+    on update(dt) { ticks += 1 }
+
+    fn leave() {
+        goto rest
+        log("not reached")
+    }
+
+    state walk {
+        on enter() { log("enter walk", ticks) }
+        on update(dt) {
+            time_seen = state_time()
+            if ticks == 3 {
+                leave()
+                log("not reached either")
+            }
+        }
+        on exit() { log("exit walk", current_state(), ticks) }
+    }
+
+    state rest {
+        on enter() { log("enter rest", current_state(), state_time()) }
+        on update(dt) {
+            if ticks == 5 { goto rest }
+            if ticks == 7 { goto done }
+        }
+    }
+
+    state done {
+        on enter() { log("end") }
+    }
+}

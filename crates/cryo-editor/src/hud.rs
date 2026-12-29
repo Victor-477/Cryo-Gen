@@ -117,11 +117,11 @@ impl Default for Hud {
 impl Hud {
     /// The project's HUD, or the classic one when it has none.
     pub fn load(project_dir: &Path) -> Hud {
-        crate::project::read_config(&project_dir.join(FILE))
+        crate::project::read_versioned(&project_dir.join(FILE), "format", crate::format::HUD)
     }
 
     pub fn save(&self, project_dir: &Path) -> Result<(), String> {
-        crate::project::write_atomic(&project_dir.join(FILE), serde_json::to_string_pretty(self).map_err(|e| e.to_string())?).map_err(|e| format!("{FILE}: {e}"))
+        crate::project::write_atomic(&project_dir.join(FILE), crate::format::write(self, crate::format::HUD)?).map_err(|e| format!("{FILE}: {e}"))
     }
 
     pub fn images(&self) -> Vec<String> {

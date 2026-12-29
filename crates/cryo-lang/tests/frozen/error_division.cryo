@@ -1,0 +1,7 @@
+script Error {
+    on start() {
+        log("before")
+        log(1 / 0)
+        log("after")
+    }
+}

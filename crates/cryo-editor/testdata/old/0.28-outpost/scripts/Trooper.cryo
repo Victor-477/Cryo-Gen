@@ -1,0 +1,237 @@
+// The player of the first-person example. Mouse looks, WASD walks, Shift runs, Space jumps,
+// left click fires, R reloads, Tab frees the mouse.
+// Shots are rays: scene.raycast tells what the barrel is pointing at.
+script Trooper {
+    prop speed: num = 5.5
+    prop run_speed: num = 8.5
+    prop jump: num = 6.5
+    prop sensitivity: num = 0.12
+    prop max_health: num = 100
+    prop damage: num = 18
+    prop fire_every: num = 0.1
+    prop magazine: num = 30
+
+    var head: entity = nil
+    var gun: entity = nil
+    var hands: entity = nil
+    var flash: entity = nil
+    var yaw = 0
+    var pitch = 0
+    var health = 100
+    var ammo = 30
+    var reserve = 120
+    var cooldown = 0
+    var reloading = 0
+    var kick = 0
+    var flash_left = 0
+    var dead = false
+    var spawn = vec3(0)
+    var sparks = []
+    var gun_rest = vec3(0)
+    var gun_tilt = vec3(0)   // how the rifle is held at rest: a little turned in and rolled
+    var stride = 0
+    var sway = vec3(0)
+    var safe = 0             // seconds of protection after coming back
+
+    on start() {
+        head = scene.find("Head")
+        gun = head.child("Rifle")
+        hands = gun.child("Hands")
+        flash = head.child("Muzzle Flash")
+        gun_rest = gun.position
+        gun_tilt = gun.rotation
+        flash.visible = false
+        health = max_health
+        ammo = magazine
+        spawn = self.position
+        global.hero_alive = true
+        scene.set_camera(head)
+        input.lock_mouse(true)
+        crosshair(true)
+    }
+
+    fn eye() -> vec3 {
+        return self.position + vec3(0, 0.72, 0)
+    }
+
+    fn look() -> vec3 {
+        let a = rad(yaw)
+        let p = rad(pitch)
+        return vec3(-sin(a) * cos(p), sin(p), -cos(a) * cos(p))
+    }
+
+    fn fire() {
+        ammo -= 1
+        cooldown = fire_every
+        hands.animate("Fire", 1, false)
+        kick = 0.06
+        flash_left = 0.05
+        flash.visible = true
+        pitch = min(85, pitch + 0.5)                // recoil climbs a little
+        audio.play("sounds/shot.wav", 0.55)
+        fx.burst(eye() + look() * 0.8 + vec3(0, -0.12, 0), "sparks", 4, nil, look())
+        let hit = scene.raycast(eye(), look(), 150, self)
+        if hit != nil {
+            if hit.entity.tag == "enemy" or hit.entity.tag == "target" {
+                hit.entity.send("hit", damage, hit.point)
+                fx.burst(hit.point, "sparks", 18, nil, hit.normal)
+            } else {
+                // a bullet on a wall or the floor: a hole, sparks and a puff of dust off the surface
+                fx.mark("hole", hit)
+                fx.burst(hit.point, "sparks", 8, nil, hit.normal)
+                fx.burst(hit.point + hit.normal * 0.05, "dust", 5, nil, hit.normal)
+            }
+        }
+    }
+
+    on key_down(key) {
+        if key == "tab" {
+            input.lock_mouse(not input.mouse_locked)
+        }
+        if key == "r" and reloading <= 0 and ammo < magazine and reserve > 0 and not dead {
+            reloading = 1.4
+            hands.animate("Reload", 1, false)
+            audio.play("sounds/reload.wav", 0.7)
+        }
+    }
+
+    on hit(amount, from) {
+        if dead or safe > 0 {
+            return
+        }
+        health -= amount
+        pitch = clamp(pitch + random(-2, 2), -85, 85)
+        audio.play("sounds/hurt.wav", 0.7)
+        if health <= 0 {
+            dead = true
+            global.hero_alive = false
+            flash.visible = false
+            banner("YOU WERE KILLED", 3)
+            after(3.2, "respawn")
+        }
+    }
+
+    on respawn() {
+        self.position = spawn
+        self.velocity = vec3(0)
+        health = max_health
+        ammo = magazine
+        reserve = max(reserve, 90)
+        reloading = 0
+        gun.rotation = gun_tilt      // (killed while reloading: the rifle was tilted)
+        hands.animate("Idle", 1, true)
+        dead = false
+        safe = 2.5
+        global.hero_alive = true
+        emit("hero_respawned")
+    }
+
+    on pickup(kind) {
+        if kind == "medkit" {
+            health = min(max_health, health + 50)
+        } else {
+            reserve += 60
+        }
+        audio.play("sounds/pickup.wav", 0.7)
+    }
+
+    on area_clear(area) {
+        spawn = self.position        // a cleared sector is a checkpoint
+    }
+
+    on update(dt) {
+        bar("Health", max(health, 0) / max_health, vec3(0.8, 0.16, 0.14))
+        bar("Magazine", ammo / magazine, vec3(0.85, 0.7, 0.25))
+        global.ammo = str(ammo) + " / " + str(reserve)
+
+        // sparks fade, the muzzle flash lasts a blink, the gun settles after each shot
+        var keep = []
+        for s in sparks {
+            s.life -= dt
+            if s.life > 0 {
+                keep.push(s)
+            } else {
+                s.dot.destroy()
+            }
+        }
+        sparks = keep
+        flash_left -= dt
+        if flash_left <= 0 {
+            flash.visible = false
+        }
+        kick = max(0, kick - dt * 0.5)
+        cooldown -= dt
+        safe = max(0, safe - dt)
+
+        if not dead and input.mouse_locked {
+            // Options > Mouse sensitivity and Invert look (File > Game menus > Options)
+            let sens = sensitivity * option("sensitivity", 1)
+            var flip = 1
+            if option("invert_y", false) {
+                flip = -1
+            }
+            yaw -= input.mouse_dx * sens
+            pitch = clamp(pitch - input.mouse_dy * sens * flip, -85, 85)
+        }
+        head.position = eye()
+        head.rotation = vec3(pitch, yaw, 0)
+        // the rifle lags a little behind the mouse and bobs with each step
+        let speed_now = length(vec3(self.velocity.x, 0, self.velocity.z))
+        if self.grounded {
+            stride += dt * speed_now * 1.7
+        }
+        sway = lerp(sway, vec3(-input.mouse_dx, input.mouse_dy, 0) * 0.0006, min(1, dt * 10))
+        let bob = vec3(cos(stride) * 0.012, abs(sin(stride)) * 0.014, 0) * min(1, speed_now / 5)
+        gun.position = gun_rest + vec3(0, 0, kick) + bob + vec3(clamp(sway.x, -0.03, 0.03), clamp(sway.y, -0.03, 0.03), 0)
+
+        var v = self.velocity
+        if dead {
+            v.x = 0
+            v.z = 0
+            self.velocity = v
+            return
+        }
+        let a = rad(yaw)
+        var move = vec3(-sin(a), 0, -cos(a)) * input.axis("vertical") + vec3(cos(a), 0, -sin(a)) * input.axis("horizontal")
+        if length(move) > 1 {
+            move = normalize(move)
+        }
+        var pace = speed
+        if input.down("shift") {
+            pace = run_speed
+        }
+        v.x = move.x * pace
+        v.z = move.z * pace
+        if self.grounded and input.pressed("space") {
+            v.y = jump
+        }
+        self.velocity = v
+
+        if reloading > 0 {
+            reloading -= dt
+            // the rifle drops and tilts while the magazine is changed, then comes back up
+            let swing = sin(clamp(reloading / 1.4, 0, 1) * 3.1416)
+            gun.position = gun_rest + vec3(0, -0.1 * swing, 0.03 * swing)
+            gun.rotation = gun_tilt + vec3(-30 * swing, 0, 24 * swing)
+            if reloading <= 0 {
+                let take = min(magazine - ammo, reserve)
+                ammo += take
+                reserve -= take
+                gun.rotation = gun_tilt
+                hands.animate("Idle", 1, true)
+            }
+        } else if input.down("mouse_left") and cooldown <= 0 {
+            if ammo > 0 {
+                fire()
+            } else if reserve > 0 {
+                reloading = 1.4
+                audio.play("sounds/reload.wav", 0.7)
+            }
+        }
+        if self.position.y < -15 {
+            health = 0
+            dead = true
+            after(1, "respawn")
+        }
+    }
+}

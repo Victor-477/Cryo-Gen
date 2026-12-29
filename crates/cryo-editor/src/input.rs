@@ -75,8 +75,9 @@ pub struct Binding {
     pub inputs: Vec<String>,
 }
 
+/// `input.json`.
 #[derive(Serialize, Deserialize, Default)]
-struct File {
+pub struct File {
     #[serde(default)]
     bindings: Vec<Binding>,
 }
@@ -119,11 +120,21 @@ pub fn key_name(name: &str) -> String {
     }
 }
 
+fn read(project_dir: &Path) -> Option<Result<File, String>> {
+    let text = std::fs::read_to_string(project_dir.join("input.json")).ok()?;
+    Some(crate::format::read(&text, "format", crate::format::CONTROLS))
+}
+
+/// Why the project's `input.json` is not used, if it has one that cannot be.
+pub fn problem(project_dir: &Path) -> Option<String> {
+    let why = read(project_dir)?.err()?;
+    Some(tr!("input.json could not be understood ({why}); the usual controls are used", "não foi possível entender o input.json ({why}); valem os controles de sempre"))
+}
+
 /// The project's bindings (`input.json`, else the defaults) with the player's changes on top.
 pub fn load(project_dir: &Path, player: Option<&HashMap<String, Vec<String>>>) -> Vec<Binding> {
-    let mut list = std::fs::read_to_string(project_dir.join("input.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str::<File>(&s).ok())
+    let mut list = read(project_dir)
+        .and_then(|f| f.ok())
         .map(|f| f.bindings)
         .filter(|b| !b.is_empty())
         .unwrap_or_else(defaults);
@@ -565,7 +576,11 @@ mod tests {
         assert!(down.contains("space"));
 
         // a project can bring its own list
+        assert_eq!(problem(&dir), None);
+        std::fs::write(dir.join("input.json"), "{ half").unwrap();
+        assert!(problem(&dir).unwrap().contains("input.json") && load(&dir, None) == defaults());
         std::fs::write(dir.join("input.json"), r#"{"bindings":[{"name":"jump","label":"Jump","inputs":["w","pad_a"]}]}"#).unwrap();
+        assert_eq!(problem(&dir), None);
         let own = load(&dir, None);
         assert_eq!(own.len(), 1);
         let mut r = Resolver::default();

@@ -90,7 +90,7 @@ Se só der para fazer cinco coisas, sugiro: **1.1** (salvamento automático), **
 |---|---|---|---|
 | 6.1 | **App do macOS assinado e autenticado** (precisa de uma conta paga da Apple) | Abre com duplo clique | P |
 | 6.2 | **Instaladores e atualização** | Instalador no Windows, AppImage no Linux e aviso de versão nova | M |
-| 6.3 | **Formatos e linguagem congelados** | Projetos da 1.0 abrem em toda 1.x, com testes que guardam projetos antigos | M |
+| 6.3 | ✅ **Formatos e linguagem congelados** | Projetos da 1.0 abrem em toda 1.x, com testes que guardam projetos antigos | M |
 | 6.4 | ✅ **Tradução dos jogos** | Tabela de textos por idioma, usada em menus, HUD e scripts | M |
 | 6.5 | **Multijogador** (estudo) | Um protótipo com dois jogadores em rede local decide se entra na 1.x | G |
 

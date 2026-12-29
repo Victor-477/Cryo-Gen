@@ -1,0 +1,6 @@
+script Shared {
+    prop speed: num = 4
+    var from = "shared"
+    on start() { log("the used file first", from) }
+    fn double(x: num) -> num { return x * 2 }
+}

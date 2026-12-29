@@ -1038,7 +1038,7 @@ impl State {
                     rel = format!("effects/{base}_{n}.cryofx");
                     n += 1;
                 }
-                let res = std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|_| std::fs::write(self.project_dir.join(&rel), serde_json::to_string_pretty(&em).unwrap_or_default()).map_err(|e| e.to_string()));
+                let res = std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|_| std::fs::write(self.project_dir.join(&rel), crate::format::write(&em, crate::format::EFFECT)?).map_err(|e| e.to_string()));
                 match res {
                     Ok(()) => self.info(tr!("Effect saved: {rel}", "Efeito salvo: {rel}")),
                     Err(e) => self.error(e),

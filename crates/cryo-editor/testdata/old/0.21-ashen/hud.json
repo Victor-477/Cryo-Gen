@@ -1,0 +1,319 @@
+{
+  "elements": [
+    {
+      "id": "health",
+      "kind": "bar",
+      "anchor": "top_left",
+      "x": 24.0,
+      "y": 36.0,
+      "w": 280.0,
+      "h": 14.0,
+      "color": [
+        205,
+        50,
+        45,
+        255
+      ],
+      "back": [
+        0,
+        0,
+        0,
+        170
+      ],
+      "text_color": [
+        240,
+        240,
+        240,
+        255
+      ],
+      "text_size": 22.0,
+      "font": "text",
+      "source": "Health",
+      "label": "Health",
+      "visible": true,
+      "shadow": true,
+      "rounding": 3.0,
+      "range": 40.0
+    },
+    {
+      "id": "stamina",
+      "kind": "bar",
+      "anchor": "top_left",
+      "x": 24.0,
+      "y": 76.0,
+      "w": 220.0,
+      "h": 9.0,
+      "color": [
+        205,
+        50,
+        45,
+        255
+      ],
+      "back": [
+        0,
+        0,
+        0,
+        170
+      ],
+      "text_color": [
+        240,
+        240,
+        240,
+        255
+      ],
+      "text_size": 20.0,
+      "font": "text",
+      "source": "Stamina",
+      "label": "Stamina",
+      "visible": true,
+      "shadow": true,
+      "rounding": 3.0,
+      "range": 40.0
+    },
+    {
+      "id": "potions",
+      "kind": "text",
+      "anchor": "top_left",
+      "x": 24.0,
+      "y": 98.0,
+      "w": 240.0,
+      "h": 14.0,
+      "color": [
+        205,
+        50,
+        45,
+        255
+      ],
+      "back": [
+        0,
+        0,
+        0,
+        170
+      ],
+      "text_color": [
+        235,
+        220,
+        200,
+        255
+      ],
+      "text_size": 19.0,
+      "font": "text",
+      "source": "Potions (Q): {potions}",
+      "label": "",
+      "visible": true,
+      "shadow": true,
+      "rounding": 3.0,
+      "range": 40.0
+    },
+    {
+      "id": "objective",
+      "kind": "text",
+      "anchor": "top_right",
+      "x": -24.0,
+      "y": 22.0,
+      "w": 240.0,
+      "h": 14.0,
+      "color": [
+        205,
+        50,
+        45,
+        255
+      ],
+      "back": [
+        0,
+        0,
+        0,
+        170
+      ],
+      "text_color": [
+        222,
+        184,
+        112,
+        255
+      ],
+      "text_size": 22.0,
+      "font": "title",
+      "source": "{hud}",
+      "label": "",
+      "visible": true,
+      "shadow": true,
+      "rounding": 3.0,
+      "range": 40.0
+    },
+    {
+      "id": "minimap",
+      "kind": "minimap",
+      "anchor": "top_right",
+      "x": -24.0,
+      "y": 70.0,
+      "w": 170.0,
+      "h": 14.0,
+      "color": [
+        255,
+        240,
+        210,
+        255
+      ],
+      "back": [
+        12,
+        10,
+        8,
+        200
+      ],
+      "text_color": [
+        222,
+        184,
+        112,
+        255
+      ],
+      "text_size": 20.0,
+      "font": "default",
+      "source": "",
+      "label": "",
+      "visible": true,
+      "shadow": true,
+      "rounding": 3.0,
+      "range": 45.0
+    },
+    {
+      "id": "feed",
+      "kind": "feed",
+      "anchor": "right",
+      "x": -24.0,
+      "y": 40.0,
+      "w": 240.0,
+      "h": 14.0,
+      "color": [
+        205,
+        50,
+        45,
+        255
+      ],
+      "back": [
+        0,
+        0,
+        0,
+        170
+      ],
+      "text_color": [
+        240,
+        225,
+        190,
+        255
+      ],
+      "text_size": 18.0,
+      "font": "text",
+      "source": "",
+      "label": "",
+      "visible": true,
+      "shadow": true,
+      "rounding": 3.0,
+      "range": 40.0
+    },
+    {
+      "id": "boss",
+      "kind": "boss",
+      "anchor": "bottom",
+      "x": 0.0,
+      "y": -190.0,
+      "w": 600.0,
+      "h": 14.0,
+      "color": [
+        205,
+        50,
+        45,
+        255
+      ],
+      "back": [
+        0,
+        0,
+        0,
+        170
+      ],
+      "text_color": [
+        240,
+        240,
+        240,
+        255
+      ],
+      "text_size": 20.0,
+      "font": "title",
+      "source": "",
+      "label": "",
+      "visible": true,
+      "shadow": true,
+      "rounding": 3.0,
+      "range": 40.0
+    },
+    {
+      "id": "skills",
+      "kind": "skills",
+      "anchor": "bottom",
+      "x": 0.0,
+      "y": -22.0,
+      "w": 60.0,
+      "h": 60.0,
+      "color": [
+        205,
+        50,
+        45,
+        255
+      ],
+      "back": [
+        0,
+        0,
+        0,
+        170
+      ],
+      "text_color": [
+        240,
+        240,
+        240,
+        255
+      ],
+      "text_size": 20.0,
+      "font": "default",
+      "source": "",
+      "label": "",
+      "visible": true,
+      "shadow": true,
+      "rounding": 3.0,
+      "range": 40.0
+    },
+    {
+      "id": "xp",
+      "kind": "xp",
+      "anchor": "bottom",
+      "x": 0.0,
+      "y": -108.0,
+      "w": 300.0,
+      "h": 6.0,
+      "color": [
+        210,
+        160,
+        70,
+        255
+      ],
+      "back": [
+        0,
+        0,
+        0,
+        170
+      ],
+      "text_color": [
+        240,
+        240,
+        240,
+        255
+      ],
+      "text_size": 20.0,
+      "font": "text",
+      "source": "",
+      "label": "",
+      "visible": true,
+      "shadow": true,
+      "rounding": 3.0,
+      "range": 40.0
+    }
+  ]
+}

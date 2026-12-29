@@ -19,7 +19,7 @@ pub const SOURCE_EXTS: &[&str] = &["mp4", "mov", "m4v", "webm", "mkv", "avi", "g
 pub const EXT: &str = "cryovid";
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-struct Header {
+pub struct Header {
     fps: f32,
     width: u32,
     height: u32,

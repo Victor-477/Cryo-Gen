@@ -2868,6 +2868,9 @@ impl State {
         let _game = self.game_only.then(|| i18n::in_game(&self.texts.now));
         self.bindings = crate::input::load(&self.project_dir, self.settings.bindings.get(&key));
         self.bindings_for = self.project_dir.clone();
+        if let Some(why) = crate::input::problem(&self.project_dir) {
+            self.error(why);
+        }
     }
 
     fn collect_input(&mut self, ctx: &egui::Context) {

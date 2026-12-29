@@ -1,0 +1,18 @@
+script Typed {
+    prop speed: num = 5
+    prop on_fire: bool = false
+    prop place: vec3 = vec3(1, 2, 3)
+    prop who: entity = nil
+    prop names: list = ["a"]
+    prop stats: map = { hp: 3 }
+    var anything = 1
+    var maybe: entity = nil
+
+    on start() {
+        anything = "changes type"
+        let n: num = 3
+        log(speed, on_fire, place, who, names, stats, anything, maybe, n)
+        let wrong: num = "text"
+        log("not reached")
+    }
+}

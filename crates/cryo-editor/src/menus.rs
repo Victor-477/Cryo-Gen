@@ -245,11 +245,11 @@ impl Default for Menus {
 
 impl Menus {
     pub fn load(project: &Path) -> Menus {
-        crate::project::read_config(&project.join(FILE))
+        crate::project::read_versioned(&project.join(FILE), "format", crate::format::MENUS)
     }
 
     pub fn save(&self, project: &Path) -> Result<(), String> {
-        let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        let json = crate::format::write(self, crate::format::MENUS)?;
         crate::project::write_atomic(&project.join(FILE), json).map_err(|e| e.to_string())
     }
 

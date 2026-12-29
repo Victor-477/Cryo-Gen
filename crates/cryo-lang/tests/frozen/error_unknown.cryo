@@ -1,0 +1,7 @@
+script Error {
+    on start() {
+        log("before")
+        log(not_declared)
+        log("after")
+    }
+}

@@ -1,0 +1,16 @@
+use "shared.piece"
+
+script Uses {
+    prop name: text = "own"
+    on start() {
+        log("then the script", name, double(speed), from)
+        // words of the language can name what is inside of a map
+        let m = { state: 1, on: 2, in: 3 }
+        log(m.state, m.on, m.in)
+        // the script's own names win over the ones of the engine
+        let time = 5
+        let scene = "mine"
+        log(time, scene, max(1, 2))
+    }
+    on update(dt) { log("end") }
+}

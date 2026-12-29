@@ -210,11 +210,11 @@ impl Default for Rpg {
 
 impl Rpg {
     pub fn load(project_dir: &Path) -> Rpg {
-        crate::project::read_config(&project_dir.join(FILE))
+        crate::project::read_versioned(&project_dir.join(FILE), "format", crate::format::RPG)
     }
 
     pub fn save(&self, project_dir: &Path) -> Result<(), String> {
-        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        let text = crate::format::write(self, crate::format::RPG)?;
         crate::project::write_atomic(&project_dir.join(FILE), text).map_err(|e| format!("{FILE}: {e}"))
     }
 

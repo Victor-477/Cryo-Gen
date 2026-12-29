@@ -116,11 +116,27 @@ impl Settings {
     pub fn save(&self) {
         if let Some(dir) = settings_dir() {
             if std::fs::create_dir_all(&dir).is_ok() {
-                if let Ok(json) = serde_json::to_string_pretty(self) {
-                    crate::project::write_atomic(&dir.join("settings.json"), json).ok();
-                }
+                let file = dir.join("settings.json");
+                let json = self.over(&std::fs::read_to_string(&file).unwrap_or_default());
+                crate::project::write_atomic(&file, json).ok();
             }
         }
+    }
+
+    /// The file with these settings, and with what it has that this version does not know: the
+    /// games of a computer share it with the editor, and some come with a newer engine.
+    fn over(&self, file: &str) -> String {
+        #[derive(Serialize)]
+        struct Both<'a> {
+            #[serde(flatten)]
+            known: &'a Settings,
+            #[serde(flatten)]
+            others: std::collections::BTreeMap<String, serde_json::Value>,
+        }
+        let known = serde_json::to_value(self).unwrap_or_default();
+        let mut others: std::collections::BTreeMap<String, serde_json::Value> = serde_json::from_str(file).unwrap_or_default();
+        others.retain(|name, _| known.get(name).is_none());
+        serde_json::to_string_pretty(&Both { known: self, others }).unwrap_or_default()
     }
 }
 
@@ -149,5 +165,16 @@ mod tests {
         // old settings files have no limit: they still load
         let old: Settings = serde_json::from_str(r#"{"language":"pt","graphics":"low"}"#).unwrap();
         assert_eq!((old.fps(), old.graphics.as_str()), (60, "low"));
+    }
+
+    /// A game with an older engine saves its options over the file of a newer one.
+    #[test]
+    fn what_a_newer_version_wrote_is_kept() {
+        let s = Settings { language: "pt".into(), volume_music: Some(0.1), ..Default::default() };
+        let text = s.over(r#"{ "language": "en", "volume_music": 1.0, "weather": { "rain": 0.5 }, "touch": true }"#);
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!((&v["language"], &v["weather"]["rain"], &v["touch"]), (&"pt".into(), &0.5.into(), &true.into()));
+        assert!(text.contains("\"volume_music\": 0.1,"), "{text}");
+        assert_eq!(serde_json::from_str::<Settings>(&s.over("not a file")).unwrap().language, "pt");
     }
 }

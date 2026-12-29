@@ -1,0 +1,7889 @@
+{
+  "version": 2,
+  "entities": [
+    {
+      "id": 1,
+      "name": "Moon",
+      "tag": "",
+      "parent": null,
+      "position": [
+        -20.0,
+        40.0,
+        30.0
+      ],
+      "rotation": [
+        -48.0,
+        -35.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": {
+        "kind": "Directional",
+        "color": [
+          0.55,
+          0.68,
+          1.0
+        ],
+        "intensity": 0.55,
+        "range": 12.0,
+        "angle": 35.0,
+        "shadows": true,
+        "shadow_distance": 100.0
+      },
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 2,
+      "name": "Outpost",
+      "tag": "",
+      "parent": null,
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 3,
+      "name": "Basin",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        0.0,
+        0.0,
+        -6.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/basin.terrain",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": false,
+        "model_bounds": [
+          [
+            0.0,
+            34.850765,
+            0.0
+          ],
+          [
+            160.0,
+            35.278248,
+            160.0
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Mesh",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 4,
+      "name": "Yard",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        0.0,
+        0.0,
+        24.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/ground_yard.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.8,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            -0.5,
+            0.0
+          ],
+          [
+            26.0,
+            0.5,
+            22.0
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 5,
+      "name": "Warehouse Floor",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        0.0,
+        0.0,
+        -14.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/ground_hall.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.8,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            -0.5,
+            0.0
+          ],
+          [
+            16.0,
+            0.5,
+            16.0
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 6,
+      "name": "Reactor Floor",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        0.0,
+        0.0,
+        -44.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/ground_core.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.8,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            -0.5,
+            0.0
+          ],
+          [
+            14.0,
+            0.5,
+            14.0
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 7,
+      "name": "Warehouse Roof",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        0.0,
+        7.0,
+        -14.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/roof_hall.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.5,
+            0.0
+          ],
+          [
+            16.0,
+            0.5,
+            16.0
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 8,
+      "name": "Reactor Roof",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        0.0,
+        7.0,
+        -44.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/roof_core.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.5,
+            0.0
+          ],
+          [
+            14.0,
+            0.5,
+            14.0
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 9,
+      "name": "Wall",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        -24.0,
+        0.0,
+        46.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/fence_12.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            2.0,
+            0.0
+          ],
+          [
+            6.15,
+            2.0,
+            0.54
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 10,
+      "name": "Wall",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        -12.0,
+        0.0,
+        46.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/fence_12.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            2.0,
+            0.0
+          ],
+          [
+            6.15,
+            2.0,
+            0.54
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 11,
+      "name": "Wall",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        0.0,
+        0.0,
+        46.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/fence_12.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            2.0,
+            0.0
+          ],
+          [
+            6.15,
+            2.0,
+            0.54
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 12,
+      "name": "Wall",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        12.0,
+        0.0,
+        46.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/fence_12.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            2.0,
+            0.0
+          ],
+          [
+            6.15,
+            2.0,
+            0.54
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 13,
+      "name": "Wall",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        24.0,
+        0.0,
+        46.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/fence_12.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            2.0,
+            0.0
+          ],
+          [
+            6.15,
+            2.0,
+            0.54
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 14,
+      "name": "Wall",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        -26.0,
+        0.0,
+        8.0
+      ],
+      "rotation": [
+        0.0,
+        90.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/fence_12.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            2.0,
+            0.0
+          ],
+          [
+            6.15,
+            2.0,
+            0.54
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 15,
+      "name": "Wall",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        26.0,
+        0.0,
+        8.0
+      ],
+      "rotation": [
+        0.0,
+        90.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/fence_12.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            2.0,
+            0.0
+          ],
+          [
+            6.15,
+            2.0,
+            0.54
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 16,
+      "name": "Wall",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        -26.0,
+        0.0,
+        20.0
+      ],
+      "rotation": [
+        0.0,
+        90.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/fence_12.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            2.0,
+            0.0
+          ],
+          [
+            6.15,
+            2.0,
+            0.54
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 17,
+      "name": "Wall",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        26.0,
+        0.0,
+        20.0
+      ],
+      "rotation": [
+        0.0,
+        90.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/fence_12.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            2.0,
+            0.0
+          ],
+          [
+            6.15,
+            2.0,
+            0.54
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 18,
+      "name": "Wall",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        -26.0,
+        0.0,
+        32.0
+      ],
+      "rotation": [
+        0.0,
+        90.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/fence_12.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            2.0,
+            0.0
+          ],
+          [
+            6.15,
+            2.0,
+            0.54
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 19,
+      "name": "Wall",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        26.0,
+        0.0,
+        32.0
+      ],
+      "rotation": [
+        0.0,
+        90.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/fence_12.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            2.0,
+            0.0
+          ],
+          [
+            6.15,
+            2.0,
+            0.54
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 20,
+      "name": "Wall",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        -26.0,
+        0.0,
+        44.0
+      ],
+      "rotation": [
+        0.0,
+        90.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/fence_12.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            2.0,
+            0.0
+          ],
+          [
+            6.15,
+            2.0,
+            0.54
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 21,
+      "name": "Wall",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        26.0,
+        0.0,
+        44.0
+      ],
+      "rotation": [
+        0.0,
+        90.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/fence_12.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            2.0,
+            0.0
+          ],
+          [
+            6.15,
+            2.0,
+            0.54
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 22,
+      "name": "Wall",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        0.0,
+        0.0,
+        2.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/frame.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            3.5,
+            0.0
+          ],
+          [
+            6.0,
+            3.5,
+            0.45
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 23,
+      "name": "Wall",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        -12.0,
+        0.0,
+        2.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/wall_12.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            3.5,
+            0.0
+          ],
+          [
+            6.15,
+            3.5,
+            0.69
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 24,
+      "name": "Wall",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        12.0,
+        0.0,
+        2.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/wall_12.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            3.5,
+            0.0
+          ],
+          [
+            6.15,
+            3.5,
+            0.69
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 25,
+      "name": "Wall",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        0.0,
+        0.0,
+        -30.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/frame.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            3.5,
+            0.0
+          ],
+          [
+            6.0,
+            3.5,
+            0.45
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 26,
+      "name": "Wall",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        -12.0,
+        0.0,
+        -30.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/wall_12.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            3.5,
+            0.0
+          ],
+          [
+            6.15,
+            3.5,
+            0.69
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 27,
+      "name": "Wall",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        12.0,
+        0.0,
+        -30.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/wall_12.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            3.5,
+            0.0
+          ],
+          [
+            6.15,
+            3.5,
+            0.69
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 28,
+      "name": "Wall",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        -24.0,
+        0.0,
+        2.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/wall_12.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            3.5,
+            0.0
+          ],
+          [
+            6.15,
+            3.5,
+            0.69
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 29,
+      "name": "Wall",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        24.0,
+        0.0,
+        2.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/wall_12.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            3.5,
+            0.0
+          ],
+          [
+            6.15,
+            3.5,
+            0.69
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 30,
+      "name": "Wall",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        -16.0,
+        0.0,
+        -4.0
+      ],
+      "rotation": [
+        0.0,
+        90.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/wall_12.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            3.5,
+            0.0
+          ],
+          [
+            6.15,
+            3.5,
+            0.69
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 31,
+      "name": "Wall",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        16.0,
+        0.0,
+        -4.0
+      ],
+      "rotation": [
+        0.0,
+        90.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/wall_12.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            3.5,
+            0.0
+          ],
+          [
+            6.15,
+            3.5,
+            0.69
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 32,
+      "name": "Wall",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        -16.0,
+        0.0,
+        -16.0
+      ],
+      "rotation": [
+        0.0,
+        90.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/wall_12.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            3.5,
+            0.0
+          ],
+          [
+            6.15,
+            3.5,
+            0.69
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 33,
+      "name": "Wall",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        16.0,
+        0.0,
+        -16.0
+      ],
+      "rotation": [
+        0.0,
+        90.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/wall_12.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            3.5,
+            0.0
+          ],
+          [
+            6.15,
+            3.5,
+            0.69
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 34,
+      "name": "Wall",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        -16.0,
+        0.0,
+        -28.0
+      ],
+      "rotation": [
+        0.0,
+        90.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/wall_12.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            3.5,
+            0.0
+          ],
+          [
+            6.15,
+            3.5,
+            0.69
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 35,
+      "name": "Wall",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        16.0,
+        0.0,
+        -28.0
+      ],
+      "rotation": [
+        0.0,
+        90.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/wall_12.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            3.5,
+            0.0
+          ],
+          [
+            6.15,
+            3.5,
+            0.69
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 36,
+      "name": "Wall",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        -14.0,
+        0.0,
+        -36.0
+      ],
+      "rotation": [
+        0.0,
+        90.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/wall_12.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            3.5,
+            0.0
+          ],
+          [
+            6.15,
+            3.5,
+            0.69
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 37,
+      "name": "Wall",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        14.0,
+        0.0,
+        -36.0
+      ],
+      "rotation": [
+        0.0,
+        90.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/wall_12.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            3.5,
+            0.0
+          ],
+          [
+            6.15,
+            3.5,
+            0.69
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 38,
+      "name": "Wall",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        -14.0,
+        0.0,
+        -48.0
+      ],
+      "rotation": [
+        0.0,
+        90.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/wall_12.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            3.5,
+            0.0
+          ],
+          [
+            6.15,
+            3.5,
+            0.69
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 39,
+      "name": "Wall",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        14.0,
+        0.0,
+        -48.0
+      ],
+      "rotation": [
+        0.0,
+        90.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/wall_12.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            3.5,
+            0.0
+          ],
+          [
+            6.15,
+            3.5,
+            0.69
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 40,
+      "name": "Wall",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        -14.0,
+        0.0,
+        -60.0
+      ],
+      "rotation": [
+        0.0,
+        90.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/wall_12.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            3.5,
+            0.0
+          ],
+          [
+            6.15,
+            3.5,
+            0.69
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 41,
+      "name": "Wall",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        14.0,
+        0.0,
+        -60.0
+      ],
+      "rotation": [
+        0.0,
+        90.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/wall_12.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            3.5,
+            0.0
+          ],
+          [
+            6.15,
+            3.5,
+            0.69
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 42,
+      "name": "Wall",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        -12.0,
+        0.0,
+        -58.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/wall_12.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            3.5,
+            0.0
+          ],
+          [
+            6.15,
+            3.5,
+            0.69
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 43,
+      "name": "Wall",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        0.0,
+        0.0,
+        -58.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/wall_12.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            3.5,
+            0.0
+          ],
+          [
+            6.15,
+            3.5,
+            0.69
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 44,
+      "name": "Wall",
+      "tag": "",
+      "parent": 2,
+      "position": [
+        12.0,
+        0.0,
+        -58.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/wall_12.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            3.5,
+            0.0
+          ],
+          [
+            6.15,
+            3.5,
+            0.69
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 45,
+      "name": "Yard Door",
+      "tag": "",
+      "parent": null,
+      "position": [
+        0.0,
+        0.0,
+        2.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/door.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            2.0,
+            0.0
+          ],
+          [
+            2.25,
+            2.0,
+            0.2877
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Door.cryo",
+        "props": {
+          "area": {
+            "Text": "yard"
+          }
+        }
+      }
+    },
+    {
+      "id": 46,
+      "name": "Reactor Door",
+      "tag": "",
+      "parent": null,
+      "position": [
+        0.0,
+        0.0,
+        -30.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/door.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            2.0,
+            0.0
+          ],
+          [
+            2.25,
+            2.0,
+            0.2877
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Door.cryo",
+        "props": {
+          "area": {
+            "Text": "hall"
+          }
+        }
+      }
+    },
+    {
+      "id": 47,
+      "name": "Props",
+      "tag": "",
+      "parent": null,
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 48,
+      "name": "Container",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        -10.0,
+        0.0,
+        31.0
+      ],
+      "rotation": [
+        0.0,
+        20.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/container_blue.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.013000011,
+            1.3000001,
+            0.0
+          ],
+          [
+            3.043,
+            1.33,
+            1.25
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 49,
+      "name": "Container",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        9.0,
+        0.0,
+        27.0
+      ],
+      "rotation": [
+        0.0,
+        -15.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/container_red.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.013000011,
+            1.3000001,
+            0.0
+          ],
+          [
+            3.043,
+            1.33,
+            1.25
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 50,
+      "name": "Container",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        -15.0,
+        0.0,
+        14.0
+      ],
+      "rotation": [
+        0.0,
+        90.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/container_green.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.013000011,
+            1.3000001,
+            0.0
+          ],
+          [
+            3.043,
+            1.33,
+            1.25
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 51,
+      "name": "Container",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        13.0,
+        0.0,
+        12.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/container_red.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.013000011,
+            1.3000001,
+            0.0
+          ],
+          [
+            3.043,
+            1.33,
+            1.25
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 52,
+      "name": "Container",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        -9.0,
+        0.0,
+        -8.0
+      ],
+      "rotation": [
+        0.0,
+        90.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/container_blue.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.013000011,
+            1.3000001,
+            0.0
+          ],
+          [
+            3.043,
+            1.33,
+            1.25
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 53,
+      "name": "Container",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        9.0,
+        0.0,
+        -20.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/container_green.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.013000011,
+            1.3000001,
+            0.0
+          ],
+          [
+            3.043,
+            1.33,
+            1.25
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 54,
+      "name": "Crate",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        -3.0,
+        0.0,
+        34.0
+      ],
+      "rotation": [
+        0.0,
+        10.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/crate.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.56,
+            0.0
+          ],
+          [
+            0.68,
+            0.56,
+            0.48
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 55,
+      "name": "Crate",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        -1.6,
+        0.0,
+        34.3
+      ],
+      "rotation": [
+        0.0,
+        -5.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/crate.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.56,
+            0.0
+          ],
+          [
+            0.68,
+            0.56,
+            0.48
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 56,
+      "name": "Crate",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        4.0,
+        0.0,
+        18.0
+      ],
+      "rotation": [
+        0.0,
+        30.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/crate.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.56,
+            0.0
+          ],
+          [
+            0.68,
+            0.56,
+            0.48
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 57,
+      "name": "Crate",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        -6.0,
+        0.0,
+        20.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/crate.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.56,
+            0.0
+          ],
+          [
+            0.68,
+            0.56,
+            0.48
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 58,
+      "name": "Crate",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        18.0,
+        0.0,
+        22.0
+      ],
+      "rotation": [
+        0.0,
+        45.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/crate.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.56,
+            0.0
+          ],
+          [
+            0.68,
+            0.56,
+            0.48
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 59,
+      "name": "Crate",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        -20.0,
+        0.0,
+        26.0
+      ],
+      "rotation": [
+        0.0,
+        15.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/crate.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.56,
+            0.0
+          ],
+          [
+            0.68,
+            0.56,
+            0.48
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 60,
+      "name": "Crate",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        4.0,
+        0.0,
+        -6.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/crate.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.56,
+            0.0
+          ],
+          [
+            0.68,
+            0.56,
+            0.48
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 61,
+      "name": "Crate",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        5.4,
+        0.0,
+        -6.2
+      ],
+      "rotation": [
+        0.0,
+        12.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/crate.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.56,
+            0.0
+          ],
+          [
+            0.68,
+            0.56,
+            0.48
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 62,
+      "name": "Crate",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        -3.0,
+        0.0,
+        -14.0
+      ],
+      "rotation": [
+        0.0,
+        80.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/crate.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.56,
+            0.0
+          ],
+          [
+            0.68,
+            0.56,
+            0.48
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 63,
+      "name": "Crate",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        11.0,
+        0.0,
+        -10.0
+      ],
+      "rotation": [
+        0.0,
+        20.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/crate.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.56,
+            0.0
+          ],
+          [
+            0.68,
+            0.56,
+            0.48
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 64,
+      "name": "Crate",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        -11.0,
+        0.0,
+        -22.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/crate.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.56,
+            0.0
+          ],
+          [
+            0.68,
+            0.56,
+            0.48
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 65,
+      "name": "Crate",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        2.0,
+        0.0,
+        -24.0
+      ],
+      "rotation": [
+        0.0,
+        35.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/crate.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.56,
+            0.0
+          ],
+          [
+            0.68,
+            0.56,
+            0.48
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 66,
+      "name": "Crate",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        -9.0,
+        0.0,
+        -38.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/crate.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.56,
+            0.0
+          ],
+          [
+            0.68,
+            0.56,
+            0.48
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 67,
+      "name": "Crate",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        9.0,
+        0.0,
+        -38.0
+      ],
+      "rotation": [
+        0.0,
+        90.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/crate.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.56,
+            0.0
+          ],
+          [
+            0.68,
+            0.56,
+            0.48
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 68,
+      "name": "Crate",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        -10.0,
+        0.0,
+        -52.0
+      ],
+      "rotation": [
+        0.0,
+        30.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/crate.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.56,
+            0.0
+          ],
+          [
+            0.68,
+            0.56,
+            0.48
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 69,
+      "name": "Crate",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        10.0,
+        0.0,
+        -52.0
+      ],
+      "rotation": [
+        0.0,
+        -30.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/crate.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.56,
+            0.0
+          ],
+          [
+            0.68,
+            0.56,
+            0.48
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 70,
+      "name": "Barrel",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        6.0,
+        0.0,
+        33.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/barrel.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.6,
+            0.0
+          ],
+          [
+            0.445,
+            0.6206,
+            0.445
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 71,
+      "name": "Barrel",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        6.9,
+        0.0,
+        33.4
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/barrel.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.6,
+            0.0
+          ],
+          [
+            0.445,
+            0.6206,
+            0.445
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 72,
+      "name": "Barrel",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        -18.0,
+        0.0,
+        9.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/barrel.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.6,
+            0.0
+          ],
+          [
+            0.445,
+            0.6206,
+            0.445
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 73,
+      "name": "Barrel",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        20.0,
+        0.0,
+        6.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/barrel.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.6,
+            0.0
+          ],
+          [
+            0.445,
+            0.6206,
+            0.445
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 74,
+      "name": "Barrel",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        -13.0,
+        0.0,
+        -4.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/barrel.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.6,
+            0.0
+          ],
+          [
+            0.445,
+            0.6206,
+            0.445
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 75,
+      "name": "Barrel",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        13.0,
+        0.0,
+        -26.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/barrel.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.6,
+            0.0
+          ],
+          [
+            0.445,
+            0.6206,
+            0.445
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 76,
+      "name": "Barrel",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        12.4,
+        0.0,
+        -25.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/barrel.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.6,
+            0.0
+          ],
+          [
+            0.445,
+            0.6206,
+            0.445
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 77,
+      "name": "Lamp Post",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        -20.0,
+        0.0,
+        38.0
+      ],
+      "rotation": [
+        0.0,
+        200.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/lamp.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            2.731,
+            -0.5811
+          ],
+          [
+            0.25,
+            2.8185,
+            0.8189
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 78,
+      "name": "Lamp",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        -20.376223,
+        5.3,
+        39.03366
+      ],
+      "rotation": [
+        -90.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": {
+        "kind": "Spot",
+        "color": [
+          1.0,
+          0.72,
+          0.38
+        ],
+        "intensity": 4.2,
+        "range": 20.0,
+        "angle": 58.0,
+        "shadows": true,
+        "shadow_distance": 100.0
+      },
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 79,
+      "name": "Lamp Post",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        20.0,
+        0.0,
+        38.0
+      ],
+      "rotation": [
+        0.0,
+        160.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/lamp.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            2.731,
+            -0.5811
+          ],
+          [
+            0.25,
+            2.8185,
+            0.8189
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 80,
+      "name": "Lamp",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        20.376223,
+        5.3,
+        39.03366
+      ],
+      "rotation": [
+        -90.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": {
+        "kind": "Spot",
+        "color": [
+          1.0,
+          0.72,
+          0.38
+        ],
+        "intensity": 4.2,
+        "range": 20.0,
+        "angle": 58.0,
+        "shadows": true,
+        "shadow_distance": 100.0
+      },
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 81,
+      "name": "Lamp Post",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        -20.0,
+        0.0,
+        10.0
+      ],
+      "rotation": [
+        0.0,
+        -20.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/lamp.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            2.731,
+            -0.5811
+          ],
+          [
+            0.25,
+            2.8185,
+            0.8189
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 82,
+      "name": "Lamp",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        -20.376223,
+        5.3,
+        8.966338
+      ],
+      "rotation": [
+        -90.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": {
+        "kind": "Spot",
+        "color": [
+          1.0,
+          0.72,
+          0.38
+        ],
+        "intensity": 4.2,
+        "range": 20.0,
+        "angle": 58.0,
+        "shadows": true,
+        "shadow_distance": 100.0
+      },
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 83,
+      "name": "Lamp Post",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        20.0,
+        0.0,
+        12.0
+      ],
+      "rotation": [
+        0.0,
+        20.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/lamp.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            2.731,
+            -0.5811
+          ],
+          [
+            0.25,
+            2.8185,
+            0.8189
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 84,
+      "name": "Lamp",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        20.376223,
+        5.3,
+        10.966338
+      ],
+      "rotation": [
+        -90.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": {
+        "kind": "Spot",
+        "color": [
+          1.0,
+          0.72,
+          0.38
+        ],
+        "intensity": 4.2,
+        "range": 20.0,
+        "angle": 58.0,
+        "shadows": true,
+        "shadow_distance": 100.0
+      },
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 85,
+      "name": "Lamp Post",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        0.0,
+        0.0,
+        24.0
+      ],
+      "rotation": [
+        0.0,
+        180.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/lamp.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            2.731,
+            -0.5811
+          ],
+          [
+            0.25,
+            2.8185,
+            0.8189
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 86,
+      "name": "Lamp",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        -9.616505e-8,
+        5.3,
+        25.1
+      ],
+      "rotation": [
+        -90.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": {
+        "kind": "Spot",
+        "color": [
+          1.0,
+          0.72,
+          0.38
+        ],
+        "intensity": 4.2,
+        "range": 20.0,
+        "angle": 58.0,
+        "shadows": true,
+        "shadow_distance": 100.0
+      },
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 87,
+      "name": "Ceiling Light",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        -8.0,
+        6.6,
+        -6.0
+      ],
+      "rotation": [
+        -90.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": {
+        "kind": "Spot",
+        "color": [
+          0.8,
+          0.9,
+          1.0
+        ],
+        "intensity": 3.2,
+        "range": 16.0,
+        "angle": 66.0,
+        "shadows": true,
+        "shadow_distance": 100.0
+      },
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 88,
+      "name": "Ceiling Light",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        8.0,
+        6.6,
+        -6.0
+      ],
+      "rotation": [
+        -90.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": {
+        "kind": "Spot",
+        "color": [
+          0.8,
+          0.9,
+          1.0
+        ],
+        "intensity": 3.2,
+        "range": 16.0,
+        "angle": 66.0,
+        "shadows": true,
+        "shadow_distance": 100.0
+      },
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 89,
+      "name": "Ceiling Light",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        -8.0,
+        6.6,
+        -22.0
+      ],
+      "rotation": [
+        -90.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": {
+        "kind": "Spot",
+        "color": [
+          0.8,
+          0.9,
+          1.0
+        ],
+        "intensity": 3.2,
+        "range": 16.0,
+        "angle": 66.0,
+        "shadows": true,
+        "shadow_distance": 100.0
+      },
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 90,
+      "name": "Ceiling Light",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        8.0,
+        6.6,
+        -22.0
+      ],
+      "rotation": [
+        -90.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": {
+        "kind": "Spot",
+        "color": [
+          0.8,
+          0.9,
+          1.0
+        ],
+        "intensity": 3.2,
+        "range": 16.0,
+        "angle": 66.0,
+        "shadows": true,
+        "shadow_distance": 100.0
+      },
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 91,
+      "name": "Ceiling Light",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        0.0,
+        6.6,
+        -14.0
+      ],
+      "rotation": [
+        -90.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": {
+        "kind": "Spot",
+        "color": [
+          0.8,
+          0.9,
+          1.0
+        ],
+        "intensity": 3.2,
+        "range": 16.0,
+        "angle": 66.0,
+        "shadows": true,
+        "shadow_distance": 100.0
+      },
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 92,
+      "name": "Emergency Light",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        -9.0,
+        5.5,
+        -36.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": {
+        "kind": "Point",
+        "color": [
+          1.0,
+          0.16,
+          0.1
+        ],
+        "intensity": 2.8,
+        "range": 14.0,
+        "angle": 35.0,
+        "shadows": true,
+        "shadow_distance": 100.0
+      },
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 93,
+      "name": "Emergency Light",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        9.0,
+        5.5,
+        -36.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": {
+        "kind": "Point",
+        "color": [
+          1.0,
+          0.16,
+          0.1
+        ],
+        "intensity": 2.8,
+        "range": 14.0,
+        "angle": 35.0,
+        "shadows": true,
+        "shadow_distance": 100.0
+      },
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 94,
+      "name": "Emergency Light",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        -9.0,
+        5.5,
+        -53.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": {
+        "kind": "Point",
+        "color": [
+          1.0,
+          0.16,
+          0.1
+        ],
+        "intensity": 2.8,
+        "range": 14.0,
+        "angle": 35.0,
+        "shadows": true,
+        "shadow_distance": 100.0
+      },
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 95,
+      "name": "Emergency Light",
+      "tag": "",
+      "parent": 47,
+      "position": [
+        9.0,
+        5.5,
+        -53.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": {
+        "kind": "Point",
+        "color": [
+          1.0,
+          0.16,
+          0.1
+        ],
+        "intensity": 2.8,
+        "range": 14.0,
+        "angle": 35.0,
+        "shadows": true,
+        "shadow_distance": 100.0
+      },
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 96,
+      "name": "Reactor Core",
+      "tag": "",
+      "parent": null,
+      "position": [
+        0.0,
+        0.0,
+        -44.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/core.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.8,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            3.0,
+            0.0
+          ],
+          [
+            2.2,
+            3.0,
+            2.2
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": null
+    },
+    {
+      "id": 97,
+      "name": "Core Glow",
+      "tag": "",
+      "parent": null,
+      "position": [
+        0.0,
+        3.0,
+        -41.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": {
+        "kind": "Point",
+        "color": [
+          0.3,
+          0.9,
+          1.0
+        ],
+        "intensity": 3.2,
+        "range": 16.0,
+        "angle": 35.0,
+        "shadows": true,
+        "shadow_distance": 100.0
+      },
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 98,
+      "name": "Coolant Node",
+      "tag": "target",
+      "parent": null,
+      "position": [
+        6.5,
+        0.0,
+        -44.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/node.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.8071,
+            0.0
+          ],
+          [
+            0.62,
+            0.8071,
+            0.62
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Node.cryo",
+        "props": {}
+      },
+      "emitter": {
+        "playing": true,
+        "rate": 12.0,
+        "burst": 0,
+        "looping": true,
+        "duration": 2.0,
+        "shape": "cone",
+        "radius": 0.1,
+        "box_size": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "cone": 10.0,
+        "speed": [
+          2.0,
+          3.0
+        ],
+        "life": [
+          1.2,
+          2.0
+        ],
+        "size_start": 0.25,
+        "size_end": 1.4,
+        "color_start": [
+          0.9,
+          0.92,
+          0.95
+        ],
+        "color_end": [
+          0.8,
+          0.82,
+          0.86
+        ],
+        "alpha": 0.35,
+        "gravity": 0.6,
+        "drag": 1.2,
+        "glow": false,
+        "sprite": "smoke",
+        "stretch": 0.0,
+        "spin": 30.0,
+        "collide": false,
+        "floor": 0.0,
+        "bounce": 0.4,
+        "follow": false,
+        "light": 0.0,
+        "light_range": 6.0,
+        "flicker": 0.0,
+        "max": 120
+      }
+    },
+    {
+      "id": 99,
+      "name": "Coolant Node",
+      "tag": "target",
+      "parent": null,
+      "position": [
+        -6.5,
+        0.0,
+        -44.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/node.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.8071,
+            0.0
+          ],
+          [
+            0.62,
+            0.8071,
+            0.62
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Node.cryo",
+        "props": {}
+      },
+      "emitter": {
+        "playing": true,
+        "rate": 12.0,
+        "burst": 0,
+        "looping": true,
+        "duration": 2.0,
+        "shape": "cone",
+        "radius": 0.1,
+        "box_size": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "cone": 10.0,
+        "speed": [
+          2.0,
+          3.0
+        ],
+        "life": [
+          1.2,
+          2.0
+        ],
+        "size_start": 0.25,
+        "size_end": 1.4,
+        "color_start": [
+          0.9,
+          0.92,
+          0.95
+        ],
+        "color_end": [
+          0.8,
+          0.82,
+          0.86
+        ],
+        "alpha": 0.35,
+        "gravity": 0.6,
+        "drag": 1.2,
+        "glow": false,
+        "sprite": "smoke",
+        "stretch": 0.0,
+        "spin": 30.0,
+        "collide": false,
+        "floor": 0.0,
+        "bounce": 0.4,
+        "follow": false,
+        "light": 0.0,
+        "light_range": 6.0,
+        "flicker": 0.0,
+        "max": 120
+      }
+    },
+    {
+      "id": 100,
+      "name": "Coolant Node",
+      "tag": "target",
+      "parent": null,
+      "position": [
+        0.0,
+        0.0,
+        -51.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/node.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.8071,
+            0.0
+          ],
+          [
+            0.62,
+            0.8071,
+            0.62
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Node.cryo",
+        "props": {}
+      },
+      "emitter": {
+        "playing": true,
+        "rate": 12.0,
+        "burst": 0,
+        "looping": true,
+        "duration": 2.0,
+        "shape": "cone",
+        "radius": 0.1,
+        "box_size": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "cone": 10.0,
+        "speed": [
+          2.0,
+          3.0
+        ],
+        "life": [
+          1.2,
+          2.0
+        ],
+        "size_start": 0.25,
+        "size_end": 1.4,
+        "color_start": [
+          0.9,
+          0.92,
+          0.95
+        ],
+        "color_end": [
+          0.8,
+          0.82,
+          0.86
+        ],
+        "alpha": 0.35,
+        "gravity": 0.6,
+        "drag": 1.2,
+        "glow": false,
+        "sprite": "smoke",
+        "stretch": 0.0,
+        "spin": 30.0,
+        "collide": false,
+        "floor": 0.0,
+        "bounce": 0.4,
+        "follow": false,
+        "light": 0.0,
+        "light_range": 6.0,
+        "flicker": 0.0,
+        "max": 120
+      }
+    },
+    {
+      "id": 101,
+      "name": "Medkit",
+      "tag": "",
+      "parent": null,
+      "position": [
+        -4.0,
+        0.3,
+        6.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.5,
+        1.5,
+        1.5
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/medkit.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.21545,
+            0.0034999996
+          ],
+          [
+            0.25,
+            0.21545,
+            0.1735
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Pickup.cryo",
+        "props": {
+          "kind": {
+            "Text": "medkit"
+          }
+        }
+      }
+    },
+    {
+      "id": 102,
+      "name": "Ammo",
+      "tag": "",
+      "parent": null,
+      "position": [
+        4.0,
+        0.3,
+        6.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.5,
+        1.5,
+        1.5
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/ammo.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.2,
+            0.0
+          ],
+          [
+            0.22,
+            0.2,
+            0.12
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Pickup.cryo",
+        "props": {
+          "kind": {
+            "Text": "ammo"
+          }
+        }
+      }
+    },
+    {
+      "id": 103,
+      "name": "Ammo",
+      "tag": "",
+      "parent": null,
+      "position": [
+        -12.0,
+        0.3,
+        -12.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.5,
+        1.5,
+        1.5
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/ammo.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.2,
+            0.0
+          ],
+          [
+            0.22,
+            0.2,
+            0.12
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Pickup.cryo",
+        "props": {
+          "kind": {
+            "Text": "ammo"
+          }
+        }
+      }
+    },
+    {
+      "id": 104,
+      "name": "Medkit",
+      "tag": "",
+      "parent": null,
+      "position": [
+        12.0,
+        0.3,
+        -16.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.5,
+        1.5,
+        1.5
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/medkit.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.21545,
+            0.0034999996
+          ],
+          [
+            0.25,
+            0.21545,
+            0.1735
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Pickup.cryo",
+        "props": {
+          "kind": {
+            "Text": "medkit"
+          }
+        }
+      }
+    },
+    {
+      "id": 105,
+      "name": "Ammo",
+      "tag": "",
+      "parent": null,
+      "position": [
+        3.0,
+        0.3,
+        -33.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.5,
+        1.5,
+        1.5
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/ammo.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.2,
+            0.0
+          ],
+          [
+            0.22,
+            0.2,
+            0.12
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Pickup.cryo",
+        "props": {
+          "kind": {
+            "Text": "ammo"
+          }
+        }
+      }
+    },
+    {
+      "id": 106,
+      "name": "Medkit",
+      "tag": "",
+      "parent": null,
+      "position": [
+        -3.0,
+        0.3,
+        -33.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.5,
+        1.5,
+        1.5
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/medkit.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.21545,
+            0.0034999996
+          ],
+          [
+            0.25,
+            0.21545,
+            0.1735
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": true,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Pickup.cryo",
+        "props": {
+          "kind": {
+            "Text": "medkit"
+          }
+        }
+      }
+    },
+    {
+      "id": 107,
+      "name": "Drones",
+      "tag": "",
+      "parent": null,
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 108,
+      "name": "Drone",
+      "tag": "enemy",
+      "parent": 107,
+      "position": [
+        -7.0,
+        2.5,
+        22.0
+      ],
+      "rotation": [
+        0.0,
+        180.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/drone.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.10724999,
+            -0.14375
+          ],
+          [
+            0.84,
+            0.39725,
+            0.60875
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Drone.cryo",
+        "props": {
+          "area": {
+            "Text": "yard"
+          }
+        }
+      }
+    },
+    {
+      "id": 109,
+      "name": "Drone",
+      "tag": "enemy",
+      "parent": 107,
+      "position": [
+        8.0,
+        2.5,
+        19.0
+      ],
+      "rotation": [
+        0.0,
+        180.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/drone.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.10724999,
+            -0.14375
+          ],
+          [
+            0.84,
+            0.39725,
+            0.60875
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Drone.cryo",
+        "props": {
+          "area": {
+            "Text": "yard"
+          }
+        }
+      }
+    },
+    {
+      "id": 110,
+      "name": "Drone",
+      "tag": "enemy",
+      "parent": 107,
+      "position": [
+        0.0,
+        2.5,
+        12.0
+      ],
+      "rotation": [
+        0.0,
+        180.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/drone.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.10724999,
+            -0.14375
+          ],
+          [
+            0.84,
+            0.39725,
+            0.60875
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Drone.cryo",
+        "props": {
+          "area": {
+            "Text": "yard"
+          }
+        }
+      }
+    },
+    {
+      "id": 111,
+      "name": "Drone",
+      "tag": "enemy",
+      "parent": 107,
+      "position": [
+        -17.0,
+        2.5,
+        8.0
+      ],
+      "rotation": [
+        0.0,
+        180.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/drone.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.10724999,
+            -0.14375
+          ],
+          [
+            0.84,
+            0.39725,
+            0.60875
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Drone.cryo",
+        "props": {
+          "area": {
+            "Text": "yard"
+          }
+        }
+      }
+    },
+    {
+      "id": 112,
+      "name": "Drone",
+      "tag": "enemy",
+      "parent": 107,
+      "position": [
+        16.0,
+        2.5,
+        22.0
+      ],
+      "rotation": [
+        0.0,
+        180.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/drone.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.10724999,
+            -0.14375
+          ],
+          [
+            0.84,
+            0.39725,
+            0.60875
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Drone.cryo",
+        "props": {
+          "area": {
+            "Text": "yard"
+          }
+        }
+      }
+    },
+    {
+      "id": 113,
+      "name": "Drone",
+      "tag": "enemy",
+      "parent": 107,
+      "position": [
+        -6.0,
+        2.5,
+        -6.0
+      ],
+      "rotation": [
+        0.0,
+        180.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/drone.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.10724999,
+            -0.14375
+          ],
+          [
+            0.84,
+            0.39725,
+            0.60875
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Drone.cryo",
+        "props": {
+          "area": {
+            "Text": "hall"
+          }
+        }
+      }
+    },
+    {
+      "id": 114,
+      "name": "Drone",
+      "tag": "enemy",
+      "parent": 107,
+      "position": [
+        7.0,
+        2.5,
+        -12.0
+      ],
+      "rotation": [
+        0.0,
+        180.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/drone.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.10724999,
+            -0.14375
+          ],
+          [
+            0.84,
+            0.39725,
+            0.60875
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Drone.cryo",
+        "props": {
+          "area": {
+            "Text": "hall"
+          }
+        }
+      }
+    },
+    {
+      "id": 115,
+      "name": "Drone",
+      "tag": "enemy",
+      "parent": 107,
+      "position": [
+        -10.0,
+        2.5,
+        -18.0
+      ],
+      "rotation": [
+        0.0,
+        180.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/drone.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.10724999,
+            -0.14375
+          ],
+          [
+            0.84,
+            0.39725,
+            0.60875
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Drone.cryo",
+        "props": {
+          "area": {
+            "Text": "hall"
+          }
+        }
+      }
+    },
+    {
+      "id": 116,
+      "name": "Drone",
+      "tag": "enemy",
+      "parent": 107,
+      "position": [
+        4.0,
+        2.5,
+        -26.0
+      ],
+      "rotation": [
+        0.0,
+        180.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/drone.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.10724999,
+            -0.14375
+          ],
+          [
+            0.84,
+            0.39725,
+            0.60875
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Drone.cryo",
+        "props": {
+          "area": {
+            "Text": "hall"
+          }
+        }
+      }
+    },
+    {
+      "id": 117,
+      "name": "Heavy Drone",
+      "tag": "enemy",
+      "parent": 107,
+      "position": [
+        12.0,
+        3.0,
+        -4.0
+      ],
+      "rotation": [
+        0.0,
+        180.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/drone_heavy.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.144,
+            -0.11645001
+          ],
+          [
+            1.134,
+            0.5355,
+            0.89945
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Drone.cryo",
+        "props": {
+          "area": {
+            "Text": "hall"
+          },
+          "damage": {
+            "Num": 15.0
+          },
+          "fire_every": {
+            "Num": 1.0
+          },
+          "keep": {
+            "Num": 8.0
+          },
+          "max_health": {
+            "Num": 150.0
+          },
+          "speed": {
+            "Num": 3.0
+          }
+        }
+      }
+    },
+    {
+      "id": 118,
+      "name": "Heavy Drone",
+      "tag": "enemy",
+      "parent": 107,
+      "position": [
+        -4.0,
+        3.0,
+        -24.0
+      ],
+      "rotation": [
+        0.0,
+        180.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/drone_heavy.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.144,
+            -0.11645001
+          ],
+          [
+            1.134,
+            0.5355,
+            0.89945
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Drone.cryo",
+        "props": {
+          "area": {
+            "Text": "hall"
+          },
+          "damage": {
+            "Num": 15.0
+          },
+          "fire_every": {
+            "Num": 1.0
+          },
+          "keep": {
+            "Num": 8.0
+          },
+          "max_health": {
+            "Num": 150.0
+          },
+          "speed": {
+            "Num": 3.0
+          }
+        }
+      }
+    },
+    {
+      "id": 119,
+      "name": "Drone",
+      "tag": "enemy",
+      "parent": 107,
+      "position": [
+        -9.0,
+        2.5,
+        -42.0
+      ],
+      "rotation": [
+        0.0,
+        180.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/drone.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.10724999,
+            -0.14375
+          ],
+          [
+            0.84,
+            0.39725,
+            0.60875
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Drone.cryo",
+        "props": {
+          "area": {
+            "Text": "core"
+          }
+        }
+      }
+    },
+    {
+      "id": 120,
+      "name": "Drone",
+      "tag": "enemy",
+      "parent": 107,
+      "position": [
+        9.0,
+        2.5,
+        -47.0
+      ],
+      "rotation": [
+        0.0,
+        180.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/drone.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.10724999,
+            -0.14375
+          ],
+          [
+            0.84,
+            0.39725,
+            0.60875
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Drone.cryo",
+        "props": {
+          "area": {
+            "Text": "core"
+          }
+        }
+      }
+    },
+    {
+      "id": 121,
+      "name": "Drone",
+      "tag": "enemy",
+      "parent": 107,
+      "position": [
+        0.0,
+        2.5,
+        -55.0
+      ],
+      "rotation": [
+        0.0,
+        180.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/drone.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.10724999,
+            -0.14375
+          ],
+          [
+            0.84,
+            0.39725,
+            0.60875
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Drone.cryo",
+        "props": {
+          "area": {
+            "Text": "core"
+          }
+        }
+      }
+    },
+    {
+      "id": 122,
+      "name": "Heavy Drone",
+      "tag": "enemy",
+      "parent": 107,
+      "position": [
+        8.0,
+        3.0,
+        -36.0
+      ],
+      "rotation": [
+        0.0,
+        180.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/drone_heavy.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.144,
+            -0.11645001
+          ],
+          [
+            1.134,
+            0.5355,
+            0.89945
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Drone.cryo",
+        "props": {
+          "area": {
+            "Text": "core"
+          },
+          "damage": {
+            "Num": 15.0
+          },
+          "fire_every": {
+            "Num": 1.0
+          },
+          "keep": {
+            "Num": 8.0
+          },
+          "max_health": {
+            "Num": 150.0
+          },
+          "speed": {
+            "Num": 3.0
+          }
+        }
+      }
+    },
+    {
+      "id": 123,
+      "name": "Heavy Drone",
+      "tag": "enemy",
+      "parent": 107,
+      "position": [
+        -8.0,
+        3.0,
+        -54.0
+      ],
+      "rotation": [
+        0.0,
+        180.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/drone_heavy.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": true,
+        "model_bounds": [
+          [
+            0.0,
+            0.144,
+            -0.11645001
+          ],
+          [
+            1.134,
+            0.5355,
+            0.89945
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Static",
+        "collider": "Sphere",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.5,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Drone.cryo",
+        "props": {
+          "area": {
+            "Text": "core"
+          },
+          "damage": {
+            "Num": 15.0
+          },
+          "fire_every": {
+            "Num": 1.0
+          },
+          "keep": {
+            "Num": 8.0
+          },
+          "max_health": {
+            "Num": 150.0
+          },
+          "speed": {
+            "Num": 3.0
+          }
+        }
+      }
+    },
+    {
+      "id": 124,
+      "name": "Trooper",
+      "tag": "player",
+      "parent": null,
+      "position": [
+        0.0,
+        0.95,
+        41.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.6,
+        1.8,
+        0.6
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": null,
+      "camera": null,
+      "physics": {
+        "kind": "Dynamic",
+        "collider": "Box",
+        "use_gravity": true,
+        "bounciness": 0.0,
+        "friction": 0.0,
+        "is_trigger": false,
+        "can_rotate": false
+      },
+      "script": {
+        "path": "scripts/Trooper.cryo",
+        "props": {}
+      }
+    },
+    {
+      "id": 125,
+      "name": "Head",
+      "tag": "",
+      "parent": null,
+      "position": [
+        0.0,
+        1.67,
+        41.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": null,
+      "camera": {
+        "fov": 74.0,
+        "near": 0.04,
+        "far": 300.0
+      },
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 126,
+      "name": "Rifle",
+      "tag": "",
+      "parent": 125,
+      "position": [
+        0.17,
+        -0.2,
+        -0.38
+      ],
+      "rotation": [
+        2.0,
+        5.0,
+        14.0
+      ],
+      "scale": [
+        0.6,
+        0.6,
+        0.6
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/rifle.obj",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.7,
+        "unlit": false,
+        "cast_shadow": false,
+        "model_bounds": [
+          [
+            0.0,
+            -0.006049998,
+            -0.23750001
+          ],
+          [
+            0.0379,
+            0.19005,
+            0.6225
+          ]
+        ],
+        "animation": "",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 127,
+      "name": "Hands",
+      "tag": "",
+      "parent": 126,
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": {
+        "shape": "Cube",
+        "model": "models/hands.gltf",
+        "texture": null,
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "shininess": 0.45,
+        "unlit": false,
+        "cast_shadow": false,
+        "model_bounds": [
+          [
+            -0.09419361,
+            -0.14076482,
+            0.009530753
+          ],
+          [
+            0.42844334,
+            0.27416784,
+            0.6227448
+          ]
+        ],
+        "animation": "Idle",
+        "anim_speed": 1.0,
+        "anim_loop": true,
+        "blend": 0.0
+      },
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 128,
+      "name": "Muzzle Flash",
+      "tag": "",
+      "parent": 125,
+      "position": [
+        0.17,
+        -0.1,
+        -1.2
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": {
+        "kind": "Point",
+        "color": [
+          1.0,
+          0.75,
+          0.4
+        ],
+        "intensity": 4.0,
+        "range": 9.0,
+        "angle": 35.0,
+        "shadows": true,
+        "shadow_distance": 100.0
+      },
+      "camera": null,
+      "physics": null,
+      "script": null
+    },
+    {
+      "id": 129,
+      "name": "Command",
+      "tag": "",
+      "parent": null,
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "visible": true,
+      "mesh": null,
+      "light": null,
+      "camera": null,
+      "physics": null,
+      "script": {
+        "path": "scripts/Command.cryo",
+        "props": {}
+      }
+    }
+  ],
+  "next_id": 130,
+  "ambient": [
+    0.2,
+    0.23,
+    0.3
+  ],
+  "sky_top": [
+    0.02,
+    0.03,
+    0.06
+  ],
+  "sky_horizon": [
+    0.1,
+    0.13,
+    0.19
+  ],
+  "gravity": -24.0,
+  "fog": 0.014,
+  "relief": 1.6,
+  "bloom": 0.7,
+  "ssao": 1.0,
+  "reflections": 1.0,
+  "indirect": 0.8,
+  "animations": [],
+  "navigation": {
+    "cell": 0.4,
+    "agent_radius": 0.4,
+    "agent_height": 1.8,
+    "max_slope": 40.0,
+    "step": 0.45
+  },
+  "physics_engine": "Classic"
+}

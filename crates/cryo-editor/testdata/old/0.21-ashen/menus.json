@@ -1,0 +1,184 @@
+{
+  "main_enabled": true,
+  "preview_in_editor": false,
+  "title": "ASHEN KEEP",
+  "subtitle": "Reclaim the keep from the restless dead",
+  "logo": "",
+  "background": "",
+  "camera": "Intro Camera",
+  "music": "",
+  "footer": "A Cryo Engine example",
+  "credits": "ASHEN KEEP\n\nLevel, models, textures, sounds and music made from code\nwith Cryo Engine and its asset tools.\n\nThanks for playing.",
+  "main": [
+    {
+      "label": "Begin",
+      "action": "start",
+      "arg": "",
+      "confirm": false,
+      "hint": "Enter the bailey. Clear each area to open the next gate."
+    },
+    {
+      "label": "Options",
+      "action": "options",
+      "arg": "",
+      "confirm": false,
+      "hint": ""
+    },
+    {
+      "label": "Controls",
+      "action": "controls",
+      "arg": "",
+      "confirm": false,
+      "hint": ""
+    },
+    {
+      "label": "Credits",
+      "action": "credits",
+      "arg": "",
+      "confirm": false,
+      "hint": ""
+    },
+    {
+      "label": "Quit",
+      "action": "quit",
+      "arg": "",
+      "confirm": true,
+      "hint": ""
+    }
+  ],
+  "pause": [
+    {
+      "label": "Resume",
+      "action": "resume",
+      "arg": "",
+      "confirm": false,
+      "hint": ""
+    },
+    {
+      "label": "Options",
+      "action": "options",
+      "arg": "",
+      "confirm": false,
+      "hint": ""
+    },
+    {
+      "label": "Controls",
+      "action": "controls",
+      "arg": "",
+      "confirm": false,
+      "hint": ""
+    },
+    {
+      "label": "Restart",
+      "action": "restart",
+      "arg": "",
+      "confirm": true,
+      "hint": ""
+    },
+    {
+      "label": "Main menu",
+      "action": "main_menu",
+      "arg": "",
+      "confirm": true,
+      "hint": ""
+    },
+    {
+      "label": "Quit",
+      "action": "quit",
+      "arg": "",
+      "confirm": true,
+      "hint": ""
+    }
+  ],
+  "screens": [],
+  "options_screen": {
+    "graphics": true,
+    "frame_rate": true,
+    "volume": true,
+    "fullscreen": true,
+    "controls": true
+  },
+  "options": [
+    {
+      "id": "difficulty",
+      "label": "Difficulty",
+      "kind": "choice",
+      "default": 1.0,
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.0,
+      "choices": [
+        "Easy",
+        "Normal",
+        "Hard"
+      ]
+    }
+  ],
+  "loading": {
+    "enabled": true,
+    "text": "The gates groan open…",
+    "picture": "",
+    "tips": [
+      "Hold Shift to raise your shield: blocking costs stamina instead of health.",
+      "Space rolls through an attack. Skeletons are slow to recover after a missed blow.",
+      "Shrines refill your potions. Drink with Q, away from enemies.",
+      "Archers keep their distance: close in fast, or roll between their arrows."
+    ],
+    "min_seconds": 1.0
+  },
+  "style": {
+    "align": "left",
+    "accent": [
+      222,
+      186,
+      110,
+      255
+    ],
+    "text": [
+      214,
+      206,
+      192,
+      255
+    ],
+    "button": [
+      12,
+      10,
+      9,
+      170
+    ],
+    "button_hover": [
+      60,
+      42,
+      22,
+      220
+    ],
+    "backdrop": [
+      6,
+      5,
+      5,
+      140
+    ],
+    "panel": [
+      12,
+      12,
+      14,
+      235
+    ],
+    "title_size": 78.0,
+    "button_size": 22.0,
+    "button_width": 300.0,
+    "button_height": 44.0,
+    "spacing": 8.0,
+    "rounding": 0.0,
+    "title_spacing": true,
+    "title_font": "fonts/CinzelDecorative-Bold.ttf",
+    "text_font": "fonts/AlegreyaSans-Medium.ttf",
+    "uppercase": true,
+    "shadow": true,
+    "fade_in": 0.6,
+    "hover_slide": 10.0,
+    "sound_move": "sounds/ui_rollover2.wav",
+    "sound_choose": "sounds/ui_click3.wav",
+    "camera_drift": 1.2
+  }
+}

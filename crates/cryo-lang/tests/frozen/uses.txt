@@ -1,0 +1,5 @@
+the used file first shared
+then the script own 8 shared
+1 2 3
+5 mine 2
+end

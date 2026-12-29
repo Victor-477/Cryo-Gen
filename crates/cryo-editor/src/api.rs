@@ -89,7 +89,7 @@ pub struct Group {
     pub items: Vec<Item>,
 }
 
-fn parse(text: &'static str) -> Vec<Group> {
+pub fn parse(text: &'static str) -> Vec<Group> {
     let mut groups: Vec<Group> = vec![];
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
         if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {

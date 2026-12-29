@@ -67,7 +67,7 @@ pub fn field_label(key: &str) -> String {
 }
 
 #[derive(Serialize, Deserialize)]
-struct File {
+pub struct File {
     /// The format of the file (see `format.rs`).
     cryo_prefab: u32,
     entities: Vec<Entity>,

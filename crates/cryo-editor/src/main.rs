@@ -40,6 +40,8 @@ mod panels;
 mod physics;
 mod physics_rapier;
 mod format;
+#[cfg(test)]
+mod format_tests;
 mod fx;
 mod fbx;
 mod texcomp;

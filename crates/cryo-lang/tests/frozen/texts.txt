@@ -1,0 +1,10 @@
+one
+two tab	end quote " slash \
+HP: 7/14 {no} Ação [1, 2] ok
+a1 1a anil atrue a(1, 2.5, 3)
+4 AÇÃO ação A o
+[the quick, brown fox] true true true 4 -1
+quick [the, quick,, brown, fox] [a, b, , c] bANANa
+true true 3 2 of 3
+done
+same line

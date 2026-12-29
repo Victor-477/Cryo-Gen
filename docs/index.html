@@ -123,6 +123,7 @@ footer { margin-top: 70px; color: var(--muted); font-size: .86rem; border-top: 1
   <a class="item" href="#ashen">Example: Ashen Keep</a>
   <a class="item" href="#outpost">Example: Outpost Kestrel</a>
   <a class="item" href="#export">Project settings and export</a>
+  <a class="item" href="#versions">Versions and old projects</a>
   <a class="item" href="#cli">Command line</a>
   <a class="item" href="#source">Building from source</a>
   <a class="item" href="#limits">Known limits</a>
@@ -1264,6 +1265,16 @@ planted_squares = 1</code></pre>
 </ol>
 <p>Each exported game keeps its own saves, controls and options on the player's computer, under the game's title.</p>
 <p>To ship for another system without leaving yours, choose <b>File &gt; Export for another system</b> and pick the <code>cryo</code> program from the Cryo Engine download for that system (<code>cryo.exe</code> for Windows, <code>cryo</code> inside the Linux or macOS download). The game is laid out for that system.</p>
+
+<h2 id="versions">Versions and old projects</h2>
+<p>A project made with 1.0 opens in every 1.x, looks the same and plays the same, without any change in it. That goes for the files (scenes, prefabs, menus, HUD, RPG lists, controls, effects, animators, terrains, videos, the games that players saved) and for the scripts: every word of the language, every function, event and name of the engine stays, with what it takes and gives.</p>
+<ul>
+  <li><b>New versions add</b>: functions, events, optional values at the end of the ones that exist, components, settings. What is new starts off in the projects that do not know it.</li>
+  <li><b>New names do not take yours.</b> If a new version brings a function called <code>translate</code> and your script already has one, or a variable with that name, yours is the one that counts.</li>
+  <li><b>What may change</b>: the text of messages and errors, the editor, speed, and corrections of what did not work as the manual says. Physics keeps its rules, but not the last digit of its numbers.</li>
+  <li><b>Going back</b>: files say the version of their format. An older engine that finds a newer format says so: it does not open the scene or the prefab, and leaves a copy of any other file (<code>.broken</code>) before saving over it. Projects of 1.x without anything new go back to 1.0.</li>
+</ul>
+<p>The projects of the beta versions open too. The tests of the engine open and play the examples as 0.3, 0.16, 0.21 and 0.28 made them, and compare what the files and the language have with the lists of 1.0.</p>
 
 <h2 id="cli">Command line</h2>
 <p>For scripts and automatic tests, the editor's program also works without its window:</p>
