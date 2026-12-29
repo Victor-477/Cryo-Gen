@@ -805,17 +805,26 @@ pub fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()>
 }
 
 /// Things that went wrong while reading files, for the console (see `take_problems`).
-static PROBLEMS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
+#[cfg(not(test))]
+fn problems<T: Default>(with: impl FnOnce(&mut Vec<String>) -> T) -> T {
+    static ALL: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
+    ALL.lock().map(|mut p| with(&mut p)).unwrap_or_default()
+}
+
+/// (tests run side by side, and none is to hear of what went wrong in another one)
+#[cfg(test)]
+fn problems<T: Default>(with: impl FnOnce(&mut Vec<String>) -> T) -> T {
+    thread_local!(static ALL: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(vec![]) });
+    ALL.with_borrow_mut(with)
+}
 
 fn note_problem(text: String) {
-    if let Ok(mut p) = PROBLEMS.lock() {
-        p.push(text);
-    }
+    problems(|p| p.push(text));
 }
 
 /// What reading and exporting had to say since the last call.
 pub fn take_problems() -> Vec<String> {
-    PROBLEMS.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default()
+    problems(std::mem::take)
 }
 
 /// Reads a JSON file of the project or the user (settings, saves, HUD, menus...), or the
