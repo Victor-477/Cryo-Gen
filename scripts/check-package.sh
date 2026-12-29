@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tries the packages made by scripts/package.sh: takes them out of their file or installs them,
-# starts the program, exports a game with it, and takes it off again.
+# starts the program, exports a game with it, and takes it off again. On a Mac it plays the game too:
+# a window opens and closes by itself.
 #
 #   bash scripts/check-package.sh v1.0.0 linux-x86_64      (the same words given to package.sh)
 set -euo pipefail
@@ -51,6 +52,8 @@ case "$NAME" in
     plutil -lint "$APP/Info.plist"
     test -s "$APP/Resources/cryo.icns"
     try "$APP/MacOS/cryo"
+    # (a Mac always has a screen: the game is played too, for what only shows when something is drawn)
+    CRYO_HOME="$WORK/home" "$WORK/out/project.app/Contents/MacOS/project" --check=4
     ;;
   *)
     (cd "$WORK" && unzip -q "$PACKAGE.zip")

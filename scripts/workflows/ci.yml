@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   test:
@@ -38,6 +39,16 @@ jobs:
           else
             "$RUNNER_TEMP/out/Outpost.app/Contents/MacOS/Outpost" --help
           fi
+      - name: Play the examples, and what is exported from them (graphics of a Mac)
+        if: runner.os == 'macOS'
+        run: bash scripts/check-examples.sh target/debug/cryo 6
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os == 'macOS'
+        with:
+          name: pictures-of-the-examples-on-a-mac
+          path: |
+            target/check/pictures
+            target/check/*.log
       - name: Make the package of a release, install it and take it off
         shell: bash
         run: |
