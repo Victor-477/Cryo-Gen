@@ -208,7 +208,7 @@ scripts/           package.sh (zips, installer.nsi for Windows, AppImage), check
 
 The example games ship free fonts (Cinzel Decorative, Alegreya Sans, Orbitron, Rajdhani: SIL Open Font License 1.1, from Google Fonts) and sounds by Kenney (UI Audio, RPG Audio, Music Jingles: CC0 1.0). They live in `crates/cryo-editor/template/free/` with their licences, and every example project gets them with a `CREDITS.txt`. The item, skill and talent icons are drawn by `tools/make_rpg_icons.py`.
 
-## Known limits (0.30.0-beta)
+## Known limits (1.0.0-beta)
 
 What comes next is in the [development plan](docs/plano.md) (in Portuguese).
 

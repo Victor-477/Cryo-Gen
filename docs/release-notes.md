@@ -4,13 +4,35 @@ Cryo Engine is a native 3D game engine with a visual editor, scripted in the Cry
 
 | System | File |
 |---|---|
-| Windows 10/11 (64-bit) | `CryoEngine-v0.30.0-beta-windows-x86_64.zip` |
-| macOS 11+ (Apple Silicon and Intel) | `CryoEngine-v0.30.0-beta-macos-universal.zip` |
-| Linux (x86_64) | `CryoEngine-v0.30.0-beta-linux-x86_64.zip` |
+| Windows 10/11 (64-bit) | `CryoEngine-v1.0.0-beta-windows-x86_64-setup.exe` (installer) or `CryoEngine-v1.0.0-beta-windows-x86_64.zip` |
+| macOS 11+ (Apple Silicon and Intel) | `CryoEngine-v1.0.0-beta-macos-universal.zip` |
+| Linux (x86_64) | `CryoEngine-v1.0.0-beta-linux-x86_64.AppImage` (one file) or `CryoEngine-v1.0.0-beta-linux-x86_64.zip` |
 
-Unzip and run. On first launch the editor creates the example game in `~/CryoProjects/FrostpeakIsles` and starts a welcome tour.
+Install, or unzip and run. On first launch the editor creates the example game in `~/CryoProjects/FrostpeakIsles` and starts a welcome tour.
+
+**Windows:** the installer is not signed. If Windows says that it does not know it, choose **More info > Run anyway**.
+
+**Linux:** the AppImage has to be marked as a program once: `chmod +x CryoEngine-*.AppImage`.
 
 **macOS:** the app is not signed. Right-click **Cryo Engine.app** and choose **Open** the first time. If macOS still refuses, run `xattr -dr com.apple.quarantine "Cryo Engine.app"` in a terminal.
+
+## New in 1.0.0-beta
+
+**Publishing**
+- **Games in several languages**: **File > Texts and languages…** gathers the texts of the menus, the HUD, the RPG lists, the scenes and the scripts in a table (`texts.csv`, that any spreadsheet program opens), and the game shows the translation without any change in the scripts. It starts in the language of the player's computer, and Options has the choice. Scripts have `translate(...)`, `language` and `on language_changed(code)`. The three examples come in English and Portuguese.
+- **Projects of 1.0 open in every 1.x**: the files, the language and everything that scripts use are compared with the lists of 1.0 by the tests, that also open and play the examples as 0.3, 0.16, 0.21 and 0.28 made them. Menus, HUD, RPG lists, controls, effects and animators now say the version of their format, as scenes did. The options of a player are kept when a game with an older engine saves over them.
+- **An installer for Windows and an AppImage for Linux**: the installer asks for no administrator, puts the engine in the Start menu, replaces the version that was there and leaves the projects alone when it is removed. The AppImage is one file that runs in any distribution. The zips are still there.
+- **Notice of new versions**: once a day the editor reads the list of versions on GitHub and shows the new one, with what is in it, at the top right. Nothing is sent; **Help > Look for updates** turns it off. Games never do it.
+- **A game on several computers** (an experiment): what was made for two players on one screen is played by up to four people of the same network, each with their own screen, without any change in the scripts: `cryo MyGame --host`, and `cryo MyGame --join address` on the others. See `docs/multijogador.md` (in Portuguese) for how it works, what was measured and what is missing.
+- `cryo --version`. The program for Windows and the app for macOS have the snowflake as their icon.
+
+**Corrected**
+- **The menus of exported games did not answer to the mouse** (since 0.17), only to the keyboard and to gamepads: the main menu, the pause, the options, the inventory and the talents.
+- **`input.json` with a mistake** was left aside without a word: the Console says what is wrong.
+- **Long titles and buttons** of menus shrink to fit, and the heading of the inventory does not cover the line below it.
+- **Exporting for another system** with a file that is not the engine's program (an installer, for example) is refused, instead of making a game that does not start.
+
+476 tests of the engine and 47 of the language, the code of the manual included.
 
 ## New in 0.30.0-beta
 

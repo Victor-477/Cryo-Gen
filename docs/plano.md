@@ -1,7 +1,8 @@
 # Plano de desenvolvimento da Cryo Engine
 
 Escrito em 27/12/2026, depois de ler toda a engine, testar os recursos e corrigir os erros encontrados
-(a lista está em [release-notes.md](release-notes.md)). Parte da versão 0.25.0-beta; as versões de 0.26 a 0.30 estão prontas.
+(a lista está em [release-notes.md](release-notes.md)). Parte da versão 0.25.0-beta; as versões
+de 0.26 a 0.30 estão prontas, e a 1.0.0-beta tem tudo da 1.0 menos a assinatura do app de macOS (6.1).
 
 **Como ler.** Cada item diz o que falta hoje, o que fazer e quando está pronto. Tamanho relativo:
 **P** (um ou dois arquivos), **M** (um módulo), **G** (vários módulos ou formato de arquivo novo).
@@ -93,6 +94,19 @@ Se só der para fazer cinco coisas, sugiro: **1.1** (salvamento automático), **
 | 6.3 | ✅ **Formatos e linguagem congelados** | Projetos da 1.0 abrem em toda 1.x, com testes que guardam projetos antigos | M |
 | 6.4 | ✅ **Tradução dos jogos** | Tabela de textos por idioma, usada em menus, HUD e scripts | M |
 | 6.5 | ✅ **Multijogador** (estudo) | Um protótipo com dois jogadores em rede local decide se entra na 1.x: [entra](multijogador.md), em etapas a partir da 1.1 | G |
+
+### O que separa a 1.0.0-beta da 1.0
+
+1. **Assinar o app de macOS** (6.1): depende de uma conta paga da Apple.
+2. **Provar em máquinas de verdade**: placas de vídeo NVIDIA, AMD, Intel e Apple, caixas de som, controles de
+   várias marcas e dois computadores numa rede. Até aqui o desenho foi conferido por software, o som em
+   arquivo e os controles com gravações.
+3. **Guardar um projeto feito pela 1.0** entre os antigos (`testdata/old`), para as próximas versões o abrirem.
+
+### Depois da 1.0
+
+O multijogador entra em etapas: na 1.1, criar e entrar em jogos pelos menus; na 1.2, a previsão do próprio
+personagem e RPG por jogador ([detalhes](multijogador.md#proposta-para-a-1x)).
 
 Fora do plano por enquanto: versão web (o Rapier e o egui permitem, mas o desenho usa OpenGL de
 desktop), celular e consoles.
