@@ -434,9 +434,13 @@ mod tests {
         assert!(wait(|| matches!(guest.next(), Ok(Some(Heard::Word(ToGuest::Welcome { player: 2 }))))));
         guest.say(&ToHost::Hands(Hands { pressed: vec!["jump".into()], ..Default::default() }));
         assert!(wait(|| matches!(host.next(), Ok(Some(ToHost::Hands(h))) if h.pressed == ["jump"])));
-        // one who does not read is not waited for
+        // one who does not read is not waited for. (A guest has a thread that always reads)
+        let deaf = TcpStream::connect(("127.0.0.1", door.port)).unwrap();
+        let mut link = None;
+        assert!(wait(|| { link = door.next(); link.is_some() }));
         let much = Frame { moves: (0..200_000).map(|i| (i, [0.5; 9])).collect(), ..Default::default() };
-        assert!((0..20).any(|_| !host.show(&much, |_| None)));
+        assert!((0..20).any(|_| !link.as_mut().unwrap().show(&much, |_| None)));
+        drop((deaf, link));
         drop(host);
         assert!(wait(|| loop { match guest.next() { Err(()) => return true, Ok(None) => return false, Ok(Some(_)) => {} } }));
         // nobody there
