@@ -873,6 +873,30 @@ fn a_picture_drawn_apart_looks_the_same() {
     }
 }
 
+#[test]
+fn what_fades_away_looks_like_the_rest_until_it_does() {
+    let Some(mut s) = floor(240, 160) else { return };
+    s.scene.ambient = [0.3; 3];
+    (s.scene.ssao, s.scene.indirect, s.scene.reflections) = (1.0, 0.5, 0.5);
+    lamp(&mut s, Vec3::new(1.0, 1.5, -4.0), 6.0, None);
+    let look = Material { color: [0.8, 0.5, 0.3], rough: 0.3, metal: 0.4, normal: Some(Arc::new(lump())), texture: Some(halves([200, 180, 90], [90, 180, 200])), ..Default::default() };
+    s.model("panel", vec![square(Vec2::ONE, look)], Vec3::new(-0.8, 1.0, -5.0));
+    s.shape(Shape::Sphere, Vec3::new(1.2, 0.5, -5.0), Vec3::ONE);
+    // (they are drawn by two programs: only one of them can leave pixels out)
+    let mut fading = |from: f32, name: &str| {
+        let mut f = s.frame();
+        f.items.iter_mut().for_each(|item| item.fade = from);
+        let p = s.canvas.draw(&f);
+        p.keep(name);
+        p
+    };
+    let (never, far, near) = (fading(0.0, "fade_never"), fading(1000.0, "fade_far"), fading(5.5, "fade_near"));
+    assert!(never.rgb.iter().flatten().any(|c| *c > 100));
+    let most = never.rgb.iter().flatten().zip(far.rgb.iter().flatten()).map(|(a, b)| a.abs_diff(*b)).max();
+    assert!(most <= Some(1), "{most:?}");
+    assert!(off(&never, &near) > 5.0);
+}
+
 /// Thin crossed lines, with nothing between them.
 fn net() -> Material {
     let line = |i: usize| i % 8 == 0;

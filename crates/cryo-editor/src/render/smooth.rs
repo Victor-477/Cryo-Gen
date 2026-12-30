@@ -92,6 +92,7 @@ uniform vec2 u_aside;  // how far this picture was moved
 uniform int u_fresh;   // there is nothing to add to
 uniform int u_light;   // the colours are amounts of light, with no limit
 uniform int u_flat;    // things do not look smaller far away
+uniform vec3 u_soft[3]; // how much each of the 3 x 3 pixels around counts, for the place not moved
 vec3 color_at(ivec2 p) {
     vec3 c = texelFetch(u_color, p, 0).rgb;
     if (any(isnan(c)) || any(isinf(c))) return vec3(0.0);
@@ -106,7 +107,7 @@ void main() {
     ivec2 at = ivec2(gl_FragCoord.xy), size = textureSize(u_color, 0), nearest = at;
     // the colours around, and the nearest thing there: the edge of what moves moves with it
     vec3 here = vec3(0.0), sum = vec3(0.0), squares = vec3(0.0);
-    vec4 soft = vec4(0.0);
+    vec3 soft = vec3(0.0);
     float depth = 2.0;
     for (int x = -1; x <= 1; x++)
         for (int y = -1; y <= 1; y++) {
@@ -115,14 +116,12 @@ void main() {
             sum += c;
             squares += c * c;
             if (x == 0 && y == 0) here = c;
-            vec2 off = vec2(float(x), float(y)) - u_aside * vec2(size);
-            soft += vec4(c, 1.0) * exp(-2.0 * dot(off, off));
+            soft += c * u_soft[x + 1][y + 1];
             float d = depth_at(p);
             if (d < depth) { depth = d; nearest = p; }
         }
     // what is seen for the first time takes something from the pixels around: smoother than nothing
-    soft /= soft.a;
-    frag = vec4(joined(soft.rgb), 1.0);
+    frag = vec4(joined(soft), 1.0);
 
     // where it was
     vec2 place = (vec2(nearest) + 0.5) / vec2(size);
@@ -178,7 +177,7 @@ void main() {
     count = min(count, mix(5.0, 32.0, still));
     // what is drawn on top does not move with what is behind it
     float share = max(1.0 / (count + 1.0), min(texelFetch(u_motion, at, 0).z, 0.95));
-    here = mix(soft.rgb, here, clamp(count / 3.0, 0.0, 1.0));
+    here = mix(soft, here, clamp(count / 3.0, 0.0, 1.0));
     frag = vec4(joined(mix(old, here, share)), 1.0 / share);
 }
 "#
@@ -239,6 +238,17 @@ pub struct Step {
     pub fresh: bool,
     /// Of each thing that moved since the last picture, how it was in it.
     pub before: Vec<Option<Thing>>,
+}
+
+impl Step {
+    /// How much each of the 3 x 3 pixels around one counts, for a picture that was not moved: the
+    /// columns, each from the bottom to the top.
+    pub fn soft(&self) -> [[f32; 3]; 3] {
+        let away = |x: usize, y: usize| Vec2::new(x as f32 - 1.0, y as f32 - 1.0) - self.aside;
+        let some = [0, 1, 2].map(|x| [0, 1, 2].map(|y| (-2.0 * away(x, y).length_squared()).exp()));
+        let sum: f32 = some.as_flattened().iter().sum();
+        some.map(|column| column.map(|k| k / sum))
+    }
 }
 
 /// The digits of a number after the point, the other way around: places that fill a line evenly.

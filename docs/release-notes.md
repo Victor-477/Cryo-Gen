@@ -29,13 +29,14 @@ Install, or unzip and run. On first launch the editor creates the example game i
 **Corrected**
 - **Nothing could be drawn on a Mac** since 0.24: the editor and the games closed as soon as a scene showed, because the timer of the graphics card asked for a function that OpenGL has only in versions that macOS does not have. The tests that draw now have only what a Mac has, and the automatic checks play the examples on one.
 - **The benchmark measured the main menu**, with the game stopped behind it, in games that have one: `--bench` closes it now. With `--costs` it also tells what each part of the picture costs.
+- **Less work for each pixel**, which is where most of the time went on a Mac with a large screen. What is solid is drawn by a program of its own, that lets the cards of Apple skip what is hidden behind other things; and shadows, occlusion, bounced light, bloom and TAA read less to say the same. The picture does not change: in the scenes of the examples the mean difference is under a tenth of one of the 255 steps of a colour. By software, without a graphics card, their frames take 12 to 32% less time in our tests.
 - The two maps with the shadows of what is far take turns while a game runs: half as many frames have to draw all four at once.
 - **The menus of exported games did not answer to the mouse** (since 0.17), only to the keyboard and to gamepads: the main menu, the pause, the options, the inventory and the talents.
 - **`input.json` with a mistake** was left aside without a word: the Console says what is wrong.
 - **Long titles and buttons** of menus shrink to fit, and the heading of the inventory does not cover the line below it.
 - **Exporting for another system** with a file that is not the engine's program (an installer, for example) is refused, instead of making a game that does not start.
 
-476 tests of the engine and 47 of the language, the code of the manual included.
+481 tests of the engine and 47 of the language, the code of the manual included.
 
 ## New in 0.30.0-beta
 

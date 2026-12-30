@@ -170,8 +170,11 @@ void main() {
 }
 "#;
 
-pub fn mesh_fs() -> String {
-    format!("{LISTS}{HOLES}{MESH_FS}")
+/// `solid`: for what has no holes, does not fade away and lets nothing be seen through. A program
+/// where the word `discard` is written, even if it never gets there, makes the cards that find out
+/// first what is in front (the ones of Apple, and of phones) paint also all that is behind.
+pub fn mesh_fs(solid: bool) -> String {
+    format!("{}{LISTS}{HOLES}{MESH_FS}", if solid { "#define SOLID\n" } else { "" })
 }
 
 const MESH_FS: &str = r#"
@@ -332,6 +335,15 @@ void paint_marks(vec3 face, vec3 dx, vec3 dy) {
     }
 }
 
+// the mean of 3 x 3 places of a map, one pixel apart, takes from 4 x 4 pixels, of which the first and
+// the last ones count only in part. As the card mixes the pixels that are side by side, 2 x 2 places
+// say the same: from `a` to `b`, in pixels, and how much each one counts
+void four_places(vec2 at, out vec4 places, out vec4 much) {
+    vec2 first = floor(at - 0.5) + 0.5, part = at - first;
+    much = vec4(2.0 - part, 1.0 + part) / 3.0;
+    places = vec4(first - 1.0 + 1.0 / (2.0 - part), first + 1.0 + part / (1.0 + part));
+}
+
 // how much of the light of a lamp gets here. `lamp`: where it is among the numbers, `aim`: its
 // direction and its first tile, `d`: from it to here, `n`: where the surface looks, without its relief
 float lamp_shadow(int lamp, bool point, vec4 aim, vec3 d, vec3 n) {
@@ -368,12 +380,12 @@ float lamp_shadow(int lamp, bool point, vec4 aim, vec3 d, vec3 n) {
     p = place.xy + clamp(p * 0.5 + 0.5, vec2(2.0 / place.w), vec2(1.0 - 2.0 / place.w)) * place.z;
     float near = sight.y, far = sight.z;
     float depth = far / (far - near) * (1.0 - near / max(away - pixel, near));
+    vec4 at, much;
     float texel = place.z / place.w;
-    float sum = 0.0;
-    for (int x = -1; x <= 1; x++)
-        for (int y = -1; y <= 1; y++)
-            sum += texture(u_lamp_map, vec3(p + vec2(float(x), float(y)) * texel, depth));
-    return sum / 9.0;
+    four_places(p / texel, at, much);
+    at *= texel;
+    return (texture(u_lamp_map, vec3(at.xy, depth)) * much.x + texture(u_lamp_map, vec3(at.zy, depth)) * much.z) * much.y
+         + (texture(u_lamp_map, vec3(at.xw, depth)) * much.x + texture(u_lamp_map, vec3(at.zw, depth)) * much.z) * much.w;
 }
 
 // surface finish of the pixel being shaded (set in main)
@@ -443,11 +455,13 @@ float sun_shadow(vec3 n) {
         float share = 1.0 - smoothstep(0.88, 0.98, max(max(abs(p.x), abs(p.y)), abs(p.z)));
         if (share <= 0.0) continue;
         p = p * 0.5 + 0.5;
-        float sum = 0.0;
-        for (int x = -1; x <= 1; x++)
-            for (int y = -1; y <= 1; y++)
-                sum += texture(u_sun_map, vec4(p.xy + vec2(float(x), float(y)) * 1.3 / side, float(i), p.z - 1.0 / side));
-        lit += left * share * sum / 9.0;
+        vec4 places, much;
+        four_places(p.xy * side, places, much);
+        places /= side;
+        vec2 which = vec2(float(i), p.z - 1.0 / side);
+        float seen = (texture(u_sun_map, vec4(places.xy, which)) * much.x + texture(u_sun_map, vec4(places.zy, which)) * much.z) * much.y
+                   + (texture(u_sun_map, vec4(places.xw, which)) * much.x + texture(u_sun_map, vec4(places.zw, which)) * much.z) * much.w;
+        lit += left * share * seen;
         left *= 1.0 - share;
         if (left < 0.01) break;
     }
@@ -509,26 +523,34 @@ void paint_layers(inout vec3 albedo, out float ground, out float rough, out vec2
 void main() {
     motion = vec4(0.0);
     if (u_mode == 2) { frag = vec4(u_post == 1 ? pow(u_color, vec3(2.2)) : u_color, 0.0); return; }
+#ifdef SOLID
+    const bool see_through = false;
+    const int holes = 0;
+#else
+    bool see_through = u_opacity < 0.999;
+    int holes = u_holes;
     if (u_fade > 0.0) {
         float gone = smoothstep(u_fade * 0.75, u_fade, length(u_cam - v_world));
         if (fract(in_order(floor(gl_FragCoord.xy)) + 5.588238 * max(u_turn, 0.0)) < gone) discard;
     }
+#endif
     vec3 tint = u_color * v_look.rgb;
     vec3 albedo = tint;
-    bool see_through = u_opacity < 0.999;
     float tex_alpha = 1.0, covered = 1.0;
     if (u_has_tex == 1) {
         vec4 t = texture(u_tex, v_uv, u_finer);
-        if (u_holes > 0) {
+#ifndef SOLID
+        if (holes > 0) {
             float far, under = hole_under(v_uv * vec2(textureSize(u_tex, 0)), far);
             float edge = max(max(fwidth(t.a), far * 2.0 * min(t.a, 1.0 - t.a)), 0.001);
-            covered = u_holes == 2 ? clamp((t.a - under) / edge + 0.5, 0.0, 1.0) : step(under, t.a);
+            covered = holes == 2 ? clamp((t.a - under) / edge + 0.5, 0.0, 1.0) : step(under, t.a);
             if (covered < 0.03) discard;
         }
         if (see_through) {
             tex_alpha = t.a;
             if (t.a < 0.004) discard;
         }
+#endif
         albedo *= t.rgb;
     }
     float steepness = 0.0;
@@ -557,7 +579,7 @@ void main() {
         vec3 c = u_post == 1 ? pow(albedo, vec3(2.2)) * 3.0 : albedo;
         float a = mix(u_opacity * tex_alpha, 1.0, g_paint.a);
         motion.z = a * 0.5;
-        frag = see_through ? vec4(c * a, a) : vec4(c, u_holes == 2 ? covered : 1.0 - float(u_post));
+        frag = see_through ? vec4(c * a, a) : vec4(c, holes == 2 ? covered : 1.0 - float(u_post));
         return;
     }
     vec3 base = pow(max(albedo, vec3(0.0)), vec3(2.2));
@@ -663,7 +685,7 @@ void main() {
         // post-processing does the tone curve; this pass stays in linear light
         float fd = length(u_cam - v_world) * u_fog;
         col = mix(col, pow(u_fog_color, vec3(2.2)), 1.0 - exp(-fd * fd));
-        frag = vec4(col * alpha, see_through ? alpha : u_holes == 2 ? covered : reflectivity);
+        frag = vec4(col * alpha, see_through ? alpha : holes == 2 ? covered : reflectivity);
         return;
     }
     if (u_relief > 0.0) {
@@ -676,7 +698,7 @@ void main() {
     col = pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2));
     float fog_d = length(u_cam - v_world) * u_fog;
     col = mix(col, u_fog_color, 1.0 - exp(-fog_d * fog_d));
-    frag = vec4(col * alpha, u_holes == 2 ? covered : alpha);
+    frag = vec4(col * alpha, holes == 2 ? covered : alpha);
 }
 "#;
 
@@ -826,3 +848,34 @@ void main() {
     frag = u_post == 1 ? vec4(pow(c, vec3(2.2)), 0.0) : vec4(c, 1.0);
 }
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What is left of a program, line by line, after the parts of it that are left out.
+    fn compiled(source: &str) -> String {
+        let (mut defined, mut open, mut out) = (vec![], vec![true], String::new());
+        for line in source.lines() {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            match words[..] {
+                ["#define", name, ..] => defined.push(name),
+                ["#ifdef", name] => open.push(defined.contains(&name)),
+                ["#ifndef", name] => open.push(!defined.contains(&name)),
+                ["#else"] => *open.last_mut().unwrap() ^= true,
+                ["#endif"] => drop(open.pop()),
+                _ if open.iter().all(|o| *o) => out += &format!("{}\n", line.split("//").next().unwrap()),
+                _ => {}
+            }
+        }
+        assert_eq!(open.len(), 1);
+        out
+    }
+
+    #[test]
+    fn solid_things_are_drawn_without_leaving_pixels_out() {
+        assert!(compiled(&mesh_fs(false)).contains("discard"));
+        let solid = compiled(&mesh_fs(true));
+        assert!(!solid.contains("discard") && !solid.contains("gl_FragDepth") && solid.contains("sun_shadow"));
+    }
+}

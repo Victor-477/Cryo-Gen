@@ -45,6 +45,8 @@ pub struct Renderer {
     timer: Timer,
     store: Store,
     mesh: Program,
+    /// The same, for what has no holes and lets nothing be seen through.
+    solid: Program,
     /// Only how far things are, for shadows: solid ones, and the ones that let some light through.
     depth: Program,
     cut: Program,
@@ -214,7 +216,8 @@ impl Renderer {
                 stats: DrawStats::default(),
                 timer: Timer::default(),
                 store: Store::new(gl)?,
-                mesh: Program::new(gl, &mesh_vs(), &mesh_fs(), &CORNER)?,
+                mesh: Program::new(gl, &mesh_vs(), &mesh_fs(false), &CORNER)?,
+                solid: Program::new(gl, &mesh_vs(), &mesh_fs(true), &CORNER)?,
                 depth: Program::new(gl, &depth_vs(), DEPTH_FS, &CORNER)?,
                 cut: Program::new(gl, &depth_vs(), &cut_fs(), &CORNER)?,
                 line: Program::new(gl, LINE_VS, LINE_FS, &["a_pos", "a_color"])?,
@@ -393,31 +396,46 @@ impl Renderer {
         self.draw_sky(gl, f, &view_proj, post_on);
 
         // --- meshes ---
-        let p = &self.mesh;
-        give_lists(p);
-        self.send_light(gl, f, &light, panel, picture, post_on);
-        p.mat4(gl, "u_view_proj", &view_proj);
-        p.float(gl, "u_finer", if join.is_some() { smooth::FINER } else { 0.0 });
-        p.float(gl, "u_turn", join.as_ref().map_or(-1.0, |j| j.turn as f32));
-        // with several samples in each pixel, the edges of the holes of a texture cover some of them
-        let several = gl.get_parameter_i32(glow::SAMPLES) > 1;
+        for p in [&self.mesh, &self.solid] {
+            give_lists(p);
+            self.send_light(gl, p, f, &light, panel, picture, post_on);
+            p.mat4(gl, "u_view_proj", &view_proj);
+            p.float(gl, "u_finer", if join.is_some() { smooth::FINER } else { 0.0 });
+            p.float(gl, "u_turn", join.as_ref().map_or(-1.0, |j| j.turn as f32));
+        }
+        // (the program with less to do is in use now)
+        let mut airy = vec![];
         for run in &shown {
             let item = &f.items[run.item];
             self.two_sided(gl, item);
             for part in draw.parts(run).iter().filter(|part| !part.material.see_through()) {
-                self.use_material(gl, &part.material, item);
                 let holes = self.store.holes(item.texture.as_ref().or(part.material.texture.as_ref()));
-                let part_of_pixels = holes && several;
-                p.int(gl, "u_holes", holes as i32 + part_of_pixels as i32);
-                if part_of_pixels {
-                    gl.enable(glow::SAMPLE_ALPHA_TO_COVERAGE);
-                    gl.color_mask(true, true, true, false);
+                if holes || item.fade > 0.0 {
+                    airy.push((run, part, holes));
+                    continue;
                 }
-                draw.part(p, part, run);
-                if part_of_pixels {
-                    gl.disable(glow::SAMPLE_ALPHA_TO_COVERAGE);
-                    gl.color_mask(true, true, true, true);
-                }
+                self.use_material(gl, &self.solid, &part.material, item);
+                draw.part(&self.solid, part, run);
+            }
+        }
+        let p = &self.mesh;
+        p.choose(gl);
+        // with several samples in each pixel, the edges of the holes of a texture cover some of them
+        let several = !airy.is_empty() && gl.get_parameter_i32(glow::SAMPLES) > 1;
+        for (run, part, holes) in airy {
+            let item = &f.items[run.item];
+            self.two_sided(gl, item);
+            self.use_material(gl, p, &part.material, item);
+            let part_of_pixels = holes && several;
+            p.int(gl, "u_holes", holes as i32 + part_of_pixels as i32);
+            if part_of_pixels {
+                gl.enable(glow::SAMPLE_ALPHA_TO_COVERAGE);
+                gl.color_mask(true, true, true, false);
+            }
+            draw.part(p, part, run);
+            if part_of_pixels {
+                gl.disable(glow::SAMPLE_ALPHA_TO_COVERAGE);
+                gl.color_mask(true, true, true, true);
             }
         }
         p.int(gl, "u_holes", 0);
@@ -550,7 +568,7 @@ impl Renderer {
                 }
                 None => gl.disable(glow::CULL_FACE),
             }
-            self.use_material(gl, &part.material, item);
+            self.use_material(gl, &self.mesh, &part.material, item);
             draw.part(&self.mesh, part, run);
         };
         for step in &veils.steps {
@@ -601,9 +619,8 @@ impl Renderer {
         gl.depth_mask(true);
     }
 
-    /// Tells the program of the meshes about the camera, the lights and the shadows.
-    unsafe fn send_light(&self, gl: &glow::Context, f: &RenderFrame, light: &Light, panel: &Panel, picture: [i32; 4], post_on: bool) {
-        let p = &self.mesh;
+    /// Tells a program of the meshes about the camera, the lights and the shadows.
+    unsafe fn send_light(&self, gl: &glow::Context, p: &Program, f: &RenderFrame, light: &Light, panel: &Panel, picture: [i32; 4], post_on: bool) {
         p.vec3(gl, "u_cam", f.cam_pos.to_array());
         p.vec3(gl, "u_ambient", f.ambient);
         p.float(gl, "u_fog", f.fog.clamp(0.0, 1.0));
@@ -654,8 +671,7 @@ impl Renderer {
         }
     }
 
-    unsafe fn use_material(&self, gl: &glow::Context, m: &crate::assets::Material, item: &DrawItem) {
-        let p = &self.mesh;
+    unsafe fn use_material(&self, gl: &glow::Context, p: &Program, m: &crate::assets::Material, item: &DrawItem) {
         p.int(gl, "u_mode", (item.unlit || m.unlit) as i32);
         p.vec3(gl, "u_color", m.color);
         p.vec3(gl, "u_emissive", m.emissive);

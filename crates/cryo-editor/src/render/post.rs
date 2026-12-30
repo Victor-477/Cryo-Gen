@@ -13,6 +13,7 @@ use super::gpu::Program;
 use super::smooth::{add_fs, Step, Sum};
 use super::RenderFrame;
 use eframe::glow::{self, HasContext};
+use glam::Vec3;
 
 const QUAD_VS: &str = r#"
 out vec2 v_uv;
@@ -28,11 +29,17 @@ const VIEW_FN: &str = r#"
 uniform sampler2D u_depth;
 uniform mat4 u_inv_proj;
 uniform vec2 u_texel;
-vec3 view_pos(vec2 uv) {
-    float d = texture(u_depth, uv).r;
-    vec4 p = u_inv_proj * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
-    return p.xyz / p.w;
+// (of the matrix only the numbers that are not zero, with perspective or without it)
+vec2 view_zw(float d) { return vec2(u_inv_proj[2].z, u_inv_proj[2].w) * (d * 2.0 - 1.0) + vec2(u_inv_proj[3].z, u_inv_proj[3].w); }
+float view_z(vec2 uv) {
+    vec2 zw = view_zw(texture(u_depth, uv).r);
+    return zw.x / zw.y;
 }
+vec3 view_at(vec2 uv, float d) {
+    vec2 zw = view_zw(d);
+    return vec3((uv * 2.0 - 1.0) * vec2(u_inv_proj[0].x, u_inv_proj[1].y) + u_inv_proj[3].xy, zw.x) / zw.y;
+}
+vec3 view_pos(vec2 uv) { return view_at(uv, texture(u_depth, uv).r); }
 vec3 view_normal(vec2 uv, vec3 p) {
     // the neighbour with the smaller depth jump avoids smearing normals across edges
     vec3 r = view_pos(uv + vec2(u_texel.x, 0.0)) - p;
@@ -56,16 +63,34 @@ float chance(vec2 p) { return hash(p + u_turn * vec2(5.3, 11.7)); }
 /// sky) and screen-space global illumination (rgb: light bounced onto each point by the lit
 /// surfaces around it, read from the finished image: sun, lamps, glowing objects, all of them).
 fn ao_fs() -> String {
+    // the directions to look in: the same around every point, turned by a random angle there
+    let chance = |a: f32, b: f32| ((a * 12.9898 + b * 78.233).sin() * 43758.547).rem_euclid(1.0);
+    let list = |rays: Vec<Vec3>| rays.iter().map(|r| format!("vec3({:.5}, {:.5}, {:.5})", r.x, r.y, r.z)).collect::<Vec<_>>().join(", ");
+    let near = (0..14).map(|i| i as f32).map(|i| {
+        let ray = Vec3::new(chance(i, 1.7) * 2.0 - 1.0, chance(i, 9.1) * 2.0 - 1.0, chance(i, 4.3) * 0.9 + 0.1);
+        ray.normalize() * (0.12 + 0.88 * (i / 14.0).powi(2))
+    });
+    let far = (0..12).map(|i| i as f32).map(|i| {
+        let (turn, up) = (chance(i, 2.3) * std::f32::consts::TAU, chance(i, 7.7));
+        Vec3::new(turn.cos() * up.sqrt(), turn.sin() * up.sqrt(), (1.0 - up).sqrt())
+    });
     format!(
-        "in vec2 v_uv;\nout vec4 frag;\n{VIEW_FN}{}",
+        "in vec2 v_uv;\nout vec4 frag;\n{VIEW_FN}
+const vec3 near_rays[14] = vec3[]({});
+const vec3 far_rays[12] = vec3[]({});
+{}",
+        list(near.collect()),
+        list(far.collect()),
         r#"
 uniform mat4 u_proj;
 uniform float u_radius;
 uniform sampler2D u_color;
 uniform float u_gi;
+uniform float u_ssao;
 void main() {
-    if (texture(u_depth, v_uv).r >= 0.99999) { frag = vec4(0.0, 0.0, 0.0, 1.0); return; }
-    vec3 p = view_pos(v_uv);
+    float depth = texture(u_depth, v_uv).r;
+    if (depth >= 0.99999) { frag = vec4(0.0, 0.0, 0.0, 1.0); return; }
+    vec3 p = view_at(v_uv, depth);
     vec3 n = view_normal(v_uv, p);
     float a = chance(gl_FragCoord.xy) * 6.2831;
     vec3 rnd = vec3(cos(a), sin(a), 0.0);
@@ -74,14 +99,13 @@ void main() {
     float radius = u_radius * clamp(-p.z * 0.08, 0.35, 1.0);
     float occ = 0.0;
     for (int i = 0; i < 14; i++) {
-        float fi = float(i);
-        vec3 k = vec3(hash(vec2(fi, 1.7)) * 2.0 - 1.0, hash(vec2(fi, 9.1)) * 2.0 - 1.0, hash(vec2(fi, 4.3)) * 0.9 + 0.1);
-        float s = mix(0.12, 1.0, pow(fi / 14.0, 2.0));
-        vec3 q = p + normalize(t * k.x + b * k.y + n * k.z) * s * radius;
+        if (u_ssao <= 0.0) break;
+        vec3 k = near_rays[i];
+        vec3 q = p + (t * k.x + b * k.y + n * k.z) * radius;
         vec4 c = u_proj * vec4(q, 1.0);
         vec2 uv = c.xy / c.w * 0.5 + 0.5;
         if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) continue;
-        float sd = view_pos(uv).z;
+        float sd = view_z(uv);
         float range = smoothstep(0.0, 1.0, radius / max(abs(p.z - sd), 0.0001));
         occ += (sd >= q.z + 0.04 ? 1.0 : 0.0) * range;
     }
@@ -91,20 +115,18 @@ void main() {
         // where each ray points, weighted by the angle and the distance
         float reach = 3.0 * clamp(-p.z * 0.1, 0.4, 1.0);
         float a2 = chance(gl_FragCoord.yx + 3.1) * 6.2831;
+        vec3 t2 = t * cos(a2) + b * sin(a2), b2 = b * cos(a2) - t * sin(a2);
         for (int i = 0; i < 12; i++) {
-            float fi = float(i);
-            float u1 = fract(hash(vec2(fi, 2.3)) + a2 * 0.159);
-            float u2 = hash(vec2(fi, 7.7));
-            float phi = u1 * 6.2831;
-            float ct = sqrt(1.0 - u2), st = sqrt(u2);
-            vec3 dir = t * (cos(phi) * st) + b * (sin(phi) * st) + n * ct;
-            vec3 q = p + dir * reach * mix(0.15, 1.0, fract(fi * 0.618 + a2));
+            vec3 k = far_rays[i];
+            vec3 dir = t2 * k.x + b2 * k.y + n * k.z;
+            vec3 q = p + dir * reach * mix(0.15, 1.0, fract(float(i) * 0.618 + a2));
             vec4 c = u_proj * vec4(q, 1.0);
             if (c.w <= 0.0) continue;
             vec2 uv = c.xy / c.w * 0.5 + 0.5;
             if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) continue;
-            if (texture(u_depth, uv).r >= 0.99999) continue;
-            vec3 s = view_pos(uv);
+            float there = texture(u_depth, uv).r;
+            if (there >= 0.99999) continue;
+            vec3 s = view_at(uv, there);
             vec3 v = s - p;
             float d = length(v);
             if (d < 0.05 || d > reach * 2.0) continue;
@@ -181,8 +203,9 @@ void main() {
 }
 "#;
 
-/// Catmull-Rom filtering in 9 bilinear taps: what is between the pixels of a picture is read sharply
-/// instead of softly (bilinear stretching looks blurred and blocky).
+/// Catmull-Rom filtering in 5 bilinear taps: what is between the pixels of a picture is read sharply
+/// instead of softly (bilinear stretching looks blurred and blocky). The four corners of the filter
+/// count for less than a hundredth: they are left out.
 pub const SHARP: &str = r#"
 vec4 sharp_sample(sampler2D map, vec2 uv) {
     vec2 size = vec2(textureSize(map, 0));
@@ -197,17 +220,13 @@ vec4 sharp_sample(sampler2D map, vec2 uv) {
     vec2 t0 = (c - 1.0) / size;
     vec2 t3 = (c + 2.0) / size;
     vec2 t12 = (c + w2 / w12) / size;
-    vec4 r = vec4(0.0);
-    r += texture(map, vec2(t0.x, t0.y)) * w0.x * w0.y;
+    vec4 r = texture(map, t12) * w12.x * w12.y;
     r += texture(map, vec2(t12.x, t0.y)) * w12.x * w0.y;
-    r += texture(map, vec2(t3.x, t0.y)) * w3.x * w0.y;
     r += texture(map, vec2(t0.x, t12.y)) * w0.x * w12.y;
-    r += texture(map, vec2(t12.x, t12.y)) * w12.x * w12.y;
     r += texture(map, vec2(t3.x, t12.y)) * w3.x * w12.y;
-    r += texture(map, vec2(t0.x, t3.y)) * w0.x * w3.y;
     r += texture(map, vec2(t12.x, t3.y)) * w12.x * w3.y;
-    r += texture(map, vec2(t3.x, t3.y)) * w3.x * w3.y;
-    return max(r, vec4(0.0));
+    // (all of them would count for 1)
+    return max(r / (1.0 - (w0.x + w3.x) * (w0.y + w3.y)), vec4(0.0));
 }
 "#;
 
@@ -229,11 +248,16 @@ void main() {
     if (any(isnan(col)) || any(isinf(col))) col = vec3(0.0);
     float depth = texture(u_depth, v_uv).r;
     if (u_ssao > 0.0 || u_gi > 0.0) {
-        // a 4 x 4 average removes the noise of the random rays
+        // a 4 x 4 average removes the noise of the random rays. It takes from 5 x 5 pixels, of which
+        // the first and the last ones count only in part: 3 x 3 places between them say it all
+        vec2 size = vec2(textureSize(u_ao, 0));
+        vec2 corner = v_uv * size - 2.0, first = floor(corner), part = corner - first;
+        vec2 at[3] = vec2[](first + 0.5 + 1.0 / (2.0 - part), first + 3.0, first + 4.5);
+        vec2 much[3] = vec2[](2.0 - part, vec2(2.0), part);
         vec4 ao = vec4(0.0);
-        for (int x = -2; x <= 1; x++)
-            for (int y = -2; y <= 1; y++)
-                ao += texture(u_ao, v_uv + (vec2(float(x), float(y)) + 0.5) * u_texel * 2.0);
+        for (int x = 0; x < 3; x++)
+            for (int y = 0; y < 3; y++)
+                ao += texture(u_ao, vec2(at[x].x, at[y].y) / size) * much[x].x * much[y].y;
         ao /= 16.0;
         if (u_ssao > 0.0) col *= mix(1.0, ao.a, clamp(u_ssao, 0.0, 1.5));
         if (u_gi > 0.0 && depth < 0.99999) {
@@ -247,7 +271,7 @@ void main() {
     }
     if (u_ssr > 0.0 && src.a > 0.02 && depth < 0.99999) {
         // march the reflected ray in view space and look up what the screen shows there
-        vec3 p = view_pos(v_uv);
+        vec3 p = view_at(v_uv, depth);
         vec3 n = view_normal(v_uv, p);
         vec3 r = reflect(normalize(p), n);
         float t = 0.2 + chance(gl_FragCoord.xy) * 0.2;
@@ -259,7 +283,7 @@ void main() {
             if (c.w <= 0.0) break;
             vec2 uv = c.xy / c.w * 0.5 + 0.5;
             if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) break;
-            float sd = view_pos(uv).z;
+            float sd = view_z(uv);
             float gap = sd - q.z;
             if (gap > 0.0 && gap < 0.35 + t * 0.06) {
                 // refine between the last two steps
@@ -269,7 +293,7 @@ void main() {
                     vec3 qm = p + r * m;
                     vec4 cm = u_proj * vec4(qm, 1.0);
                     vec2 um = cm.xy / cm.w * 0.5 + 0.5;
-                    if (view_pos(um).z - qm.z > 0.0) { hi = m; uv = um; } else { lo = m; }
+                    if (view_z(um) - qm.z > 0.0) { hi = m; uv = um; } else { lo = m; }
                 }
                 hit_uv = uv;
                 travelled = t;
@@ -289,11 +313,13 @@ void main() {
     )
 }
 
-/// The last pass, to the screen: enlarges the picture if it is smaller, puts what makes it look like
-/// a photograph on it, and writes the depth back, so editor lines still sit in the scene.
-fn show_fs() -> String {
+/// The last pass, to the screen: enlarges the picture if it is smaller, and puts what makes it look
+/// like a photograph on it. `deep`: it also writes the depth back, so that the lines of the editor
+/// still sit in the scene.
+fn show_fs(deep: bool) -> String {
     format!(
-        "in vec2 v_uv;\nout vec4 frag;\n{SHARP}{SEEN}{}",
+        "{}in vec2 v_uv;\nout vec4 frag;\n{SHARP}{SEEN}{}",
+        if deep { "#define DEEP\n" } else { "" },
         r#"
 uniform sampler2D u_color;
 uniform int u_enlarge;
@@ -341,7 +367,9 @@ void main() {
         col += (hash(gl_FragCoord.xy + 0.37) - 0.5) / 255.0;
     }
     frag = vec4(col, 1.0);
+#ifdef DEEP
     gl_FragDepth = depth_here();
+#endif
 }
 "#
     )
@@ -354,8 +382,8 @@ pub struct Image {
 }
 
 impl Image {
-    pub unsafe fn new(gl: &glow::Context, size: [i32; 2]) -> Result<Image, String> {
-        let texture = texture(gl, size, Kind::Color)?;
+    pub unsafe fn new(gl: &glow::Context, size: [i32; 2], kind: Kind) -> Result<Image, String> {
+        let texture = texture(gl, size, kind)?;
         Ok(Image { buffer: framebuffer(gl, &[texture], None)?, texture })
     }
 
@@ -369,6 +397,8 @@ impl Image {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
     Color,
+    /// Colours with fewer digits, in half the space: for what is soft.
+    Light,
     /// Numbers that make no sense mixed with the ones next to them.
     Exact,
     Depth,
@@ -377,6 +407,7 @@ pub enum Kind {
 pub unsafe fn texture(gl: &glow::Context, [w, h]: [i32; 2], kind: Kind) -> Result<glow::Texture, String> {
     let (internal, format, ty, filter) = match kind {
         Kind::Color => (glow::RGBA16F, glow::RGBA, glow::HALF_FLOAT, glow::LINEAR),
+        Kind::Light => (glow::R11F_G11F_B10F, glow::RGB, glow::HALF_FLOAT, glow::LINEAR),
         Kind::Exact => (glow::RGBA16F, glow::RGBA, glow::HALF_FLOAT, glow::NEAREST),
         Kind::Depth => (glow::DEPTH_COMPONENT24, glow::DEPTH_COMPONENT, glow::FLOAT, glow::NEAREST),
     };
@@ -474,7 +505,7 @@ impl Targets {
             depth_copy: None,
             motion,
             around: None,
-            halves: [Image::new(gl, half)?, Image::new(gl, half)?, Image::new(gl, half)?],
+            halves: [Image::new(gl, half, Kind::Color)?, Image::new(gl, half, Kind::Light)?, Image::new(gl, half, Kind::Light)?],
             ready: None,
         })
     }
@@ -527,6 +558,7 @@ struct Passes {
     bright: Program,
     blur: Program,
     show: Program,
+    show_deep: Program,
     /// Triangles that cover the whole picture need no corners of their own.
     nothing: glow::VertexArray,
 }
@@ -547,7 +579,8 @@ impl Post {
             add: pass(&add_fs())?,
             bright: pass(&bright_fs())?,
             blur: pass(BLUR_FS)?,
-            show: pass(&show_fs())?,
+            show: pass(&show_fs(false))?,
+            show_deep: pass(&show_fs(true))?,
             nothing: gl.create_vertex_array()?,
         };
         Ok(Post { passes, targets: vec![], samples: gl.get_parameter_i32(glow::MAX_SAMPLES).min(wanted) })
@@ -661,14 +694,19 @@ impl Post {
         gl.bind_vertex_array(Some(passes.nothing));
         let bloom = effects && f.bloom > 0.0;
         if bloom {
+            // (the part of the window where the view is says nothing about the images of bloom)
+            gl.disable(glow::SCISSOR_TEST);
             passes.bloom(gl, t, picture, sum);
         }
         gl.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
         gl.enable(glow::SCISSOR_TEST);
-        gl.enable(glow::DEPTH_TEST);
-        gl.depth_func(glow::ALWAYS);
-        gl.depth_mask(true);
-        let p = &passes.show;
+        let deep = f.grid || !f.lines.is_empty();
+        if deep {
+            gl.enable(glow::DEPTH_TEST);
+            gl.depth_func(glow::ALWAYS);
+        }
+        gl.depth_mask(deep);
+        let p = if deep { &passes.show_deep } else { &passes.show };
         p.choose(gl);
         p.picture(gl, "u_color", 0, Some(picture));
         p.picture(gl, "u_depth", 1, Some(t.depth));
@@ -686,6 +724,7 @@ impl Post {
         gl.bind_framebuffer(glow::FRAMEBUFFER, screen);
         gl.draw_arrays(glow::TRIANGLES, 0, 3);
         gl.depth_func(glow::LEQUAL);
+        gl.depth_mask(true);
         for unit in (0..5).rev() {
             gl.active_texture(glow::TEXTURE0 + unit);
             gl.bind_texture(glow::TEXTURE_2D, None);
@@ -693,9 +732,11 @@ impl Post {
     }
 }
 
-/// Draws on the whole of a picture.
+/// Draws on the whole of a picture. It is cleared before, for the cards that work on a small piece of
+/// it at a time (the ones of Apple): they would first bring there what the picture had.
 unsafe fn cover(gl: &glow::Context, buffer: glow::Framebuffer) {
     gl.bind_framebuffer(glow::FRAMEBUFFER, Some(buffer));
+    gl.clear(glow::COLOR_BUFFER_BIT);
     gl.draw_arrays(glow::TRIANGLES, 0, 3);
 }
 
@@ -703,7 +744,7 @@ impl Passes {
     /// The picture with occlusion, bounced light and reflections.
     unsafe fn surroundings(&self, gl: &glow::Context, t: &mut Targets, f: &RenderFrame, turn: f32) -> Option<glow::Texture> {
         if t.around.is_none() {
-            t.around = Image::new(gl, t.shape.size).ok();
+            t.around = Image::new(gl, t.shape.size, Kind::Color).ok();
         }
         let around = t.around.as_ref()?;
         let [w, h] = t.shape.size;
@@ -722,6 +763,7 @@ impl Passes {
             gl.viewport(0, 0, (w / 2).max(1), (h / 2).max(1));
             ready(&self.ao);
             self.ao.float(gl, "u_radius", 0.7);
+            self.ao.float(gl, "u_ssao", f.ssao);
             cover(gl, t.halves[0].buffer);
         }
         gl.viewport(0, 0, w, h);
@@ -749,6 +791,7 @@ impl Passes {
         p.mat4(gl, "u_back", &step.back);
         p.mat4(gl, "u_older", &step.older);
         p.int(gl, "u_flat", flat as i32);
+        p.vec3s(gl, "u_soft[0]", &step.soft());
         p.vec2(gl, "u_aside", [step.aside.x / w as f32, step.aside.y / h as f32]);
         p.int(gl, "u_fresh", step.fresh as i32);
         p.int(gl, "u_light", light as i32);

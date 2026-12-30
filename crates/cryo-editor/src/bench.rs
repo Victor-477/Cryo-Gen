@@ -120,7 +120,9 @@ impl Costs {
             let [cost, least, most] = self.cost(i);
             out += &format!("  {name:<30}{cost:>7.2} ms   ({least:.2} to {most:.2})\n");
         }
-        out
+        // (a computer that gets hot goes slower and slower)
+        let rounds: Vec<String> = whole.chunks_exact(PARTS.len()).map(|all| format!("{:.2}", all.iter().sum::<f32>() / all.len() as f32)).collect();
+        out + &format!("  a whole frame, from the first time to the last: {} ms\n", rounds.join(", "))
     }
 }
 
@@ -301,7 +303,11 @@ mod tests {
             assert!((cost - wanted).abs() < 0.05 && least <= cost && cost <= most && most - least < 0.1, "{}: {least} {cost} {most}", PARTS[i].0);
         }
         let report = costs.report();
-        assert!(report.lines().count() == PARTS.len() + 2 && report.contains("shadows of the sun"), "{report}");
+        assert!(report.lines().count() == PARTS.len() + 3 && report.contains("shadows of the sun"), "{report}");
+        // it got slower and slower, and that is told
+        let last = report.lines().last().unwrap();
+        let rounds: Vec<f32> = last.split([' ', ',']).filter_map(|word| word.parse().ok()).collect();
+        assert!(rounds.len() == Costs::ROUNDS && rounds.is_sorted() && rounds[4] > rounds[0] + 1.0, "{last}");
     }
 
     #[test]
