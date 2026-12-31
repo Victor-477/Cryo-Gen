@@ -730,7 +730,7 @@ const ENGINE: &[&str] = &[
     "Restart to sync with the screen again (no tearing).", "A 60 Hz screen still shows 60.",
     "Volume", "All", "Music", "Effects", "Voices", "Ambience", "Full screen",
     "Low turns off post-processing and the shadows of lamps; Medium turns off reflections. For slower computers. Ultra draws every pixel of dense screens (Retina, 4K).",
-    "On Retina and 4K screens the 3D picture can be drawn smaller and enlarged (faster). 100% is the sharpest.",
+    "On Retina and 4K screens the 3D picture can be drawn smaller and enlarged (faster). 100% is the sharpest. Auto adjusts it while a game runs, for it to keep at 60 frames per second (or at your limit, if it is lower).",
     "TAA adds up what several pictures in a row see: fences, leaves and glints stop flickering, and the graphics card works less. MSAA only smooths the outline of objects, but what moves fast stays a little sharper. Automatic: TAA, or MSAA with graphics on Low.",
     "How many frames per second a running game draws at most. A lower limit keeps the computer cooler and quieter.",
     // the controls

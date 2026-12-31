@@ -171,7 +171,7 @@ pub struct State {
     /// Frames since the program started.
     pub frame_count: u64,
     /// A level loading behind the loading screen: (scene still to load, since when, tip).
-    loading: Option<(Option<String>, std::time::Instant, String)>,
+    pub loading: Option<(Option<String>, std::time::Instant, String)>,
     loading_frames: u32,
     /// How much of the areas that are coming the card still has to get, and for how many frames it
     /// got nothing.
@@ -234,6 +234,8 @@ pub struct State {
     pub drawn: crate::render::DrawStats,
     /// While the benchmark finds out what the parts of the picture cost.
     pub measured: Option<crate::bench::Measured>,
+    /// How much smaller the picture of a running game is, for it to keep up.
+    pub pace: crate::pace::Pace,
     /// Objects of the last picture of the game.
     pub objects_drawn: usize,
     pub render_cpu_ms: f32,
@@ -351,6 +353,7 @@ impl State {
             prefabs: Default::default(),
             drawn: Default::default(),
             measured: None,
+            pace: Default::default(),
             objects_drawn: 0,
             render_cpu_ms: 0.0,
             tex_mem: (0, 0, 0),
@@ -1460,8 +1463,8 @@ impl State {
         })
         .response
         .on_hover_text(tr!(
-            "On Retina and 4K screens the 3D picture can be drawn smaller and enlarged (faster). 100% is the sharpest.",
-            "Em telas Retina e 4K a imagem 3D pode ser desenhada menor e ampliada (mais rápido). 100% é o mais nítido."
+            "On Retina and 4K screens the 3D picture can be drawn smaller and enlarged (faster). 100% is the sharpest. Auto adjusts it while a game runs, for it to keep at 60 frames per second (or at your limit, if it is lower).",
+            "Em telas Retina e 4K a imagem 3D pode ser desenhada menor e ampliada (mais rápido). 100% é o mais nítido. Automática ajusta isso enquanto o jogo roda, para manter 60 quadros por segundo (ou o seu limite, se for menor)."
         ));
         ui.label(tr!("Smooth edges", "Bordas suaves"));
         ui.horizontal(|ui| {
@@ -3810,8 +3813,10 @@ impl App {
                 }
             }
         }
-        self.last_frame = Instant::now();
         let frame_start = Instant::now();
+        let adjusts = self.bench.as_ref().is_none_or(|b| b.adjusts());
+        self.st.keep_pace((frame_start - self.last_frame).as_secs_f32() * 1000.0, adjusts);
+        self.last_frame = frame_start;
         for p in project::take_problems() {
             self.st.error(p);
         }
@@ -3950,7 +3955,10 @@ impl App {
             }
             if self.show_fps {
                 let rect = ctx.content_rect();
-                let text = format!("{:.0} fps  {:.1} ms", self.fps, 1000.0 / self.fps.max(0.1));
+                let mut text = format!("{:.0} fps  {:.1} ms", self.fps, 1000.0 / self.fps.max(0.1));
+                if self.st.pace.scale() < 1.0 {
+                    text += &format!("  3D {:.0}%", self.st.pace.scale() * 100.0);
+                }
                 let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("fps")));
                 let pos = egui::pos2(rect.right() - 12.0, rect.top() + 10.0);
                 let font = egui::FontId::monospace(15.0);

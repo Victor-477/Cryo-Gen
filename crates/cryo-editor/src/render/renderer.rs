@@ -42,6 +42,10 @@ impl std::ops::AddAssign for DrawStats {
 pub struct Renderer {
     /// What was drawn since the last time someone took it, shadows included.
     pub stats: DrawStats,
+    /// How long it took to tell the card what to draw, in ms, since this was last looked at.
+    pub orders_ms: f32,
+    /// Views drawn since `card_ms` was last asked for.
+    views: u32,
     timer: Timer,
     store: Store,
     mesh: Program,
@@ -214,6 +218,8 @@ impl Renderer {
             };
             Ok(Renderer {
                 stats: DrawStats::default(),
+                orders_ms: 0.0,
+                views: 0,
                 timer: Timer::default(),
                 store: Store::new(gl)?,
                 mesh: Program::new(gl, &mesh_vs(), &mesh_fs(false), &CORNER)?,
@@ -243,6 +249,12 @@ impl Renderer {
         self.timer.ms
     }
 
+    /// About how long the card worked on all the views drawn since the last time, in ms (0 when it does
+    /// not tell).
+    pub fn card_ms(&mut self) -> f32 {
+        self.timer.ms * std::mem::take(&mut self.views) as f32
+    }
+
     /// Bytes of texture memory in use: (plain, compressed) and the number of textures.
     pub fn tex_bytes(&self) -> (usize, usize, usize) {
         self.store.tex_bytes()
@@ -261,7 +273,9 @@ impl Renderer {
     /// Draws a frame. `viewport` = [x, y, width, height] in pixels (already set up by egui).
     /// Tells whether drawing the same once more would still make it better.
     pub fn paint(&mut self, gl: &glow::Context, f: &RenderFrame, viewport: [i32; 4]) -> bool {
+        let start = std::time::Instant::now();
         self.frame_no += 1;
+        self.views += 1;
         let mut panel = self.panels.remove(&f.panel).unwrap_or_default();
         panel.used = self.frame_no;
         let mut timer = std::mem::take(&mut self.timer);
@@ -278,6 +292,7 @@ impl Renderer {
             }
             !old
         });
+        self.orders_ms += start.elapsed().as_secs_f32() * 1000.0;
         better
     }
 
@@ -405,6 +420,7 @@ impl Renderer {
         }
         // (the program with less to do is in use now)
         let mut airy = vec![];
+        super::gpu::remember_pictures(true);
         for run in &shown {
             let item = &f.items[run.item];
             self.two_sided(gl, item);
@@ -439,6 +455,7 @@ impl Renderer {
             }
         }
         p.int(gl, "u_holes", 0);
+        super::gpu::remember_pictures(false);
         if !chosen.is_empty() {
             // orange outline of what is selected: the inside of a slightly larger copy, drawn over
             // what is behind it and hidden by what is in front

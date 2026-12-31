@@ -348,6 +348,25 @@ impl State {
         self.select_all(all);
     }
 
+    /// Decides how many pixels the picture of a running game has, from how long its last frame took,
+    /// in ms. `adjusts`: they may change.
+    pub fn keep_pace(&mut self, took: f32, adjusts: bool) {
+        let automatic = !self.settings.resolution.is_some_and(|r| r > 0.0) && self.settings.graphics != "ultra";
+        if !adjusts || !automatic || self.play.is_none() && !self.is_guest() {
+            self.pace = Default::default();
+            return;
+        }
+        let card = self.renderer.as_ref().and_then(|r| r.lock().ok()).map_or(0.0, |mut r| r.card_ms());
+        let runs = self.play.as_ref().is_none_or(|p| !p.paused);
+        if runs && self.menu_screen.is_none() && self.loading.is_none() {
+            let goal = match self.settings.fps() {
+                0 => 60,
+                limit => limit.min(60),
+            };
+            self.pace.frame(took, card, 1000.0 / goal as f32);
+        }
+    }
+
     /// Lowers the scene's effects to the graphics quality chosen by the user. `panel`: a number for
     /// each view of the program. `pixels_high`: its height in real pixels.
     fn apply_quality(&self, frame: &mut RenderFrame, panel: u64, pixels_high: f32) {
@@ -369,7 +388,10 @@ impl State {
             None => match self.settings.resolution {
                 // the player's own choice in Options
                 Some(r) if r > 0.0 => r.clamp(0.5, 1.0),
-                _ => (budget / pixels_high.max(1.0)).clamp(0.6, 1.0),
+                _ => {
+                    let whole = (budget / pixels_high.max(1.0)).clamp(0.6, 1.0);
+                    if panel == SCENE_PANEL { whole } else { (whole * self.pace.scale()).max(0.5) }
+                }
             },
         };
         match self.settings.graphics.as_str() {

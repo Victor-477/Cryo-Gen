@@ -8,7 +8,7 @@ use crate::scene::Shape;
 use crate::texcomp::{GpuTexture, Kind};
 use eframe::glow::{self, HasContext};
 use glam::{Mat3, Mat4, Vec3};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -25,7 +25,14 @@ pub fn bytes<T>(v: &[T]) -> &[u8] {
 /// asked only once.
 pub struct Program {
     pub id: glow::Program,
-    places: RefCell<HashMap<&'static str, Option<glow::UniformLocation>>>,
+    places: RefCell<HashMap<&'static str, Place>>,
+}
+
+/// A variable of a program: where it is, if the program has it, and what it holds, if that is known.
+#[derive(Clone, Copy)]
+struct Place {
+    at: Option<glow::UniformLocation>,
+    holds: Option<[u32; 4]>,
 }
 
 impl Program {
@@ -66,23 +73,43 @@ impl Program {
     }
 
     unsafe fn place(&self, gl: &glow::Context, name: &'static str) -> Option<glow::UniformLocation> {
-        *self.places.borrow_mut().entry(name).or_insert_with(|| gl.get_uniform_location(self.id, name))
+        self.places.borrow_mut().entry(name).or_insert_with(|| Place { at: gl.get_uniform_location(self.id, name), holds: None }).at
+    }
+
+    /// Where to write a small variable. `None`: nowhere, or it holds that already (from one thing to
+    /// the next most of them stay the same, and each time the driver is told takes time).
+    unsafe fn news<const N: usize>(&self, gl: &glow::Context, name: &'static str, v: [u32; N]) -> Option<glow::UniformLocation> {
+        let at = self.place(gl, name)?;
+        let mut now = [0; 4];
+        now[..N].copy_from_slice(&v);
+        let had = self.places.borrow_mut().get_mut(name)?.holds.replace(now);
+        (had != Some(now)).then_some(at)
     }
 
     pub unsafe fn int(&self, gl: &glow::Context, name: &'static str, v: i32) {
-        gl.uniform_1_i32(self.place(gl, name).as_ref(), v);
+        if let Some(at) = self.news(gl, name, [v as u32]) {
+            gl.uniform_1_i32(Some(&at), v);
+        }
     }
     pub unsafe fn float(&self, gl: &glow::Context, name: &'static str, v: f32) {
-        gl.uniform_1_f32(self.place(gl, name).as_ref(), v);
+        if let Some(at) = self.news(gl, name, [v.to_bits()]) {
+            gl.uniform_1_f32(Some(&at), v);
+        }
     }
     pub unsafe fn vec2(&self, gl: &glow::Context, name: &'static str, v: [f32; 2]) {
-        gl.uniform_2_f32_slice(self.place(gl, name).as_ref(), &v);
+        if let Some(at) = self.news(gl, name, v.map(f32::to_bits)) {
+            gl.uniform_2_f32_slice(Some(&at), &v);
+        }
     }
     pub unsafe fn vec3(&self, gl: &glow::Context, name: &'static str, v: [f32; 3]) {
-        gl.uniform_3_f32_slice(self.place(gl, name).as_ref(), &v);
+        if let Some(at) = self.news(gl, name, v.map(f32::to_bits)) {
+            gl.uniform_3_f32_slice(Some(&at), &v);
+        }
     }
     pub unsafe fn vec4(&self, gl: &glow::Context, name: &'static str, v: [f32; 4]) {
-        gl.uniform_4_f32_slice(self.place(gl, name).as_ref(), &v);
+        if let Some(at) = self.news(gl, name, v.map(f32::to_bits)) {
+            gl.uniform_4_f32_slice(Some(&at), &v);
+        }
     }
     /// Several in a row, for an array of the shader (`name` ends in `[0]`).
     pub unsafe fn vec3s(&self, gl: &glow::Context, name: &'static str, v: &[[f32; 3]]) {
@@ -101,16 +128,37 @@ impl Program {
     /// Puts a picture in a place where the program looks for it.
     pub unsafe fn picture(&self, gl: &glow::Context, name: &'static str, unit: u32, picture: Option<glow::Texture>) {
         self.int(gl, name, unit as i32);
-        gl.active_texture(glow::TEXTURE0 + unit);
-        gl.bind_texture(glow::TEXTURE_2D, picture);
+        put(gl, unit, glow::TEXTURE_2D, picture);
     }
 
     /// The same, for a pile of pictures of one size.
     pub unsafe fn pile(&self, gl: &glow::Context, name: &'static str, unit: u32, pile: Option<glow::Texture>) {
         self.int(gl, name, unit as i32);
-        gl.active_texture(glow::TEXTURE0 + unit);
-        gl.bind_texture(glow::TEXTURE_2D_ARRAY, pile);
+        put(gl, unit, glow::TEXTURE_2D_ARRAY, pile);
     }
+}
+
+thread_local! {
+    /// While many things are drawn one after the other: the kind and the picture that each place has,
+    /// if that is known.
+    static PUT: Cell<Option<[Option<(u32, Option<glow::Texture>)>; 16]>> = const { Cell::new(None) };
+}
+
+unsafe fn put(gl: &glow::Context, unit: u32, kind: u32, picture: Option<glow::Texture>) {
+    if let Some(mut all) = PUT.get() {
+        if all[unit as usize].replace((kind, picture)) == Some((kind, picture)) {
+            return;
+        }
+        PUT.set(Some(all));
+    }
+    gl.active_texture(glow::TEXTURE0 + unit);
+    gl.bind_texture(kind, picture);
+}
+
+/// From now on pictures that are in their places already are not put there again (most things share
+/// most of theirs), until it is told otherwise: nothing else may put pictures anywhere meanwhile.
+pub fn remember_pictures(yes: bool) {
+    PUT.set(yes.then_some([None; 16]));
 }
 
 /// Makes the picture in use (of this kind) answer whether something is nearer than what it holds,

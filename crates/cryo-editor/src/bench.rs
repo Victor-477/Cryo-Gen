@@ -2,7 +2,8 @@
 //! writes a report and quits. With `--costs` it also tells what each part of the picture costs:
 //! the game goes on, half a second with everything and half a second without that part, a few
 //! times over, so that neither what happens in the game nor a computer that gets hot counts for
-//! one part more than for another.
+//! one part more than for another. At the end the resolution adjusts itself, as for the players (see
+//! `pace.rs`): until then it stays the same, for the numbers of two versions to be compared.
 
 use crate::app::{App, State};
 use crate::render::{DrawStats, Edges, RenderFrame};
@@ -16,6 +17,8 @@ pub static SECONDS: OnceLock<f32> = OnceLock::new();
 pub static COSTS: OnceLock<()> = OnceLock::new();
 
 const WARMUP: f32 = 3.0;
+/// Seconds with a resolution that adjusts itself: until it finds one, and then measured.
+const ADJUSTS: [f32; 2] = [7.0, 5.0];
 
 /// Takes something out of a frame.
 type Without = fn(&mut RenderFrame);
@@ -136,15 +139,27 @@ pub struct Bench {
     cpu: Vec<f32>,
     /// What the graphics card said that frames took, in ms.
     gpu: Vec<f32>,
+    /// Time spent telling the card what to draw, in ms.
+    orders: Vec<f32>,
     /// What was drawn, all together and in the frame with the most triangles.
     drawn: DrawStats,
     most: usize,
     pixels: [f32; 2],
     costs: Option<Costs>,
     other: bool,
+    /// When the resolution began to adjust itself; how long the last frames took since then, and by
+    /// how much the picture got smaller.
+    adjusting: Option<Instant>,
+    adjusted: Vec<f32>,
+    smaller: f32,
 }
 
 impl Bench {
+    /// Whether the resolution may change now.
+    pub fn adjusts(&self) -> bool {
+        self.adjusting.is_some()
+    }
+
     pub fn new() -> Option<Bench> {
         SECONDS.get().map(|&seconds| Bench {
             started: Instant::now(),
@@ -153,11 +168,15 @@ impl Bench {
             frames: vec![],
             cpu: vec![],
             gpu: vec![],
+            orders: vec![],
             drawn: DrawStats::default(),
             most: 0,
             pixels: [0.0; 2],
             costs: COSTS.get().map(|_| Costs::new()),
             other: false,
+            adjusting: None,
+            adjusted: vec![],
+            smaller: 1.0,
         })
     }
 
@@ -188,6 +207,7 @@ impl Bench {
              frame time: median {:.2} ms, 95% {:.2} ms, 99% {:.2} ms, worst {:.2} ms\n\
              1% low: {:.1} fps\n\
              main thread (game + preparing the frame): {:.2} ms per frame\n\
+             telling the graphics card what to draw: {:.2} ms per frame\n\
              graphics card, by its own clock: {:.2} ms per frame\n\
              drawn: {} thousand triangles per frame (at most {}), by {} calls\n\
              frames by their time: {}\n",
@@ -209,6 +229,7 @@ impl Bench {
             f.last().copied().unwrap_or(0.0),
             1000.0 / pct(0.99).max(1e-3),
             mean(&self.cpu),
+            mean(&self.orders),
             mean(&self.gpu),
             self.drawn.triangles / count / 1000,
             self.most / 1000,
@@ -217,6 +238,8 @@ impl Bench {
         );
         if let Some(costs) = &self.costs {
             out += &costs.report();
+            let mean = mean(&self.adjusted).max(1e-3);
+            out += &format!("\nwith the resolution that adjusts itself: {:.1} fps ({mean:.2} ms per frame), with {:.0}% of the height\n", 1000.0 / mean, self.smaller * 100.0);
         }
         out
     }
@@ -244,28 +267,39 @@ impl App {
         }
         let now = Instant::now();
         let since = b.started.elapsed().as_secs_f32();
-        let drawn = self.st.renderer.as_ref().and_then(|r| r.lock().ok()).map(|mut r| (r.gpu_ms(), std::mem::take(&mut r.stats)));
+        let drawn = self.st.renderer.as_ref().and_then(|r| r.lock().ok()).map(|mut r| (r.gpu_ms(), std::mem::take(&mut r.stats), std::mem::take(&mut r.orders_ms)));
         if since <= WARMUP + b.seconds {
             if let (Some(last), true) = (b.last, since > WARMUP) {
                 b.frames.push((frame_start - last).as_secs_f32() * 1000.0);
                 b.cpu.push((now - frame_start).as_secs_f32() * 1000.0);
-                if let Some((gpu, drawn)) = drawn {
+                if let Some((gpu, drawn, orders)) = drawn {
                     b.gpu.push(gpu);
+                    b.orders.push(orders);
                     b.most = b.most.max(drawn.triangles);
                     b.drawn += drawn;
                 }
             }
+        } else if let Some(began) = b.adjusting {
+            if (frame_start - began).as_secs_f32() > ADJUSTS[0] {
+                b.adjusted.extend(b.last.map(|last| (frame_start - last).as_secs_f32() * 1000.0));
+                b.smaller = self.st.pace.scale();
+            }
         } else if let Some(costs) = &mut b.costs {
             costs.frame(frame_start);
+            if costs.over() {
+                b.adjusting = Some(frame_start);
+            }
         }
         b.last = Some(frame_start);
         let r = ctx.content_rect();
         b.pixels = [r.width() * ctx.pixels_per_point(), r.height() * ctx.pixels_per_point()];
         ctx.request_repaint();
         let over = since >= WARMUP + b.seconds;
-        if !over || b.costs.as_ref().is_some_and(|costs| !costs.over()) {
+        let adjusted = b.adjusting.is_some_and(|began| (now - began).as_secs_f32() > ADJUSTS[0] + ADJUSTS[1]);
+        if !over || b.costs.is_some() && !adjusted {
             b.other = !b.other;
-            self.st.measured = b.costs.as_ref().filter(|_| over).map(|costs| Measured(costs.without(), b.other));
+            let costs = b.costs.as_ref().filter(|costs| over && !costs.over());
+            self.st.measured = costs.map(|costs| Measured(costs.without(), b.other));
             return;
         }
         let report = b.report(&self.gpu, &self.st);

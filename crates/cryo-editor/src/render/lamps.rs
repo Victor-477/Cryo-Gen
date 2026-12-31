@@ -6,15 +6,15 @@
 use super::batch::{Groups, Run};
 use super::{look_to, LocalLight, Quality, RenderFrame};
 use eframe::glow::{self, HasContext};
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec3, Vec4};
 use std::collections::{HashMap, VecDeque};
 
 /// Sides of the tiles, in pixels: each size is half of the one before.
 const LARGEST: i32 = 1024;
 const SMALLEST: i32 = 64;
 /// Tiles drawn again in a frame of a running game, when more than that have something moving in
-/// them: the others wait for their turn.
-const TURNS: usize = 24;
+/// them: the others wait for their turn. (The larger ones get theirs more often)
+const TURNS: usize = 8;
 /// Frames that a lamp keeps tiles larger than it needs, to not change them back and forth.
 const PATIENCE: u64 = 60;
 /// How far from the middle of each face of its cube a point light sees, as a tangent: a little
@@ -150,6 +150,16 @@ impl Sight {
         // the sides of the view lean outwards: a sphere touches them from a little farther
         let room = away * self.open + radius * (1.0 + self.open * self.open).sqrt();
         away > -radius && from.dot(self.right).abs() < room && from.dot(self.up).abs() < room
+    }
+
+    /// Whether some of what it lights, up to `far`, may be in a picture. (For a face of a cube this is
+    /// a little more than it is asked about)
+    fn shows(&self, far: f32, view_proj: &Mat4) -> bool {
+        let corner = |x: f32, y: f32| self.at + (self.ahead + (self.right * x + self.up * y) * self.open) * far;
+        let all = [self.at, corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)].map(|p| *view_proj * p.extend(1.0));
+        // it is out of the picture when all of it is past one of its sides, or behind the camera
+        let past = |side: fn(Vec4) -> f32| all.iter().all(|c| side(*c) > c.w * 1.01);
+        !(past(|c| c.x) || past(|c| -c.x) || past(|c| c.y) || past(|c| -c.y) || past(|c| -c.z))
     }
 
     fn view_proj(&self, near: f32, far: f32) -> Mat4 {
@@ -307,6 +317,7 @@ impl Lamps {
         // tiles to draw now, and the ones where only something moved: with how much they matter
         let mut now: Vec<(usize, u64, usize, Sight, &LocalLight)> = vec![];
         let mut moved = vec![];
+        let camera = f.proj * f.view;
         for l in lamps {
             let Some(share) = self.shares.get_mut(&l.id).filter(|s| l.casts() && s.seen == self.frame) else {
                 plan.lamps.push(None);
@@ -326,6 +337,9 @@ impl Lamps {
                     // only something in it moved: it may wait a little while
                     Some((lamp, _)) if lamp == own && f.live => {
                         tile.waiting += 1;
+                        if !sight.shows(end, &camera) {
+                            continue;
+                        }
                         moved.push((tile.waiting * share.side as usize, marks, i, sight, *l));
                     }
                     _ => now.push((0, marks, i, sight, *l)),
@@ -443,6 +457,32 @@ mod tests {
         // the ones that matter less shrink too, but stay smaller
         let mixed = sides(&[(900.0, 6), (900.0, 6), (900.0, 6), (120.0, 6), (120.0, 6)], 4096);
         assert!(mixed[0] > mixed[4] && mixed[0] >= 512, "{mixed:?}");
+    }
+
+    #[test]
+    fn only_the_tiles_that_the_camera_sees_are_drawn_again() {
+        let camera = crate::viewport::perspective(1.0, 1.5, 0.1, 500.0) * look_to(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y);
+        let faces = |at: Vec3, far: f32| FACES.map(|(ahead, up)| Sight::new(at, ahead, up, OPEN).shows(far, &camera));
+        // a lamp behind the camera lights what is ahead only with the face that looks there
+        assert_eq!(faces(Vec3::new(0.0, 0.0, 3.0), 10.0), [false, false, false, false, false, true]);
+        // one that does not get so far lights nothing of it, and neither does one at its side
+        assert_eq!(faces(Vec3::new(0.0, 0.0, 12.0), 10.0), [false; 6]);
+        assert_eq!(faces(Vec3::new(40.0, 0.0, -5.0), 10.0), [false; 6]);
+        assert_eq!(faces(Vec3::new(0.0, 0.0, -5.0), 3.0), [true; 6]);
+        // whatever is lit and seen is in a tile that is drawn
+        let mut lit = 0;
+        for i in 0..20_000 {
+            let n = |k: usize| (i * k % 997) as f32 / 997.0 * 2.0 - 1.0;
+            let (at, from) = (Vec3::new(n(7), n(11), n(13)) * 12.0, Vec3::new(n(17), n(19), n(23)) * 9.0);
+            let c = camera * (at + from).extend(1.0);
+            if from.length() > 9.0 || c.w <= 0.1 || c.x.abs() > c.w || c.y.abs() > c.w {
+                continue;
+            }
+            lit += 1;
+            let face = FACES.iter().max_by(|a, b| a.0.dot(from).total_cmp(&b.0.dot(from))).unwrap();
+            assert!(Sight::new(at, face.0, face.1, OPEN).shows(9.0, &camera), "{at} {from}");
+        }
+        assert!(lit > 500, "{lit}");
     }
 
     #[test]

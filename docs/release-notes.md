@@ -24,19 +24,21 @@ Install, or unzip and run. On first launch the editor creates the example game i
 - **An installer for Windows and an AppImage for Linux**: the installer asks for no administrator, puts the engine in the Start menu, replaces the version that was there and leaves the projects alone when it is removed. The AppImage is one file that runs in any distribution. The zips are still there.
 - **Notice of new versions**: once a day the editor reads the list of versions on GitHub and shows the new one, with what is in it, at the top right. Nothing is sent; **Help > Look for updates** turns it off. Games never do it.
 - **A game on several computers** (an experiment): what was made for two players on one screen is played by up to four people of the same network, each with their own screen, without any change in the scripts: `cryo MyGame --host`, and `cryo MyGame --join address` on the others. See `docs/multijogador.md` (in Portuguese) for how it works, what was measured and what is missing.
+- **A resolution that adjusts itself**: when the graphics card does not get to 60 frames per second (or to the limit in Options, if it is lower), the 3D picture of a running game is drawn with a little fewer pixels, and with more again when there is time to spare. Menus and texts stay sharp. Only with **Sharpness** on Auto, and in any quality but Ultra; `F3` tells how much of the height is left.
 - `cryo --version`. The program for Windows and the app for macOS have the snowflake as their icon.
 
 **Corrected**
 - **Nothing could be drawn on a Mac** since 0.24: the editor and the games closed as soon as a scene showed, because the timer of the graphics card asked for a function that OpenGL has only in versions that macOS does not have. The tests that draw now have only what a Mac has, and the automatic checks play the examples on one.
 - **The benchmark measured the main menu**, with the game stopped behind it, in games that have one: `--bench` closes it now. With `--costs` it also tells what each part of the picture costs.
 - **Less work for each pixel**, which is where most of the time went on a Mac with a large screen. What is solid is drawn by a program of its own, that lets the cards of Apple skip what is hidden behind other things; and shadows, occlusion, bounced light, bloom and TAA read less to say the same. The picture does not change: in the scenes of the examples the mean difference is under a tenth of one of the 255 steps of a colour. By software, without a graphics card, their frames take 12 to 32% less time in our tests.
+- **Fewer orders for the graphics card**: what it already knows (a value, a texture) is not told again, and of the shadows of lamps only what the camera sees is drawn again, in at most 8 pieces for each frame. A frame of Outpost Kestrel takes about 2,800 orders and not 9,200; one of Ashen Keep about 1,900 and not 4,800.
 - The two maps with the shadows of what is far take turns while a game runs: half as many frames have to draw all four at once.
 - **The menus of exported games did not answer to the mouse** (since 0.17), only to the keyboard and to gamepads: the main menu, the pause, the options, the inventory and the talents.
 - **`input.json` with a mistake** was left aside without a word: the Console says what is wrong.
 - **Long titles and buttons** of menus shrink to fit, and the heading of the inventory does not cover the line below it.
 - **Exporting for another system** with a file that is not the engine's program (an installer, for example) is refused, instead of making a game that does not start.
 
-481 tests of the engine and 47 of the language, the code of the manual included.
+486 tests of the engine and 47 of the language, the code of the manual included.
 
 ## New in 0.30.0-beta
 

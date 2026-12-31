@@ -292,7 +292,7 @@ impl Sum {
             before[i] = was.filter(|was| was.mark != now.mark).cloned();
             things.insert(item.id, now);
         }
-        let fresh = last.is_none() || self.images.as_ref().is_none_or(|(_, had)| *had != size);
+        let fresh = last.is_none() || self.images.is_none();
         let (last_view_proj, older) = last.map_or((view_proj, view_proj), |last| (last.view_proj, last.older));
         self.last = Some(Last { frame, view_proj, older: last_view_proj, place: f.cam_pos, ahead, things });
         let unmoved = now_moved.inverse();
@@ -311,8 +311,12 @@ impl Sum {
     /// Where to add the next picture to: what was kept so far, and where the new one goes.
     pub unsafe fn turn(&mut self, gl: &glow::Context, size: [i32; 2]) -> Option<[&Kept; 2]> {
         if self.images.as_ref().is_none_or(|(_, had)| *had != size) {
-            self.delete(gl);
             let made = [Kept::new(gl, size).ok()?, Kept::new(gl, size).ok()?];
+            // a picture with more pixels, or with fewer, goes on from what there was
+            if let Some((had, old)) = &self.images {
+                had[0].copy(gl, *old, &made[0], size);
+            }
+            self.delete(gl);
             self.images = Some((made, size));
         }
         let (images, _) = self.images.as_mut()?;
@@ -335,6 +339,22 @@ impl Kept {
     unsafe fn new(gl: &glow::Context, size: [i32; 2]) -> Result<Kept, String> {
         let (sum, paces) = (texture(gl, size, Kind::Color)?, texture(gl, size, Kind::Exact)?);
         Ok(Kept { buffer: framebuffer(gl, &[sum, paces], None)?, sum, paces })
+    }
+
+    /// Copies all of it to one with another size.
+    unsafe fn copy(&self, gl: &glow::Context, [w, h]: [i32; 2], to: &Kept, [x, y]: [i32; 2]) {
+        let both = [glow::COLOR_ATTACHMENT0, glow::COLOR_ATTACHMENT1];
+        gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.buffer));
+        gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(to.buffer));
+        for (i, filter) in [glow::LINEAR, glow::NEAREST].into_iter().enumerate() {
+            let mut only = [glow::NONE; 2];
+            only[i] = both[i];
+            gl.read_buffer(both[i]);
+            gl.draw_buffers(&only);
+            gl.blit_framebuffer(0, 0, w, h, 0, 0, x, y, glow::COLOR_BUFFER_BIT, filter);
+        }
+        gl.draw_buffers(&both);
+        gl.read_buffer(both[0]);
     }
 }
 

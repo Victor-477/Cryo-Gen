@@ -946,6 +946,28 @@ fn off(a: &Picture, b: &Picture) -> f32 {
 }
 
 #[test]
+fn a_picture_that_gets_smaller_goes_on_from_the_ones_before_it() {
+    let Some(mut s) = Stage::sized(240, 160) else { return };
+    s.scene.ambient = [1.0; 3];
+    s.model("net", vec![tiled(Vec2::new(8.0, 5.0), 24.0, net())], Vec3::new(0.0, 0.0, -4.0));
+    let mut next = |panel: u64, scale: f32| {
+        let mut f = s.frame();
+        (f.edges, f.panel, f.render_scale) = (Edges::Time, panel, scale);
+        s.canvas.draw(&f)
+    };
+    (0..40).for_each(|_| drop(next(1, 1.0)));
+    // the first one with fewer pixels, and the first one with all of them again, are nearer to what
+    // is seen after many more than a picture that has nothing to go on from
+    for (i, scale) in [0.8, 1.0].into_iter().enumerate() {
+        let (first, new) = (next(1, scale), next(10 + i as u64, scale));
+        first.keep(&format!("resized_{scale}"));
+        let later = (0..40).map(|_| next(1, scale)).last().unwrap();
+        let (goes_on, starts) = (off(&first, &later), off(&new, &later));
+        assert!(goes_on < starts * 0.75, "{scale}: {goes_on} {starts}");
+    }
+}
+
+#[test]
 fn a_wire_net_does_not_flicker_when_pictures_are_added_up() {
     let Some(mut s) = Stage::sized(240, 160) else { return };
     s.scene.ambient = [1.0; 3];

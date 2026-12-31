@@ -27,6 +27,7 @@ mod rereading;
 mod unfold;
 mod updates;
 mod uv_ui;
+mod pace;
 mod pose;
 mod animator;
 mod anim_ui;
